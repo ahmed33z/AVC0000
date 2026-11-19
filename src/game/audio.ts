@@ -8,7 +8,12 @@ export type SoundEffect =
   | 'windowClose'
   | 'coopLaunch'
   | 'startToggle'
-  | 'hurt';
+  | 'hurt'
+  | 'cursorGrab'
+  | 'drawStroke'
+  | 'creatureAwake'
+  | 'swordSwing'
+  | 'swordPickup';
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -92,6 +97,29 @@ class SoundEngine {
       case 'hurt': {
         this.tone(ctx, 'sawtooth', 190, 75, now, 0.16, 0.14);
         this.tone(ctx, 'square', 140, 55, now + 0.03, 0.14, 0.09);
+        break;
+      }
+      case 'cursorGrab': {
+        this.tone(ctx, 'triangle', 320 * jitter, 180, now, 0.09, 0.1);
+        break;
+      }
+      case 'drawStroke': {
+        this.tone(ctx, 'sine', 640 * jitter, 760 * jitter, now, 0.045, 0.05);
+        break;
+      }
+      case 'creatureAwake': {
+        this.tone(ctx, 'sawtooth', 220, 480, now, 0.12, 0.1);
+        this.tone(ctx, 'triangle', 480, 320, now + 0.07, 0.14, 0.1);
+        break;
+      }
+      case 'swordSwing': {
+        this.tone(ctx, 'triangle', 680 * jitter, 190, now, 0.095, 0.11);
+        this.tone(ctx, 'sawtooth', 320 * jitter, 110, now + 0.01, 0.08, 0.05);
+        break;
+      }
+      case 'swordPickup': {
+        this.tone(ctx, 'sine', 520, 880, now, 0.09, 0.1);
+        this.tone(ctx, 'triangle', 880, 1180, now + 0.06, 0.11, 0.09);
         break;
       }
     }

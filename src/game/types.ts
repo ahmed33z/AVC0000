@@ -84,6 +84,10 @@ export interface Stickman {
   jumpBufferTimer: number;
   wallClingSide: -1 | 0 | 1; // -1 = clinging to wall on left, 1 = wall on right
   wallEdgeX: number;
+  wallClingAppId: AppId | null;
+  wallClingTopY: number;
+  wallClingLedge: boolean;
+  wallClingCatchTimer: number;
   wallClingTimer: number;
   wallRegrabCooldown: number;
   lastWallClingSide: -1 | 0 | 1;
@@ -96,10 +100,16 @@ export interface Stickman {
   attackTimer: number;
   attackCooldown: number;
   attackType: 'punch' | 'kick';
+  hasSword: boolean;
+  swordSwingTimer: number;
+  swordSwingCooldown: number;
+  pinnedTimer: number;
   coopBoostCooldown: number;
   coopBoostFlash: number;
   launchGraceTimer: number;
   risingLaunchTimer: number;
+  landingTimer: number;
+  cursorGrabbed: boolean;
   hp: number;
   maxHp: number;
   hurtTimer: number;
@@ -134,6 +144,8 @@ export interface TaskbarApp {
   animProgress: number; // 0 = at taskbar, 1 = full window
   pushOffsetX: number;
   pushVx: number;
+  dragOffsetY: number;
+  dragVy: number;
   prevRect: Rect;
   currentRect: Rect;
   minimizeButtonRect: Rect;
@@ -198,4 +210,142 @@ export interface HudSnapshot {
   closedTotal: number;
   hp: number;
   maxHp: number;
+}
+
+export type CursorActionMode =
+  | 'stalk'
+  | 'grabApproach'
+  | 'grabCarry'
+  | 'openStartTrap'
+  | 'openWindow'
+  | 'windowGrab'
+  | 'windowSmash'
+  | 'windowWindup'
+  | 'drawMoveToPaint'
+  | 'drawing';
+
+export type CursorVisualMode = 'pointer' | 'grab' | 'pen';
+
+export interface CursorClickRipple {
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  color: string;
+}
+
+export interface ThrownDesktopProp {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rotation: number;
+  rotSpeed: number;
+  radius: number;
+  color: string;
+  kind: 'folder' | 'doc' | 'gear';
+  life: number;
+}
+
+export interface DroppedSword {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  grounded: boolean;
+  length: number;
+  glowPhase: number;
+}
+
+export interface CursorEnemyState {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  mode: CursorActionMode;
+  visual: CursorVisualMode;
+  modeTimer: number;
+  decisionCooldown: number;
+  grabCooldown: number;
+  windowCooldown: number;
+  startTrapCooldown: number;
+  drawCooldown: number;
+  propThrowCooldown: number;
+  stunTimer: number;
+  preferredDrawKind: DrawnCreatureKind;
+  grabbedLimb: 'lFoot' | 'rFoot' | 'pelvis';
+  grabHoldTime: number;
+  throwTargetX: number;
+  throwTargetY: number;
+  targetAppId: AppId | null;
+  smashDirection: -1 | 1;
+  smashCount: number;
+  smashMaxRepeats: number;
+  smashCooldown: number;
+  activeCreatureId: number | null;
+  hoverPhase: number;
+  trail: Array<{ x: number; y: number; alpha: number }>;
+  ripples: CursorClickRipple[];
+  thrownProps: ThrownDesktopProp[];
+  droppedSwords: DroppedSword[];
+}
+
+export type DrawnCreatureKind = 'fastPincher' | 'blackSwordsman';
+
+export type DrawnPartLabel =
+  | 'head'
+  | 'spine'
+  | 'armL'
+  | 'armR'
+  | 'legL'
+  | 'legR'
+  | 'sword'
+  | 'body'
+  | 'clawL'
+  | 'clawR';
+
+export interface DrawnCreatureStep {
+  kind: 'circle' | 'polyline';
+  label: DrawnPartLabel;
+  addPoints: number[];
+  segments: Array<{ a: number; b: number }>;
+  tracePoints?: number[];
+  circlePointIndex?: number;
+  circleRadius?: number;
+  strokeDuration: number;
+}
+
+export interface DrawnCreatureState {
+  id: number;
+  kind: DrawnCreatureKind;
+  status: 'drawing' | 'active';
+  points: VerletPoint[];
+  localOffsets: Array<{ dx: number; dy: number }>;
+  constraints: Array<{ a: number; b: number; length: number; stiffness: number }>;
+  steps: DrawnCreatureStep[];
+  completedSteps: number;
+  stepProgress: number;
+  drawnPointCount: number;
+  drawnPointMask: boolean[];
+  drawnSegments: Array<{ a: number; b: number }>;
+  headPointIndex: number;
+  headProgress: number;
+  hasSword: boolean;
+  isComplete: boolean;
+  color: string;
+  facing: -1 | 1;
+  grounded: boolean;
+  hopCooldown: number;
+  attackCooldown: number;
+  swordSwingTimer: number;
+  pinningTimer: number;
+  lungeTimer: number;
+  hitFlash: number;
+  hp: number;
+  maxHp: number;
+  activeTime: number;
+  inkPhase: number;
 }

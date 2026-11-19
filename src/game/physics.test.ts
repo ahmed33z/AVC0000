@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  createCursorEnemy,
+  stepCursorAndCreatures,
+} from './cursorAi';
+import {
   createDesktopWorld,
   executeInteractTarget,
   getActiveSolidRects,
@@ -16,7 +20,7 @@ import {
   stepStickmanPhysics,
   WALL_CLING_MAX_DURATION,
 } from './physics';
-import { InputState, StickPointKey } from './types';
+import { DrawnCreatureState, InputState, StickPointKey } from './types';
 
 function emptyInput(): InputState {
   return {
@@ -518,3 +522,220 @@ test('rapid movement, jumping, and collision never self-overlap or fling stickma
     'Stickman must settle immediately when input is released'
   );
 });
+
+test('Alan Becker run animation leans torso forward, alternates arms/legs, and absorbs landing shock', () => {
+  const world = createDesktopWorld(1440, 900);
+  const floorY = world.height - TASKBAR_HEIGHT;
+  const player = createStickman('player', 300, floorY);
+
+  let maxLean = 0;
+  let sawOppositeSwing = false;
+  for (let i = 0; i < 60; i++) {
+    stepStickmanPhysics(player, world, { ...emptyInput(), right: true }, 1 / 60);
+    const lean = player.points.head.x - player.points.pelvis.x;
+    if (lean > maxLean) maxLean = lean;
+
+    // Right arm moves opposite to right leg (same side as left leg)
+    const lLegFwd = player.points.lFoot.x - player.points.pelvis.x;
+    const rArmFwd = player.points.rHand.x - player.points.neck.x;
+    const lArmFwd = player.points.lHand.x - player.points.neck.x;
+    if (lLegFwd > 4 && rArmFwd > lArmFwd) {
+      sawOppositeSwing = true;
+    }
+  }
+  assert.ok(maxLean > 9, `Expected clear forward sprint lean (>9px), got ${maxLean}`);
+  assert.equal(sawOppositeSwing, true, 'Expected natural opposite arm/leg swing during run');
+  assert.equal(player.grounded, true, 'Running must stay cleanly grounded without floating');
+
+  // Test landing shock absorption crouch
+  const jumper = createStickman('player', 500, floorY - 140);
+  jumper.grounded = false;
+  let landedEv = false;
+  for (let i = 0; i < 45; i++) {
+    const ev = stepStickmanPhysics(jumper, world, emptyInput(), 1 / 60);
+    if (ev.landed) landedEv = true;
+  }
+  assert.equal(landedEv, true, 'High fall should trigger landing shock absorption');
+  assert.ok(jumper.landingTimer > 0 || jumper.grounded, 'Should absorb landing smoothly');
+});
+
+test('Cursor AI triggers Start Menu launch trap near Start zone and grabs/throws player legs', () => {
+  const world = createDesktopWorld(1440, 900);
+  const floorY = world.height - TASKBAR_HEIGHT;
+
+  // 1. Place player near Start Menu rise zone -> Cursor opens Start Menu & launches player into ceiling
+  const sb = world.startMenu.buttonRect;
+  const trappedPlayer = createStickman('player', sb.x + 80, floorY);
+  const cursor1 = createCursorEnemy(1440, 900);
+  cursor1.decisionCooldown = 0;
+  cursor1.startTrapCooldown = 0;
+  cursor1.x = sb.x + 60;
+  cursor1.y = sb.y - 60;
+
+  const creatures1: DrawnCreatureState[] = [];
+  let startOpened = false;
+  let ceilingHurt = false;
+  for (let i = 0; i < 90; i++) {
+    stepDesktopWorld(world, 1 / 60);
+    const pEv = stepStickmanPhysics(trappedPlayer, world, emptyInput(), 1 / 60);
+    if (pEv.ceilingHurt) ceilingHurt = true;
+    const cEv = stepCursorAndCreatures(cursor1, creatures1, world, trappedPlayer, 1 / 60);
+    if (cEv.toggledStartMenu) startOpened = true;
+  }
+  assert.equal(startOpened, true, 'Cursor AI should open Start Menu when player is near Start zone');
+  assert.equal(ceilingHurt, true, 'Rising Start Menu triggered by Cursor should launch & hurt player at ceiling');
+
+  // 2. Cursor grabs player legs and throws them across arena
+  const world2 = createDesktopWorld(1440, 900);
+  const targetPlayer = createStickman('player', 380, world2.height - TASKBAR_HEIGHT);
+  const cursor2 = createCursorEnemy(1440, 900);
+  cursor2.mode = 'grabApproach';
+  cursor2.grabCooldown = 0;
+  cursor2.x = 395;
+  cursor2.y = world2.height - TASKBAR_HEIGHT - 28;
+
+  const creatures2: DrawnCreatureState[] = [];
+  let grabbed = false;
+  let threw = false;
+  for (let i = 0; i < 65; i++) {
+    stepDesktopWorld(world2, 1 / 60);
+    stepStickmanPhysics(targetPlayer, world2, emptyInput(), 1 / 60);
+    const cEv = stepCursorAndCreatures(cursor2, creatures2, world2, targetPlayer, 1 / 60);
+    if (cEv.grabbedPlayer) grabbed = true;
+    if (cEv.threwPlayer) threw = true;
+  }
+  assert.equal(grabbed, true, 'Cursor AI should grab player legs');
+  assert.equal(threw, true, 'Cursor AI should throw player across arena');
+  assert.ok(targetPlayer.points.pelvis.x > 460, 'Thrown player should fly cleanly toward opposite side');
+});
+
+test('Cursor AI grabs window titlebar and repeatedly crushes player at screen edge without penetration', () => {
+  const world = createDesktopWorld(1440, 900);
+  const floorY = world.height - TASKBAR_HEIGHT;
+  openAppFromStickman(world, 'notepad');
+  for (let i = 0; i < 35; i++) stepDesktopWorld(world, 1 / 60);
+
+  const notepad = world.apps.find((a) => a.id === 'notepad')!;
+  const edgePlayer = createStickman('player', 24, floorY);
+  const cursor = createCursorEnemy(1440, 900);
+  cursor.mode = 'windowGrab';
+  cursor.targetAppId = 'notepad';
+  cursor.x = notepad.currentRect.x + notepad.currentRect.width * 0.5;
+  cursor.y = notepad.currentRect.y + 18;
+
+  const creatures: DrawnCreatureState[] = [];
+  let crushCount = 0;
+  for (let i = 0; i < 160; i++) {
+    stepDesktopWorld(world, 1 / 60);
+    stepStickmanPhysics(edgePlayer, world, emptyInput(), 1 / 60);
+    const cEv = stepCursorAndCreatures(cursor, creatures, world, edgePlayer, 1 / 60);
+    if (cEv.crushedAtEdge) crushCount++;
+
+    // Verify solid non-penetration of player against screen wall and window at all times
+    const keys = Object.keys(edgePlayer.points) as StickPointKey[];
+    for (const k of keys) {
+      const pt = edgePlayer.points[k];
+      assert.ok(pt.x >= 6 + pt.radius - 0.5, `${k} clipped left edge during crush: ${pt.x}`);
+      const insideWinX =
+        pt.x > notepad.currentRect.x + 1.5 &&
+        pt.x < notepad.currentRect.x + notepad.currentRect.width - 1.5;
+      const insideWinY =
+        pt.y > notepad.currentRect.y + 1.5 &&
+        pt.y < notepad.currentRect.y + notepad.currentRect.height - 1.5;
+      assert.equal(insideWinX && insideWinY, false, `${k} overlapped crushing window!`);
+    }
+  }
+  assert.ok(crushCount >= 2, `Expected repeated edge crushes (>=2) when player fails to escape, got ${crushCount}`);
+  assert.ok(edgePlayer.hp < 100, 'Repeated window edge crushing must reduce player HP');
+});
+
+test('Cursor AI draws connected creature step-by-step in Paint, persisting strokes and awakening on completion or interruption', () => {
+  // 1. Full step-by-step completion
+  const world1 = createDesktopWorld(1440, 900);
+  const floorY = world1.height - TASKBAR_HEIGHT;
+  const farPlayer = createStickman('player', 120, floorY);
+  const cursor1 = createCursorEnemy(1440, 900);
+  cursor1.mode = 'drawMoveToPaint';
+  cursor1.drawCooldown = 0;
+
+  const creatures1: DrawnCreatureState[] = [];
+  let prevSegments = 0;
+  let awakenedFull = false;
+  for (let i = 0; i < 300; i++) {
+    stepDesktopWorld(world1, 1 / 60);
+    stepStickmanPhysics(farPlayer, world1, emptyInput(), 1 / 60);
+    const cEv = stepCursorAndCreatures(cursor1, creatures1, world1, farPlayer, 1 / 60);
+    if (cEv.awakenedCreature) awakenedFull = true;
+    if (creatures1.length > 0) {
+      assert.ok(
+        creatures1[0].drawnSegments.length >= prevSegments,
+        'Drawn segments must never disappear while drawing'
+      );
+      prevSegments = creatures1[0].drawnSegments.length;
+    }
+  }
+  assert.equal(awakenedFull, true, 'Completed drawing should awaken into moving creature');
+  assert.equal(creatures1.length, 1);
+  assert.equal(creatures1[0].status, 'active');
+  assert.ok(creatures1[0].drawnSegments.length >= 9, 'Full sketch should retain all connected segments');
+  const startCreatureX = creatures1[0].points[0].x;
+  for (let i = 0; i < 45; i++) {
+    stepDesktopWorld(world1, 1 / 60);
+    stepStickmanPhysics(farPlayer, world1, emptyInput(), 1 / 60);
+    stepCursorAndCreatures(cursor1, creatures1, world1, farPlayer, 1 / 60);
+  }
+  assert.ok(
+    creatures1[0].points[0].x < startCreatureX - 25,
+    'Completed drawn creature must move and chase player toward player X'
+  );
+
+  // 2. Interruption before completion: partial already-drawn strokes persist and chase player!
+  const world2 = createDesktopWorld(1440, 900);
+  openAppFromStickman(world2, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world2, 1 / 60);
+  const paintRect = world2.apps.find((a) => a.id === 'paint')!.currentRect;
+
+  const interrupter = createStickman('player', 120, floorY);
+  const cursor2 = createCursorEnemy(1440, 900);
+  cursor2.mode = 'drawMoveToPaint';
+  cursor2.x = paintRect.x + paintRect.width * 0.5;
+  cursor2.y = paintRect.y + paintRect.height * 0.5;
+  const creatures2: DrawnCreatureState[] = [];
+
+  // Let Cursor complete ~2 drawing steps (partial sketch, not yet complete)
+  for (let i = 0; i < 55; i++) {
+    stepDesktopWorld(world2, 1 / 60);
+    stepStickmanPhysics(interrupter, world2, emptyInput(), 1 / 60);
+    stepCursorAndCreatures(cursor2, creatures2, world2, interrupter, 1 / 60);
+  }
+  assert.equal(creatures2.length, 1);
+  assert.equal(creatures2[0].status, 'drawing', 'Creature should still be mid-drawing before interruption');
+  const partialSegCount = creatures2[0].drawnSegments.length;
+  assert.ok(partialSegCount >= 1 && partialSegCount < 9, `Expected partial segments, got ${partialSegCount}`);
+
+  // Player jumps in to interrupt the Cursor mid-drawing!
+  interrupter.points.pelvis.x = paintRect.x + paintRect.width * 0.5;
+  interrupter.points.pelvis.y = paintRect.y + paintRect.height * 0.5;
+  interrupter.points.head.x = interrupter.points.pelvis.x;
+  interrupter.points.head.y = interrupter.points.pelvis.y - 36;
+  const evInt = stepCursorAndCreatures(cursor2, creatures2, world2, interrupter, 1 / 60);
+  assert.equal(evInt.interruptedDrawing, true, 'Approaching Paint/Cursor mid-draw should interrupt drawing');
+  assert.equal(evInt.awakenedCreature, true, 'Interrupted partial drawing must immediately awaken');
+  assert.equal(creatures2[0].status, 'active');
+  assert.ok(creatures2[0].drawnSegments.length >= partialSegCount, 'Already-drawn strokes must NOT disappear');
+
+  // Move player away and verify partial creature chases player without disappearing
+  interrupter.points.pelvis.x = 180;
+  const partialXBefore = creatures2[0].points[0].x;
+  for (let i = 0; i < 45; i++) {
+    stepDesktopWorld(world2, 1 / 60);
+    stepStickmanPhysics(interrupter, world2, emptyInput(), 1 / 60);
+    stepCursorAndCreatures(cursor2, creatures2, world2, interrupter, 1 / 60);
+  }
+  assert.equal(creatures2.length, 1, 'Partial creature must remain alive');
+  assert.ok(
+    creatures2[0].points[0].x < partialXBefore - 20,
+    'Interrupted partial creature must move and chase player'
+  );
+});
+

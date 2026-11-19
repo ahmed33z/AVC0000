@@ -53,6 +53,8 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       animProgress: 0,
       pushOffsetX: 0,
       pushVx: 0,
+      dragOffsetY: 0,
+      dragVy: 0,
       prevRect: { x: 0, y: 0, width: 0, height: 0 },
       currentRect: { x: 0, y: 0, width: 0, height: 0 },
       minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
@@ -72,7 +74,7 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
       windowLayout: {
         xRatio: 0.37,
-        yRatio: 0.48,
+        yRatio: 0.56,
         wRatio: 0.28,
         hRatio: 0.27,
         minW: 200,
@@ -83,6 +85,8 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       animProgress: 0,
       pushOffsetX: 0,
       pushVx: 0,
+      dragOffsetY: 0,
+      dragVy: 0,
       prevRect: { x: 0, y: 0, width: 0, height: 0 },
       currentRect: { x: 0, y: 0, width: 0, height: 0 },
       minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
@@ -102,7 +106,7 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
       windowLayout: {
         xRatio: 0.16,
-        yRatio: 0.18,
+        yRatio: 0.24,
         wRatio: 0.31,
         hRatio: 0.25,
         minW: 210,
@@ -113,6 +117,8 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       animProgress: 0,
       pushOffsetX: 0,
       pushVx: 0,
+      dragOffsetY: 0,
+      dragVy: 0,
       prevRect: { x: 0, y: 0, width: 0, height: 0 },
       currentRect: { x: 0, y: 0, width: 0, height: 0 },
       minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
@@ -143,6 +149,8 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       animProgress: 0,
       pushOffsetX: 0,
       pushVx: 0,
+      dragOffsetY: 0,
+      dragVy: 0,
       prevRect: { x: 0, y: 0, width: 0, height: 0 },
       currentRect: { x: 0, y: 0, width: 0, height: 0 },
       minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
@@ -200,7 +208,13 @@ export function resolveTargetWindowRect(app: TaskbarApp, width: number, height: 
   const maxX = Math.max(SCREEN_WINDOW_MARGIN, width - base.width - SCREEN_WINDOW_MARGIN);
   const x = clamp(base.x + app.pushOffsetX, minX, maxX);
   app.pushOffsetX = x - base.x;
-  return { x, y: base.y, width: base.width, height: base.height };
+
+  const minY = SCREEN_WINDOW_MARGIN;
+  const maxY = Math.max(SCREEN_WINDOW_MARGIN, height - TASKBAR_HEIGHT - base.height - 4);
+  const y = clamp(base.y + app.dragOffsetY, minY, maxY);
+  app.dragOffsetY = y - base.y;
+
+  return { x, y, width: base.width, height: base.height };
 }
 
 function updateStartMenuCurrentRect(world: DesktopWorld): void {
@@ -384,6 +398,11 @@ function clampPushedWindowAgainstObstacles(
   desiredX: number
 ): number {
   const base = resolveBaseWindowRect(app, world.width, world.height);
+  const curY = clamp(
+    base.y + app.dragOffsetY,
+    SCREEN_WINDOW_MARGIN,
+    Math.max(SCREEN_WINDOW_MARGIN, world.height - TASKBAR_HEIGHT - base.height - 4)
+  );
   let x = clamp(
     desiredX,
     SCREEN_WINDOW_MARGIN,
@@ -394,7 +413,7 @@ function clampPushedWindowAgainstObstacles(
   for (const other of world.apps) {
     if (other.id === app.id || (other.status !== 'open' && other.status !== 'opening')) continue;
     const oRect = other.currentRect;
-    const vertOverlap = base.y < oRect.y + oRect.height - 6 && base.y + base.height > oRect.y + 6;
+    const vertOverlap = curY < oRect.y + oRect.height - 6 && curY + base.height > oRect.y + 6;
     if (!vertOverlap) continue;
 
     const prevX = app.currentRect.x;
@@ -408,6 +427,67 @@ function clampPushedWindowAgainstObstacles(
   }
 
   return x - base.x;
+}
+
+export function moveWindowByCursor(
+  world: DesktopWorld,
+  appId: AppId,
+  desiredX: number,
+  desiredY: number,
+  dt: number,
+  maxSpeed = 760
+): { dx: number; dy: number; clampedX: boolean; clampedY: boolean } {
+  const app = world.apps.find((a) => a.id === appId);
+  if (!app || app.status !== 'open') {
+    return { dx: 0, dy: 0, clampedX: false, clampedY: false };
+  }
+
+  const base = resolveBaseWindowRect(app, world.width, world.height);
+  const curX = app.currentRect.x;
+  const curY = app.currentRect.y;
+
+  const minX = SCREEN_WINDOW_MARGIN;
+  const maxX = Math.max(SCREEN_WINDOW_MARGIN, world.width - base.width - SCREEN_WINDOW_MARGIN);
+  const minY = SCREEN_WINDOW_MARGIN;
+  const maxY = Math.max(SCREEN_WINDOW_MARGIN, world.height - TASKBAR_HEIGHT - base.height - 4);
+
+  const clampedTargetX = clamp(desiredX, minX, maxX);
+  const clampedTargetY = clamp(desiredY, minY, maxY);
+
+  const maxStep = maxSpeed * Math.max(dt, 0.001);
+  const rawDx = clampedTargetX - curX;
+  const rawDy = clampedTargetY - curY;
+  const dist = Math.hypot(rawDx, rawDy);
+  const scale = dist > maxStep && dist > 0.001 ? maxStep / dist : 1;
+
+  const nextX = clamp(curX + rawDx * scale, minX, maxX);
+  const nextY = clamp(curY + rawDy * scale, minY, maxY);
+
+  app.pushOffsetX = nextX - base.x;
+  app.dragOffsetY = nextY - base.y;
+  app.pushVx = 0;
+  app.dragVy = 0;
+  app.interactionPulse = Math.max(app.interactionPulse, 0.45);
+  updateAppCurrentRect(app, world.width, world.height);
+
+  return {
+    dx: app.currentRect.x - app.prevRect.x,
+    dy: app.currentRect.y - app.prevRect.y,
+    clampedX: nextX <= minX + 0.5 || nextX >= maxX - 0.5,
+    clampedY: nextY <= minY + 0.5 || nextY >= maxY - 0.5,
+  };
+}
+
+export function triggerStartMenuByCursor(world: DesktopWorld, forceOpen = true): boolean {
+  if (forceOpen && world.startMenu.isOpen) {
+    world.startMenu.autoCloseTimer = START_MENU_AUTO_CLOSE_SECONDS;
+    return false;
+  }
+  world.startMenu.isOpen = forceOpen ? true : !world.startMenu.isOpen;
+  if (world.startMenu.isOpen) {
+    world.startMenu.autoCloseTimer = START_MENU_AUTO_CLOSE_SECONDS;
+  }
+  return true;
 }
 
 export function applyWindowPushFromStickman(
@@ -451,6 +531,8 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
         app.status = 'closed';
         app.pushOffsetX = 0;
         app.pushVx = 0;
+        app.dragOffsetY = 0;
+        app.dragVy = 0;
       }
       updateAppCurrentRect(app, world.width, world.height);
     } else if (app.status === 'minimizing') {
@@ -458,6 +540,7 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
       if (app.animProgress <= 0) {
         app.status = 'minimized';
         app.pushVx = 0;
+        app.dragVy = 0;
       }
       updateAppCurrentRect(app, world.width, world.height);
     } else if (app.status === 'open') {
@@ -750,7 +833,8 @@ export function findBestInteractTarget(
     ? chosenRect.y + chosenRect.height * 0.35
     : chosenRect.y + chosenRect.height * 0.5;
 
-  const limb: 'hand' | 'foot' = targetY >= py + 18 ? 'foot' : 'hand';
+  const isWindowTopButton = targetKind === 'close' || targetKind === 'minimize';
+  const limb: 'hand' | 'foot' = !isWindowTopButton && targetY >= py + 18 ? 'foot' : 'hand';
   const side: 'left' | 'right' = targetX >= px ? 'right' : 'left';
 
   return {

@@ -1,5 +1,13 @@
 import { WINDOW_TITLEBAR_HEIGHT } from './desktopState';
-import { AppId, DesktopWorld, Particle, Rect, Stickman } from './types';
+import {
+  AppId,
+  CursorEnemyState,
+  DesktopWorld,
+  DrawnCreatureState,
+  Particle,
+  Rect,
+  Stickman,
+} from './types';
 
 function roundedRectPath(
   ctx: CanvasRenderingContext2D,
@@ -215,33 +223,15 @@ function renderWindowBody(
   } else if (id === 'paint') {
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(rect.x, bodyY, rect.width, bodyH);
-    // Color palette strip
-    const swatches = ['#FF6B2B', '#38BDF8', '#10B981', '#F59E0B', '#1E293B'];
+    // Color palette strip on left side of clean white Paint canvas
+    const swatches = ['#1E293B', '#FF6B2B', '#38BDF8', '#10B981', '#EF4444'];
     swatches.forEach((c, i) => {
       ctx.fillStyle = c;
       ctx.fillRect(rect.x + 12, bodyY + 14 + i * 22, 16, 16);
     });
-    // Hand-drawn brush curve inside paint canvas
-    ctx.strokeStyle = '#FB923C';
-    ctx.lineWidth = 4;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(rect.x + 56, bodyY + bodyH * 0.7);
-    ctx.bezierCurveTo(
-      rect.x + rect.width * 0.42,
-      bodyY + 24,
-      rect.x + rect.width * 0.62,
-      bodyY + bodyH * 0.82,
-      rect.x + rect.width - 28,
-      bodyY + 34
-    );
-    ctx.stroke();
-
-    ctx.strokeStyle = '#38BDF8';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(rect.x + rect.width * 0.65, bodyY + bodyH * 0.46, 18, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.strokeStyle = '#E2E8F0';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(rect.x + 36, bodyY + 8, Math.max(20, rect.width - 46), Math.max(16, bodyH - 16));
   } else if (id === 'browser') {
     ctx.fillStyle = '#F8FAFC';
     ctx.fillRect(rect.x, bodyY, rect.width, bodyH);
@@ -755,5 +745,198 @@ export function renderParticles(ctx: CanvasRenderingContext2D, pool: Particle[])
       ctx.fill();
     }
   }
+  ctx.restore();
+}
+
+export function renderDrawnCreatures(
+  ctx: CanvasRenderingContext2D,
+  creatures: DrawnCreatureState[]
+): void {
+  for (const creature of creatures) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const col = creature.hitFlash > 0.2 ? '#EF4444' : creature.color;
+    const isActive = creature.status === 'active';
+    const core = creature.points[0];
+
+    // Subtle ground shadow when alive on desktop
+    if (isActive && creature.grounded && core) {
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(core.x, core.y + 20, 18, 4.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // All completed permanent strokes
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 4.2;
+    for (const seg of creature.drawnSegments) {
+      const pA = creature.points[seg.a];
+      const pB = creature.points[seg.b];
+      if (!pA || !pB) continue;
+      ctx.beginPath();
+      ctx.moveTo(pA.x, pA.y);
+      ctx.lineTo(pB.x, pB.y);
+      ctx.stroke();
+    }
+
+    // In-progress live ink stroke currently being drawn by the Cursor
+    if (creature.status === 'drawing') {
+      const step = creature.steps[creature.completedSteps];
+      if (step && creature.stepProgress > 0.01) {
+        const t = Math.min(1, creature.stepProgress);
+        for (const seg of step.segments) {
+          const pA = creature.points[seg.a];
+          const pB = creature.points[seg.b];
+          if (!pA || !pB) continue;
+          ctx.beginPath();
+          ctx.moveTo(pA.x, pA.y);
+          ctx.lineTo(pA.x + (pB.x - pA.x) * t, pA.y + (pB.y - pA.y) * t);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Draw articulated sketch head once drawnPointCount covers headPointIndex (index 1)
+    if (
+      creature.drawnPointCount > creature.headPointIndex ||
+      (creature.status === 'drawing' && creature.completedSteps === 0 && creature.stepProgress > 0.65)
+    ) {
+      const head = creature.points[creature.headPointIndex];
+      if (head) {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(head.x, head.y, head.radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Sharp crimson eye to clearly communicate hostile drawn entity
+        ctx.fillStyle = isActive ? '#F87171' : '#FB923C';
+        ctx.beginPath();
+        ctx.arc(head.x + creature.facing * 2.5, head.y - 1, 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Node joints for crisp connected-point ink aesthetic
+    ctx.fillStyle = col;
+    const count = Math.min(creature.drawnPointCount, creature.points.length);
+    for (let i = 0; i < count; i++) {
+      if (i === creature.headPointIndex) continue;
+      const pt = creature.points[i];
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 2.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+}
+
+export function renderCursorEnemy(
+  ctx: CanvasRenderingContext2D,
+  cursor: CursorEnemyState
+): void {
+  // Click / impact ripples
+  for (const r of cursor.ripples) {
+    const p = Math.min(1, r.life / r.maxLife);
+    ctx.save();
+    ctx.globalAlpha = (1 - p) * 0.85;
+    ctx.strokeStyle = r.color;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(r.x, r.y, 6 + p * 26, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Smooth motion trail
+  for (const t of cursor.trail) {
+    ctx.save();
+    ctx.globalAlpha = t.alpha * 0.28;
+    ctx.fillStyle = '#E2E8F0';
+    ctx.beginPath();
+    ctx.arc(t.x + 4, t.y + 6, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.translate(cursor.x, cursor.y);
+
+  // Subtle shadow
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.35)';
+  if (cursor.visual === 'pointer') {
+    ctx.beginPath();
+    ctx.moveTo(2, 3);
+    ctx.lineTo(2, 23);
+    ctx.lineTo(7, 18);
+    ctx.lineTo(11, 26);
+    ctx.lineTo(14.5, 24.5);
+    ctx.lineTo(10.5, 16.5);
+    ctx.lineTo(17, 16.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp classic OS arrow cursor
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 2.1;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, 20);
+    ctx.lineTo(5, 15);
+    ctx.lineTo(9, 23);
+    ctx.lineTo(12.5, 21.5);
+    ctx.lineTo(8.5, 13.5);
+    ctx.lineTo(15, 13.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (cursor.visual === 'grab') {
+    // Closed grab fist cursor when gripping stickman legs or window titlebar
+    ctx.fillStyle = '#FFF7ED';
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    roundedRectPath(ctx, -9, -8, 18, 17, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#64748B';
+    ctx.lineWidth = 1.4;
+    for (let fx = -4; fx <= 4; fx += 4) {
+      ctx.beginPath();
+      ctx.moveTo(fx, -7);
+      ctx.lineTo(fx, 1);
+      ctx.stroke();
+    }
+  } else {
+    // Pen / brush cursor tip at (0, 0) while drawing step-by-step
+    ctx.rotate(-0.55);
+    ctx.fillStyle = '#FB923C';
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 1.9;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(5, -8);
+    ctx.lineTo(5, -24);
+    ctx.lineTo(-2, -24);
+    ctx.lineTo(-2, -8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(3, -5);
+    ctx.lineTo(-1, -5);
+    ctx.closePath();
+    ctx.fill();
+  }
+
   ctx.restore();
 }

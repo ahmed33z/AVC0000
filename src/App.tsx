@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud, TouchActionKey } from './components/GameHud';
 import { TitleOverlay } from './components/TitleOverlay';
 import { soundEngine } from './game/audio';
+import { createCursorEnemy, stepCursorAndCreatures } from './game/cursorAi';
 import {
   createDesktopWorld,
   executeInteractTarget,
@@ -13,7 +14,9 @@ import {
 } from './game/desktopState';
 import { createStickman, stepStickmanPhysics } from './game/physics';
 import {
+  renderCursorEnemy,
   renderDesktopBackground,
+  renderDrawnCreatures,
   renderParticles,
   renderStartMenu,
   renderStickman,
@@ -21,7 +24,9 @@ import {
   renderWindows,
 } from './game/renderer';
 import {
+  CursorEnemyState,
   DesktopWorld,
+  DrawnCreatureState,
   GamePhase,
   HudSnapshot,
   InputState,
@@ -94,6 +99,8 @@ export default function App() {
     world: DesktopWorld;
     player: Stickman;
     partner: Stickman;
+    cursor: CursorEnemyState;
+    creatures: DrawnCreatureState[];
     particles: Particle[];
     particleCursor: number;
     hitstop: number;
@@ -104,6 +111,7 @@ export default function App() {
     touchHeld: Record<TouchActionKey, boolean>;
     touchJustPressed: Record<TouchActionKey, boolean>;
     lastHudKey: string;
+    pausedRendered: boolean;
   } | null>(null);
 
   const syncBodyState = useCallback((phase: GamePhase, openWindows: number) => {
@@ -164,6 +172,8 @@ export default function App() {
     sim.world = createDesktopWorld(w, h);
     sim.player = createStickman('player', Math.min(w * 0.28, 300), floorY);
     sim.partner = createStickman('partner', Math.min(w * 0.62, 760), floorY);
+    sim.cursor = createCursorEnemy(w, h);
+    sim.creatures = [];
     sim.hitstop = 0;
     sim.trauma = 0;
     clearInputs();
@@ -186,6 +196,9 @@ export default function App() {
     if (phaseRef.current === 'title') return;
     const next: GamePhase = phaseRef.current === 'playing' ? 'paused' : 'playing';
     phaseRef.current = next;
+    if (simRef.current) {
+      simRef.current.pausedRendered = false;
+    }
     clearInputs();
     syncBodyState(next, simRef.current?.world.openCount ?? 0);
     setHud((prev) => ({ ...prev, phase: next }));
@@ -246,6 +259,8 @@ export default function App() {
       world: createDesktopWorld(initW, initH),
       player: createStickman('player', Math.min(initW * 0.28, 300), floorY),
       partner: createStickman('partner', Math.min(initW * 0.62, 760), floorY),
+      cursor: createCursorEnemy(initW, initH),
+      creatures: [],
       particles: createParticlePool(),
       particleCursor: 0,
       hitstop: 0,
@@ -270,6 +285,7 @@ export default function App() {
         coop: false,
       },
       lastHudKey: '',
+      pausedRendered: false,
     };
 
     syncBodyState(phaseRef.current, 0);
@@ -277,6 +293,7 @@ export default function App() {
     const resizeCanvas = () => {
       const sim = simRef.current;
       if (!sim) return;
+      sim.pausedRendered = false;
       const oldH = sim.world.height;
       const rect = canvas.getBoundingClientRect();
       const w = Math.max(320, Math.round(rect.width || window.innerWidth));
@@ -456,6 +473,60 @@ export default function App() {
         // Partner remains stationary (no autonomous chasing or following)
         stepStickmanPhysics(sim.partner, sim.world, IDLE_INPUT, dt, sim.player);
 
+        // Step Cursor AI enemy & step-by-step Drawn Creatures
+        const cEvents = stepCursorAndCreatures(
+          sim.cursor,
+          sim.creatures,
+          sim.world,
+          sim.player,
+          dt
+        );
+        if (cEvents.grabbedPlayer) {
+          soundEngine.play('cursorGrab');
+          spawnBurst(cEvents.impactX, cEvents.impactY, 7, '#FB923C', 130, 'spark');
+        }
+        if (cEvents.threwPlayer) {
+          soundEngine.play('dash');
+          sim.trauma = Math.min(1, sim.trauma + 0.28);
+          spawnBurst(cEvents.impactX, cEvents.impactY, 10, '#FDBA74', 200, 'spark');
+        }
+        if (cEvents.openedAppId) {
+          soundEngine.play('windowOpen');
+          sim.trauma = Math.min(1, sim.trauma + 0.22);
+        }
+        if (cEvents.toggledStartMenu) {
+          soundEngine.play('startToggle');
+        }
+        if (cEvents.crushedAtEdge) {
+          soundEngine.play('hurt');
+          sim.hitstop = 0.045;
+          sim.trauma = Math.min(1, sim.trauma + 0.45);
+          spawnBurst(cEvents.impactX, cEvents.impactY, 1, '#EF4444', 0, 'ring');
+          spawnBurst(cEvents.impactX, cEvents.impactY, 12, '#FCA5A5', 220, 'spark');
+        } else if (cEvents.smashedPlayer) {
+          soundEngine.play('hurt');
+          sim.hitstop = 0.03;
+          sim.trauma = Math.min(1, sim.trauma + 0.3);
+          spawnBurst(cEvents.impactX, cEvents.impactY, 8, '#F87171', 180, 'spark');
+        }
+        if (cEvents.completedStep) {
+          soundEngine.play('drawStroke');
+        }
+        if (cEvents.awakenedCreature) {
+          soundEngine.play('creatureAwake');
+          spawnBurst(cEvents.impactX, cEvents.impactY, 1, '#FB923C', 0, 'ring');
+          spawnBurst(cEvents.impactX, cEvents.impactY, 9, '#94A3B8', 150, 'spark');
+        }
+        if (cEvents.creatureHitPlayer) {
+          soundEngine.play('hurt');
+          sim.trauma = Math.min(1, sim.trauma + 0.25);
+          spawnBurst(cEvents.impactX, cEvents.impactY, 8, '#EF4444', 160, 'spark');
+        }
+        if (cEvents.creatureDispelled) {
+          soundEngine.play('windowClose');
+          spawnBurst(cEvents.impactX, cEvents.impactY, 12, '#CBD5E1', 200, 'spark');
+        }
+
         const pFootX = (sim.player.points.lFoot.x + sim.player.points.rFoot.x) * 0.5;
         const pFootY = Math.max(sim.player.points.lFoot.y, sim.player.points.rFoot.y);
 
@@ -546,21 +617,29 @@ export default function App() {
         stepStickmanPhysics(sim.partner, sim.world, IDLE_INPUT, dt, sim.player);
       }
 
-      // Render Frame
-      ctx.save();
-      if (sim.trauma > 0) {
-        const shake = sim.trauma * sim.trauma * 8;
-        ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
-      }
+      const shouldRender = phaseRef.current !== 'paused' || !sim.pausedRendered || sim.trauma > 0;
+      if (shouldRender) {
+        if (phaseRef.current === 'paused') {
+          sim.pausedRendered = true;
+        }
+        // Render Frame
+        ctx.save();
+        if (sim.trauma > 0) {
+          const shake = sim.trauma * sim.trauma * 8;
+          ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+        }
 
-      renderDesktopBackground(ctx, sim.world.width, sim.world.height, sim.elapsed);
-      renderWindows(ctx, sim.world, sim.player);
-      renderStartMenu(ctx, sim.world);
-      renderTaskbar(ctx, sim.world, sim.player);
-      renderStickman(ctx, sim.partner, sim.elapsed);
-      renderStickman(ctx, sim.player, sim.elapsed);
-      renderParticles(ctx, sim.particles);
-      ctx.restore();
+        renderDesktopBackground(ctx, sim.world.width, sim.world.height, sim.elapsed);
+        renderWindows(ctx, sim.world, sim.player);
+        renderDrawnCreatures(ctx, sim.creatures);
+        renderStartMenu(ctx, sim.world);
+        renderTaskbar(ctx, sim.world, sim.player);
+        renderStickman(ctx, sim.partner, sim.elapsed);
+        renderStickman(ctx, sim.player, sim.elapsed);
+        renderCursorEnemy(ctx, sim.cursor);
+        renderParticles(ctx, sim.particles);
+        ctx.restore();
+      }
 
       const hudKey = `${phaseRef.current}|${sim.world.openCount}|${sim.world.closedCount}|${sim.player.hp}`;
       if (hudKey !== sim.lastHudKey) {
