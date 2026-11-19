@@ -1,0 +1,6 @@
+{
+  "name": "StickOS — Animator vs. Desktop Prototype",
+  "description": "نموذج أولي تفاعلي للعبة ثنائية الأبعاد مستوحاة من أسلوب رسوم العصي داخل نظام تشغيل، مع فيزياء نقاط مترابطة وتصادم صلب وتفاعل مباشر مع النوافذ.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,618 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { GameHud, TouchActionKey } from './components/GameHud';
+import { TitleOverlay } from './components/TitleOverlay';
+import { soundEngine } from './game/audio';
+import {
+  createDesktopWorld,
+  layoutDesktopWorld,
+  stepDesktopWorld,
+  TASKBAR_HEIGHT,
+  triggerStickmanInteractions,
+} from './game/desktopState';
+import { createStickman, stepStickmanPhysics } from './game/physics';
+import {
+  renderDesktopBackground,
+  renderParticles,
+  renderStartMenu,
+  renderStickman,
+  renderTaskbar,
+  renderWindows,
+} from './game/renderer';
+import {
+  DesktopWorld,
+  GamePhase,
+  HudSnapshot,
+  InputState,
+  Particle,
+  Stickman,
+} from './game/types';
+
+const PARTICLE_POOL_SIZE = 96;
+
+const IDLE_INPUT: InputState = {
+  left: false,
+  right: false,
+  up: false,
+  down: false,
+  jumpPressed: false,
+  jumpHeld: false,
+  dashPressed: false,
+  attackPressed: false,
+  interactPressed: false,
+  coopPressed: false,
+};
+
+function createParticlePool(): Particle[] {
+  const pool: Particle[] = [];
+  for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+    pool.push({
+      active: false,
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      size: 3,
+      alpha: 0,
+      life: 0,
+      maxLife: 0.4,
+      color: '#FFFFFF',
+      kind: 'dust',
+    });
+  }
+  return pool;
+}
+
+export default function App() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const [showTouchControls, setShowTouchControls] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      return window.matchMedia('(pointer: coarse)').matches;
+    }
+    return false;
+  });
+
+  const [muted, setMuted] = useState<boolean>(false);
+
+  const initialAutoStart =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('autostart') === '1';
+
+  const [hud, setHud] = useState<HudSnapshot>({
+    phase: initialAutoStart ? 'playing' : 'title',
+    openWindows: 0,
+    closedTotal: 0,
+    hp: 100,
+    maxHp: 100,
+  });
+
+  const phaseRef = useRef<GamePhase>(initialAutoStart ? 'playing' : 'title');
+
+  const simRef = useRef<{
+    world: DesktopWorld;
+    player: Stickman;
+    partner: Stickman;
+    particles: Particle[];
+    particleCursor: number;
+    hitstop: number;
+    trauma: number;
+    elapsed: number;
+    keysHeld: Set<string>;
+    keysJustPressed: Set<string>;
+    touchHeld: Record<TouchActionKey, boolean>;
+    touchJustPressed: Record<TouchActionKey, boolean>;
+    lastHudKey: string;
+  } | null>(null);
+
+  const syncBodyState = useCallback((phase: GamePhase, openWindows: number) => {
+    document.body.dataset.state = phase;
+    document.body.dataset.openWindows = String(openWindows);
+  }, []);
+
+  const clearInputs = useCallback(() => {
+    const sim = simRef.current;
+    if (!sim) return;
+    sim.keysHeld.clear();
+    sim.keysJustPressed.clear();
+    (Object.keys(sim.touchHeld) as TouchActionKey[]).forEach((k) => {
+      sim.touchHeld[k] = false;
+      sim.touchJustPressed[k] = false;
+    });
+  }, []);
+
+  const spawnBurst = useCallback(
+    (
+      x: number,
+      y: number,
+      count: number,
+      color: string,
+      speed = 160,
+      kind: 'dust' | 'spark' | 'ring' = 'dust'
+    ) => {
+      const sim = simRef.current;
+      if (!sim) return;
+      for (let i = 0; i < count; i++) {
+        const pt = sim.particles[sim.particleCursor];
+        sim.particleCursor = (sim.particleCursor + 1) % PARTICLE_POOL_SIZE;
+        const angle =
+          (Math.PI * 2 * i) / Math.max(1, count) + (Math.random() - 0.5) * 0.6;
+        const mag = kind === 'ring' ? 0 : speed * (0.4 + Math.random() * 0.8);
+        pt.active = true;
+        pt.x = x;
+        pt.y = y;
+        pt.vx = Math.cos(angle) * mag;
+        pt.vy = Math.sin(angle) * mag - (kind === 'dust' ? 40 : 0);
+        pt.size = kind === 'ring' ? 8 : 2.5 + Math.random() * 2.8;
+        pt.alpha = 1;
+        pt.life = 0;
+        pt.maxLife = kind === 'ring' ? 0.34 : 0.25 + Math.random() * 0.22;
+        pt.color = color;
+        pt.kind = kind;
+      }
+    },
+    []
+  );
+
+  const resetDesktopWorld = useCallback(() => {
+    const sim = simRef.current;
+    if (!sim) return;
+    const w = sim.world.width;
+    const h = sim.world.height;
+    const floorY = h - TASKBAR_HEIGHT;
+    sim.world = createDesktopWorld(w, h);
+    sim.player = createStickman('player', Math.min(w * 0.28, 300), floorY);
+    sim.partner = createStickman('partner', Math.min(w * 0.62, 760), floorY);
+    sim.hitstop = 0;
+    sim.trauma = 0;
+    clearInputs();
+    syncBodyState(phaseRef.current, 0);
+  }, [clearInputs, syncBodyState]);
+
+  const startGame = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    phaseRef.current = 'playing';
+    clearInputs();
+    const openWin = simRef.current?.world.openCount ?? 0;
+    syncBodyState('playing', openWin);
+    setHud((prev) => ({ ...prev, phase: 'playing' }));
+    soundEngine.play('startToggle');
+  }, [clearInputs, syncBodyState]);
+
+  const togglePause = useCallback(() => {
+    if (phaseRef.current === 'title') return;
+    const next: GamePhase = phaseRef.current === 'playing' ? 'paused' : 'playing';
+    phaseRef.current = next;
+    clearInputs();
+    syncBodyState(next, simRef.current?.world.openCount ?? 0);
+    setHud((prev) => ({ ...prev, phase: next }));
+  }, [clearInputs, syncBodyState]);
+
+  const handleRestart = useCallback(() => {
+    resetDesktopWorld();
+    phaseRef.current = 'playing';
+    syncBodyState('playing', 0);
+    setHud({
+      phase: 'playing',
+      openWindows: 0,
+      closedTotal: 0,
+      hp: 100,
+      maxHp: 100,
+    });
+    soundEngine.play('startToggle');
+  }, [resetDesktopWorld, syncBodyState]);
+
+  const handleReturnTitle = useCallback(() => {
+    resetDesktopWorld();
+    phaseRef.current = 'title';
+    syncBodyState('title', 0);
+    setHud({
+      phase: 'title',
+      openWindows: 0,
+      closedTotal: 0,
+      hp: 100,
+      maxHp: 100,
+    });
+  }, [resetDesktopWorld, syncBodyState]);
+
+  const handleToggleMute = useCallback(() => {
+    const nextMuted = soundEngine.toggleMute();
+    setMuted(nextMuted);
+  }, []);
+
+  const handleTouchInput = useCallback((key: TouchActionKey, pressed: boolean) => {
+    const sim = simRef.current;
+    if (!sim) return;
+    if (pressed && !sim.touchHeld[key]) {
+      sim.touchJustPressed[key] = true;
+    }
+    sim.touchHeld[key] = pressed;
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const initW = window.innerWidth || 1280;
+    const initH = window.innerHeight || 720;
+    const floorY = initH - TASKBAR_HEIGHT;
+
+    simRef.current = {
+      world: createDesktopWorld(initW, initH),
+      player: createStickman('player', Math.min(initW * 0.28, 300), floorY),
+      partner: createStickman('partner', Math.min(initW * 0.62, 760), floorY),
+      particles: createParticlePool(),
+      particleCursor: 0,
+      hitstop: 0,
+      trauma: 0,
+      elapsed: 0,
+      keysHeld: new Set<string>(),
+      keysJustPressed: new Set<string>(),
+      touchHeld: {
+        left: false,
+        right: false,
+        jump: false,
+        dash: false,
+        action: false,
+        coop: false,
+      },
+      touchJustPressed: {
+        left: false,
+        right: false,
+        jump: false,
+        dash: false,
+        action: false,
+        coop: false,
+      },
+      lastHudKey: '',
+    };
+
+    syncBodyState(phaseRef.current, 0);
+
+    const resizeCanvas = () => {
+      const sim = simRef.current;
+      if (!sim) return;
+      const oldH = sim.world.height;
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(320, Math.round(rect.width || window.innerWidth));
+      const h = Math.max(320, Math.round(rect.height || window.innerHeight));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      layoutDesktopWorld(sim.world, w, h);
+
+      const deltaY = h - oldH;
+      if (Math.abs(deltaY) > 1) {
+        [sim.player, sim.partner].forEach((st) => {
+          if (st.grounded) {
+            (Object.keys(st.points) as Array<keyof typeof st.points>).forEach((k) => {
+              st.points[k].y += deltaY;
+              st.points[k].prevY += deltaY;
+            });
+          }
+        });
+      }
+    };
+
+    resizeCanvas();
+    const ro = new ResizeObserver(resizeCanvas);
+    ro.observe(canvas);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const sim = simRef.current;
+      if (!sim) return;
+
+      if (
+        ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)
+      ) {
+        e.preventDefault();
+      }
+
+      if (phaseRef.current === 'title') {
+        if (e.code === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
+          startGame();
+        }
+        return;
+      }
+
+      if (e.code === 'Escape' || e.code === 'KeyP') {
+        if (!e.repeat) togglePause();
+        return;
+      }
+      if (e.code === 'KeyM' && !e.repeat) {
+        handleToggleMute();
+        return;
+      }
+      if (e.code === 'KeyR' && !e.repeat && phaseRef.current === 'playing') {
+        handleRestart();
+        return;
+      }
+
+      if (!sim.keysHeld.has(e.code)) {
+        sim.keysJustPressed.add(e.code);
+      }
+      sim.keysHeld.add(e.code);
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const sim = simRef.current;
+      if (!sim) return;
+      sim.keysHeld.delete(e.code);
+    };
+
+    const onBlur = () => {
+      clearInputs();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onBlur);
+
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const loop = (now: number) => {
+      const sim = simRef.current;
+      if (!sim) return;
+      const rawDt = (now - lastTime) / 1000;
+      lastTime = now;
+      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+      if (phaseRef.current !== 'paused') {
+        sim.elapsed += dt;
+      }
+
+      if (sim.trauma > 0) {
+        sim.trauma = Math.max(0, sim.trauma - dt * 2.6);
+      }
+
+      for (let i = 0; i < sim.particles.length; i++) {
+        const pt = sim.particles[i];
+        if (!pt.active) continue;
+        pt.life += dt;
+        if (pt.life >= pt.maxLife) {
+          pt.active = false;
+          continue;
+        }
+        const progress = pt.life / pt.maxLife;
+        if (pt.kind === 'ring') {
+          pt.size += dt * 110;
+        } else {
+          pt.x += pt.vx * dt;
+          pt.y += pt.vy * dt;
+          pt.vy += 420 * dt;
+        }
+        pt.alpha = 1 - progress;
+      }
+
+      if (sim.hitstop > 0) {
+        sim.hitstop = Math.max(0, sim.hitstop - dt);
+      } else if (phaseRef.current === 'playing') {
+        const held = sim.keysHeld;
+        const just = sim.keysJustPressed;
+        const th = sim.touchHeld;
+        const tj = sim.touchJustPressed;
+
+        const playerInput: InputState = {
+          left: held.has('ArrowLeft') || held.has('KeyA') || th.left,
+          right: held.has('ArrowRight') || held.has('KeyD') || th.right,
+          up: held.has('ArrowUp') || held.has('KeyW') || th.jump,
+          down: held.has('ArrowDown') || held.has('KeyS'),
+          jumpPressed:
+            just.has('Space') ||
+            just.has('ArrowUp') ||
+            just.has('KeyW') ||
+            tj.jump,
+          jumpHeld:
+            held.has('Space') ||
+            held.has('ArrowUp') ||
+            held.has('KeyW') ||
+            th.jump,
+          dashPressed:
+            just.has('ShiftLeft') ||
+            just.has('ShiftRight') ||
+            just.has('KeyK') ||
+            tj.dash,
+          attackPressed:
+            just.has('KeyJ') ||
+            just.has('KeyF') ||
+            tj.action,
+          interactPressed:
+            just.has('KeyE') ||
+            just.has('Enter') ||
+            just.has('KeyJ') ||
+            just.has('KeyF') ||
+            tj.action,
+          coopPressed: just.has('KeyC') || just.has('KeyQ') || tj.coop,
+        };
+
+        sim.keysJustPressed.clear();
+        (Object.keys(sim.touchJustPressed) as TouchActionKey[]).forEach((k) => {
+          sim.touchJustPressed[k] = false;
+        });
+
+        // Step world animations (Windows + Start Menu auto-close)
+        stepDesktopWorld(sim.world, dt);
+
+        // Step Player physics (with solid stickman-vs-stickman separation)
+        const pEvents = stepStickmanPhysics(
+          sim.player,
+          sim.world,
+          playerInput,
+          dt,
+          sim.partner
+        );
+
+        // Partner remains stationary (no autonomous chasing or following)
+        stepStickmanPhysics(sim.partner, sim.world, IDLE_INPUT, dt, sim.player);
+
+        const pFootX = (sim.player.points.lFoot.x + sim.player.points.rFoot.x) * 0.5;
+        const pFootY = Math.max(sim.player.points.lFoot.y, sim.player.points.rFoot.y);
+
+        if (pEvents.coopLaunched) {
+          soundEngine.play('coopLaunch');
+          spawnBurst(sim.player.points.pelvis.x, sim.player.points.pelvis.y + 20, 1, '#38BDF8', 0, 'ring');
+          spawnBurst(sim.player.points.pelvis.x, sim.player.points.pelvis.y + 20, 10, '#E0F2FE', 180, 'spark');
+        }
+        if (pEvents.risingLaunched) {
+          soundEngine.play('coopLaunch');
+          spawnBurst(pFootX, pFootY, 10, '#FBBF24', 190, 'spark');
+        }
+        if (pEvents.ceilingHurt) {
+          soundEngine.play('hurt');
+          sim.hitstop = 0.05;
+          sim.trauma = Math.min(1, sim.trauma + 0.45);
+          spawnBurst(sim.player.points.head.x, sim.player.points.head.y, 1, '#EF4444', 0, 'ring');
+          spawnBurst(sim.player.points.head.x, sim.player.points.head.y, 12, '#FCA5A5', 220, 'spark');
+        }
+        if (pEvents.jumped) {
+          soundEngine.play('jump');
+          spawnBurst(pFootX, pFootY, 5, '#CBD5E1', 90, 'dust');
+        }
+        if (pEvents.wallJumped) {
+          soundEngine.play('wallJump');
+          spawnBurst(sim.player.points.chest.x, sim.player.points.chest.y, 6, '#FB923C', 130, 'spark');
+        }
+        if (pEvents.dashed) {
+          soundEngine.play('dash');
+          spawnBurst(sim.player.points.pelvis.x, sim.player.points.pelvis.y, 7, '#FF6B2B', 150, 'spark');
+        }
+        if (pEvents.landed) {
+          soundEngine.play('land');
+          spawnBurst(pFootX, pFootY, 5, '#94A3B8', 85, 'dust');
+        }
+        if (pEvents.attacked) {
+          soundEngine.play('attack');
+        }
+
+        // Stickman-to-World interaction (ONLY via the stickman character!)
+        const isActionTrigger = playerInput.interactPressed || playerInput.attackPressed;
+        const isBodyImpactTrigger = sim.player.dashTimer > 0;
+        const interactRes = triggerStickmanInteractions(
+          sim.world,
+          sim.player,
+          isActionTrigger,
+          isBodyImpactTrigger
+        );
+
+        if (interactRes.openedAppId) {
+          soundEngine.play('windowOpen');
+          sim.trauma = Math.min(1, sim.trauma + 0.25);
+          const app = sim.world.apps.find((a) => a.id === interactRes.openedAppId);
+          if (app) {
+            spawnBurst(
+              app.taskbarRect.x + app.taskbarRect.width * 0.5,
+              app.taskbarRect.y,
+              10,
+              app.accent,
+              180,
+              'spark'
+            );
+          }
+        } else if (interactRes.minimizedAppId) {
+          soundEngine.play('startToggle');
+          const app = sim.world.apps.find((a) => a.id === interactRes.minimizedAppId);
+          if (app) {
+            const mb = app.minimizeButtonRect;
+            spawnBurst(mb.x + mb.width * 0.5, mb.y + mb.height * 0.5, 1, '#60A5FA', 0, 'ring');
+            spawnBurst(mb.x + mb.width * 0.5, mb.y + mb.height * 0.5, 10, '#93C5FD', 180, 'spark');
+          }
+        } else if (interactRes.closedAppId) {
+          soundEngine.play('windowClose');
+          sim.hitstop = 0.045;
+          sim.trauma = Math.min(1, sim.trauma + 0.42);
+          const app = sim.world.apps.find((a) => a.id === interactRes.closedAppId);
+          if (app) {
+            const cb = app.closeButtonRect;
+            spawnBurst(cb.x + cb.width * 0.5, cb.y + cb.height * 0.5, 1, '#EF4444', 0, 'ring');
+            spawnBurst(cb.x + cb.width * 0.5, cb.y + cb.height * 0.5, 14, '#FCA5A5', 240, 'spark');
+          }
+        } else if (interactRes.toggledStartMenu) {
+          soundEngine.play('startToggle');
+        }
+      } else if (phaseRef.current === 'title') {
+        stepDesktopWorld(sim.world, dt);
+        stepStickmanPhysics(sim.player, sim.world, IDLE_INPUT, dt, sim.partner);
+        stepStickmanPhysics(sim.partner, sim.world, IDLE_INPUT, dt, sim.player);
+      }
+
+      // Render Frame
+      ctx.save();
+      if (sim.trauma > 0) {
+        const shake = sim.trauma * sim.trauma * 8;
+        ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+      }
+
+      renderDesktopBackground(ctx, sim.world.width, sim.world.height, sim.elapsed);
+      renderWindows(ctx, sim.world, sim.player);
+      renderStartMenu(ctx, sim.world);
+      renderTaskbar(ctx, sim.world, sim.player);
+      renderStickman(ctx, sim.partner, sim.elapsed);
+      renderStickman(ctx, sim.player, sim.elapsed);
+      renderParticles(ctx, sim.particles);
+      ctx.restore();
+
+      const hudKey = `${phaseRef.current}|${sim.world.openCount}|${sim.world.closedCount}|${sim.player.hp}`;
+      if (hudKey !== sim.lastHudKey) {
+        sim.lastHudKey = hudKey;
+        document.body.dataset.openWindows = String(sim.world.openCount);
+        setHud({
+          phase: phaseRef.current,
+          openWindows: sim.world.openCount,
+          closedTotal: sim.world.closedCount,
+          hp: sim.player.hp,
+          maxHp: sim.player.maxHp,
+        });
+      }
+
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onBlur);
+    };
+  }, [clearInputs, handleRestart, handleToggleMute, spawnBurst, startGame, syncBodyState, togglePause]);
+
+  return (
+    <main className="relative h-full w-full overflow-hidden bg-[#0E1726]">
+      <canvas
+        ref={canvasRef}
+        data-testid="game-canvas"
+        className="block h-full w-full"
+      />
+
+      {hud.phase === 'title' && (
+        <TitleOverlay
+          showTouchControls={showTouchControls}
+          onToggleTouchControls={setShowTouchControls}
+          onStart={startGame}
+        />
+      )}
+
+      <GameHud
+        hud={hud}
+        muted={muted}
+        showTouchControls={showTouchControls}
+        onToggleMute={handleToggleMute}
+        onPauseToggle={togglePause}
+        onRestart={handleRestart}
+        onReturnTitle={handleReturnTitle}
+        onToggleTouchControls={setShowTouchControls}
+        onTouchInput={handleTouchInput}
+      />
+    </main>
+  );
+}

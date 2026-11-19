@@ -1,0 +1,759 @@
+import { WINDOW_TITLEBAR_HEIGHT } from './desktopState';
+import { AppId, DesktopWorld, Particle, Rect, Stickman } from './types';
+
+function roundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const radius = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+let cachedBgCanvas: HTMLCanvasElement | null = null;
+let cachedBgW = 0;
+let cachedBgH = 0;
+
+function buildBackgroundCache(width: number, height: number): HTMLCanvasElement {
+  const off = document.createElement('canvas');
+  off.width = width;
+  off.height = height;
+  const octx = off.getContext('2d');
+  if (!octx) return off;
+
+  // Serene, comfortable twilight-teal OS wallpaper
+  const grad = octx.createLinearGradient(0, 0, width * 0.65, height);
+  grad.addColorStop(0, '#0F1B2D');
+  grad.addColorStop(0.5, '#152A42');
+  grad.addColorStop(1, '#1A3650');
+  octx.fillStyle = grad;
+  octx.fillRect(0, 0, width, height);
+
+  // Soft layered atmospheric curves (calm vector wallpaper)
+  octx.save();
+  octx.globalAlpha = 0.28;
+  octx.fillStyle = '#1E4668';
+  octx.beginPath();
+  octx.moveTo(0, height * 0.62);
+  octx.bezierCurveTo(
+    width * 0.28,
+    height * 0.46,
+    width * 0.62,
+    height * 0.78,
+    width,
+    height * 0.54
+  );
+  octx.lineTo(width, height);
+  octx.lineTo(0, height);
+  octx.closePath();
+  octx.fill();
+
+  octx.globalAlpha = 0.2;
+  octx.fillStyle = '#2A5C7B';
+  octx.beginPath();
+  octx.moveTo(0, height * 0.78);
+  octx.bezierCurveTo(
+    width * 0.35,
+    height * 0.66,
+    width * 0.72,
+    height * 0.86,
+    width,
+    height * 0.72
+  );
+  octx.lineTo(width, height);
+  octx.lineTo(0, height);
+  octx.closePath();
+  octx.fill();
+  octx.restore();
+
+  // Subtle architectural desktop grid dots for effortless spatial motion perception
+  octx.save();
+  octx.fillStyle = 'rgba(148, 163, 184, 0.12)';
+  const step = 48;
+  for (let gx = step; gx < width; gx += step) {
+    for (let gy = step; gy < height - 60; gy += step) {
+      octx.fillRect(gx, gy, 1.5, 1.5);
+    }
+  }
+  octx.restore();
+
+  // Subtle solid screen boundary inset line (shows climbable edges)
+  octx.save();
+  octx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+  octx.lineWidth = 2;
+  octx.strokeRect(5, 5, width - 10, height - 60);
+  octx.restore();
+
+  // Decorative calm OS desktop shortcut icons on right margin (background only)
+  const icons = [
+    { label: 'المشاريع', color: '#FBBF24' },
+    { label: 'المسودة', color: '#38BDF8' },
+  ];
+  octx.save();
+  octx.globalAlpha = 0.55;
+  icons.forEach((ic, idx) => {
+    const ix = width - 74;
+    const iy = 86 + idx * 78;
+    roundedRectPath(octx, ix + 8, iy, 36, 30, 5);
+    octx.fillStyle = ic.color;
+    octx.fill();
+    octx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+    octx.fillRect(ix + 8, iy + 8, 36, 4);
+
+    octx.fillStyle = '#CBD5E1';
+    octx.font = '500 11px system-ui, sans-serif';
+    octx.textAlign = 'center';
+    octx.fillText(ic.label, ix + 26, iy + 46);
+  });
+  octx.restore();
+
+  return off;
+}
+
+export function renderDesktopBackground(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  _time: number
+): void {
+  if (!cachedBgCanvas || cachedBgW !== width || cachedBgH !== height) {
+    cachedBgCanvas = buildBackgroundCache(width, height);
+    cachedBgW = width;
+    cachedBgH = height;
+  }
+  ctx.drawImage(cachedBgCanvas, 0, 0, width, height);
+}
+
+function drawAppIcon(
+  ctx: CanvasRenderingContext2D,
+  id: AppId,
+  x: number,
+  y: number,
+  size: number,
+  accent: string
+): void {
+  ctx.save();
+  roundedRectPath(ctx, x, y, size, size, 5);
+  ctx.fillStyle = accent;
+  ctx.fill();
+
+  ctx.fillStyle = '#0F172A';
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 1.8;
+
+  if (id === 'notepad') {
+    ctx.fillRect(x + size * 0.24, y + size * 0.28, size * 0.52, 2);
+    ctx.fillRect(x + size * 0.24, y + size * 0.48, size * 0.52, 2);
+    ctx.fillRect(x + size * 0.24, y + size * 0.68, size * 0.36, 2);
+  } else if (id === 'paint') {
+    ctx.beginPath();
+    ctx.arc(x + size * 0.5, y + size * 0.5, size * 0.24, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#FFF';
+    ctx.beginPath();
+    ctx.arc(x + size * 0.44, y + size * 0.44, size * 0.08, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (id === 'browser') {
+    ctx.beginPath();
+    ctx.arc(x + size * 0.5, y + size * 0.5, size * 0.26, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x + size * 0.24, y + size * 0.5);
+    ctx.lineTo(x + size * 0.76, y + size * 0.5);
+    ctx.stroke();
+  } else {
+    // terminal >_
+    ctx.beginPath();
+    ctx.moveTo(x + size * 0.26, y + size * 0.34);
+    ctx.lineTo(x + size * 0.46, y + size * 0.5);
+    ctx.lineTo(x + size * 0.26, y + size * 0.66);
+    ctx.stroke();
+    ctx.fillRect(x + size * 0.52, y + size * 0.62, size * 0.24, 2.2);
+  }
+  ctx.restore();
+}
+
+function renderWindowBody(
+  ctx: CanvasRenderingContext2D,
+  id: AppId,
+  rect: Rect
+): void {
+  const bodyY = rect.y + WINDOW_TITLEBAR_HEIGHT;
+  const bodyH = Math.max(0, rect.height - WINDOW_TITLEBAR_HEIGHT);
+  if (bodyH < 12 || rect.width < 40) return;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(rect.x + 1, bodyY, rect.width - 2, bodyH - 1);
+  ctx.clip();
+
+  if (id === 'terminal') {
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(rect.x, bodyY, rect.width, bodyH);
+    ctx.fillStyle = '#34D399';
+    ctx.font = '500 12px "JetBrains Mono", monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('$ stickos --physics=verlet12', rect.x + 14, bodyY + 26);
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillText('> solid_barriers: ACTIVE', rect.x + 14, bodyY + 48);
+    ctx.fillText('> wall_cling: ENABLED', rect.x + 14, bodyY + 70);
+    ctx.fillStyle = '#A78BFA';
+    ctx.fillText('> hit [X] button to close_', rect.x + 14, bodyY + 94);
+  } else if (id === 'paint') {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(rect.x, bodyY, rect.width, bodyH);
+    // Color palette strip
+    const swatches = ['#FF6B2B', '#38BDF8', '#10B981', '#F59E0B', '#1E293B'];
+    swatches.forEach((c, i) => {
+      ctx.fillStyle = c;
+      ctx.fillRect(rect.x + 12, bodyY + 14 + i * 22, 16, 16);
+    });
+    // Hand-drawn brush curve inside paint canvas
+    ctx.strokeStyle = '#FB923C';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(rect.x + 56, bodyY + bodyH * 0.7);
+    ctx.bezierCurveTo(
+      rect.x + rect.width * 0.42,
+      bodyY + 24,
+      rect.x + rect.width * 0.62,
+      bodyY + bodyH * 0.82,
+      rect.x + rect.width - 28,
+      bodyY + 34
+    );
+    ctx.stroke();
+
+    ctx.strokeStyle = '#38BDF8';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(rect.x + rect.width * 0.65, bodyY + bodyH * 0.46, 18, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (id === 'browser') {
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fillRect(rect.x, bodyY, rect.width, bodyH);
+    // Fake URL bar
+    roundedRectPath(ctx, rect.x + 12, bodyY + 10, rect.width - 24, 24, 6);
+    ctx.fillStyle = '#E2E8F0';
+    ctx.fill();
+    ctx.fillStyle = '#475569';
+    ctx.font = '500 11px "JetBrains Mono", monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('stickos://animator-stage', rect.x + 22, bodyY + 26);
+
+    // Timeline track graphic
+    ctx.fillStyle = '#E2E8F0';
+    ctx.fillRect(rect.x + 16, bodyY + 48, rect.width - 32, 34);
+    ctx.fillStyle = '#34D399';
+    ctx.fillRect(rect.x + 22, bodyY + 54, Math.max(24, (rect.width - 48) * 0.45), 22);
+  } else {
+    // Notepad
+    ctx.fillStyle = '#FFFDF8';
+    ctx.fillRect(rect.x, bodyY, rect.width, bodyH);
+    ctx.strokeStyle = '#E2E8F0';
+    ctx.lineWidth = 1;
+    for (let ly = bodyY + 28; ly < rect.y + rect.height; ly += 24) {
+      ctx.beginPath();
+      ctx.moveTo(rect.x + 12, ly);
+      ctx.lineTo(rect.x + rect.width - 12, ly);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#1E293B';
+    ctx.font = '500 13px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText('مفكرة سطح المكتب', rect.x + rect.width - 16, bodyY + 23);
+    ctx.fillText('— مسودة المشهد الأول', rect.x + rect.width - 16, bodyY + 47);
+    ctx.fillStyle = '#0284C7';
+    ctx.fillText('— رسم الحركات الفيزيائية', rect.x + rect.width - 16, bodyY + 71);
+  }
+
+  ctx.restore();
+}
+
+export function renderWindows(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld,
+  player: Stickman
+): void {
+  const probePoints = [
+    player.points.lHand,
+    player.points.rHand,
+    player.points.lFoot,
+    player.points.rFoot,
+    player.points.chest,
+    player.points.head,
+  ];
+
+  for (const app of world.apps) {
+    if (app.animProgress <= 0.01) continue;
+    const r = app.currentRect;
+    if (r.width < 24 || r.height < 24) continue;
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, app.animProgress * 1.25);
+
+    // Fast layered drop shadow
+    roundedRectPath(ctx, r.x + 2, r.y + 8, r.width, r.height, 9);
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
+    ctx.fill();
+
+    roundedRectPath(ctx, r.x, r.y, r.width, r.height, 8);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fill();
+
+    // Window body content
+    renderWindowBody(ctx, app.id, r);
+
+    // Wide solid top Titlebar
+    ctx.save();
+    roundedRectPath(ctx, r.x, r.y, r.width, Math.min(WINDOW_TITLEBAR_HEIGHT, r.height), 8);
+    ctx.clip();
+    ctx.fillStyle = '#1E293B';
+    ctx.fillRect(r.x, r.y, r.width, WINDOW_TITLEBAR_HEIGHT);
+    // Top colored accent rim (makes top walkable ledge unmistakably clear)
+    ctx.fillStyle = app.accent;
+    ctx.fillRect(r.x, r.y, r.width, 4);
+    ctx.restore();
+
+    // Window border
+    roundedRectPath(ctx, r.x, r.y, r.width, r.height, 8);
+    ctx.strokeStyle = app.interactionPulse > 0 ? app.accent : 'rgba(148, 163, 184, 0.45)';
+    ctx.lineWidth = app.interactionPulse > 0 ? 2.5 : 1.5;
+    ctx.stroke();
+
+    // Titlebar icon & label (leave clear room for - and X buttons)
+    if (r.width > 140) {
+      drawAppIcon(ctx, app.id, r.x + 10, r.y + 10, 20, app.accent);
+      ctx.fillStyle = '#F1F5F9';
+      ctx.font = '600 13px "IBM Plex Sans Arabic", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(app.title, r.x + 38, r.y + 25);
+    }
+
+    // Prominent interactive Minimize (-) and Close (X) buttons
+    const mb = app.minimizeButtonRect;
+    if (mb.width > 12 && app.animProgress > 0.5) {
+      const playerNearMin = probePoints.some(
+        (pt) =>
+          pt.x >= mb.x - 20 &&
+          pt.x <= mb.x + mb.width + 20 &&
+          pt.y >= mb.y - 20 &&
+          pt.y <= mb.y + mb.height + 20
+      );
+
+      roundedRectPath(ctx, mb.x, mb.y, mb.width, mb.height, 5);
+      if (app.minimizeHitFlash > 0.1) {
+        ctx.fillStyle = '#FFFFFF';
+      } else if (playerNearMin) {
+        ctx.fillStyle = '#2563EB';
+      } else {
+        ctx.fillStyle = '#334155';
+      }
+      ctx.fill();
+
+      if (playerNearMin) {
+        ctx.strokeStyle = '#93C5FD';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      const mcx = mb.x + mb.width * 0.5;
+      const mcy = mb.y + mb.height * 0.62;
+      ctx.strokeStyle = app.minimizeHitFlash > 0.1 ? '#1E293B' : '#F8FAFC';
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(mcx - 6, mcy);
+      ctx.lineTo(mcx + 6, mcy);
+      ctx.stroke();
+    }
+
+    const cb = app.closeButtonRect;
+    if (cb.width > 12 && app.animProgress > 0.5) {
+      const playerNearX = probePoints.some(
+        (pt) =>
+          pt.x >= cb.x - 20 &&
+          pt.x <= cb.x + cb.width + 20 &&
+          pt.y >= cb.y - 20 &&
+          pt.y <= cb.y + cb.height + 20
+      );
+
+      roundedRectPath(ctx, cb.x, cb.y, cb.width, cb.height, 5);
+      if (app.xHitFlash > 0.1) {
+        ctx.fillStyle = '#FFFFFF';
+      } else if (playerNearX) {
+        ctx.fillStyle = '#DC2626';
+      } else {
+        ctx.fillStyle = '#EF4444';
+      }
+      ctx.fill();
+
+      if (playerNearX) {
+        ctx.strokeStyle = '#FEF08A';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      // Bold X glyph
+      const cx = cb.x + cb.width * 0.5;
+      const cy = cb.y + cb.height * 0.5;
+      ctx.strokeStyle = app.xHitFlash > 0.1 ? '#EF4444' : '#FFFFFF';
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 5.5, cy - 5.5);
+      ctx.lineTo(cx + 5.5, cy + 5.5);
+      ctx.moveTo(cx + 5.5, cy - 5.5);
+      ctx.lineTo(cx - 5.5, cy + 5.5);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+}
+
+export function renderStartMenu(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld
+): void {
+  const sm = world.startMenu;
+  if (sm.animProgress <= 0.02 || sm.menuRect.height < 8) return;
+
+  const r = sm.menuRect;
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, sm.animProgress * 1.25);
+
+  roundedRectPath(ctx, r.x + 2, r.y + 6, r.width, r.height, 10);
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.35)';
+  ctx.fill();
+
+  roundedRectPath(ctx, r.x, r.y, r.width, r.height, 10);
+  ctx.fillStyle = '#141E30';
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.38)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Clip inner items cleanly to rising Start Menu rect
+  ctx.beginPath();
+  ctx.rect(r.x, r.y, r.width, r.height);
+  ctx.clip();
+
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '600 12px system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('تطبيقات النظام', r.x + r.width - 14, r.y + 26);
+
+  for (const item of sm.itemRects) {
+    const app = world.apps.find((a) => a.id === item.id);
+    if (!app) continue;
+    roundedRectPath(ctx, item.rect.x, item.rect.y, item.rect.width, item.rect.height, 6);
+    ctx.fillStyle = app.status === 'open' ? 'rgba(56, 189, 248, 0.16)' : 'rgba(30, 41, 59, 0.85)';
+    ctx.fill();
+
+    drawAppIcon(ctx, app.id, item.rect.x + 8, item.rect.y + 7, 20, app.accent);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = '500 13px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(app.shortLabel, item.rect.x + 36, item.rect.y + 21);
+
+    ctx.fillStyle = app.status === 'open' ? '#34D399' : '#94A3B8';
+    ctx.font = '500 11px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    const stateTxt =
+      app.status === 'open' ? 'مفتوحة' : app.status === 'minimized' ? 'مصغر' : 'مثبت';
+    ctx.fillText(stateTxt, item.rect.x + item.rect.width - 10, item.rect.y + 21);
+  }
+
+  ctx.restore();
+}
+
+export function renderTaskbar(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld,
+  player: Stickman
+): void {
+  const barY = world.height - world.taskbarHeight;
+  ctx.save();
+
+  // Solid walkable taskbar surface
+  ctx.fillStyle = '#0B1320';
+  ctx.fillRect(0, barY, world.width, world.taskbarHeight);
+
+  // Crisp top platform line
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.32)';
+  ctx.fillRect(0, barY, world.width, 1.5);
+
+  const footX = (player.points.lFoot.x + player.points.rFoot.x) * 0.5;
+  const footY = Math.max(player.points.lFoot.y, player.points.rFoot.y);
+
+  // Small Square Start Button
+  const sb = world.startMenu.buttonRect;
+  const nearStart =
+    footX >= sb.x - 14 &&
+    footX <= sb.x + sb.width + 14 &&
+    footY >= sb.y - 24;
+
+  roundedRectPath(ctx, sb.x, sb.y, sb.width, sb.height, 8);
+  ctx.fillStyle = world.startMenu.isOpen
+    ? '#2563EB'
+    : nearStart
+      ? '#1E3A5F'
+      : '#16243A';
+  ctx.fill();
+  ctx.strokeStyle = nearStart ? '#60A5FA' : 'rgba(148, 163, 184, 0.28)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  // Centered 4-pane OS logo inside square Start button
+  const logoSize = 18;
+  const lx = sb.x + (sb.width - logoSize) * 0.5;
+  const ly = sb.y + (sb.height - logoSize) * 0.5;
+  ctx.fillStyle = '#38BDF8';
+  ctx.fillRect(lx, ly, 8, 8);
+  ctx.fillRect(lx + 10, ly, 8, 8);
+  ctx.fillStyle = '#60A5FA';
+  ctx.fillRect(lx, ly + 10, 8, 8);
+  ctx.fillRect(lx + 10, ly + 10, 8, 8);
+
+  // Pinned & Minimized Taskbar App Tiles
+  for (const app of world.apps) {
+    const tr = app.taskbarRect;
+    const nearApp =
+      footX >= tr.x - 12 &&
+      footX <= tr.x + tr.width + 12 &&
+      footY >= tr.y - 24;
+
+    roundedRectPath(ctx, tr.x, tr.y, tr.width, tr.height, 7);
+    if (app.status === 'open' || app.status === 'opening') {
+      ctx.fillStyle = 'rgba(51, 65, 85, 0.85)';
+    } else if (nearApp) {
+      ctx.fillStyle = 'rgba(30, 58, 95, 0.85)';
+    } else {
+      ctx.fillStyle = 'rgba(22, 34, 54, 0.9)';
+    }
+    ctx.fill();
+
+    ctx.strokeStyle = nearApp
+      ? app.accent
+      : app.status === 'open'
+        ? 'rgba(248, 250, 252, 0.22)'
+        : 'rgba(148, 163, 184, 0.16)';
+    ctx.lineWidth = nearApp ? 1.6 : 1;
+    ctx.stroke();
+
+    const compact = tr.width < 82;
+    drawAppIcon(
+      ctx,
+      app.id,
+      compact ? tr.x + (tr.width - 22) * 0.5 : tr.x + 9,
+      tr.y + 9,
+      22,
+      app.accent
+    );
+
+    if (!compact) {
+      ctx.fillStyle = '#E2E8F0';
+      ctx.font = '500 12px "IBM Plex Sans Arabic", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(app.shortLabel, tr.x + 37, tr.y + 24);
+    }
+
+    // Bottom status bar: full bar = open, short amber/blue bar = minimized, none = pinned/closed
+    if (app.status === 'open' || app.status === 'opening') {
+      ctx.fillStyle = app.accent;
+      ctx.fillRect(tr.x + 12, tr.y + tr.height - 4, tr.width - 24, 3);
+    } else if (app.status === 'minimized') {
+      ctx.fillStyle = '#FBBF24';
+      ctx.fillRect(tr.x + tr.width * 0.35, tr.y + tr.height - 4, tr.width * 0.3, 3);
+    }
+  }
+
+  // Right System Tray Clock
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '600 12px "JetBrains Mono", monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(`${hh}:${mm}`, world.width - 16, barY + 25);
+
+  if (world.width > 560) {
+    ctx.fillStyle = '#64748B';
+    ctx.font = '500 11px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText('StickOS', world.width - 16, barY + 41);
+  }
+
+  ctx.restore();
+}
+
+function drawSmoothLimb(
+  ctx: CanvasRenderingContext2D,
+  ax: number,
+  ay: number,
+  jx: number,
+  jy: number,
+  bx: number,
+  by: number,
+  width: number,
+  color: string
+): void {
+  // Continuous rounded curve through joint (no sharp elbow/knee splits or outline)
+  const m1x = ax + (jx - ax) * 0.58;
+  const m1y = ay + (jy - ay) * 0.58;
+  const m2x = jx + (bx - jx) * 0.42;
+  const m2y = jy + (by - jy) * 0.42;
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(m1x, m1y);
+  ctx.quadraticCurveTo(jx, jy, m2x, m2y);
+  ctx.lineTo(bx, by);
+  ctx.stroke();
+}
+
+export function renderStickman(
+  ctx: CanvasRenderingContext2D,
+  stickman: Stickman,
+  _time: number
+): void {
+  const p = stickman.points;
+  const col = stickman.hurtFlash > 0.25 ? '#EF4444' : stickman.color;
+
+  // Dash / Co-op boost motion trail
+  for (const t of stickman.trail) {
+    ctx.save();
+    ctx.globalAlpha = t.alpha * 0.35;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(t.x, t.y - 12, 8.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Co-op jump boost ring flash beneath player
+  if (stickman.coopBoostFlash > 0.05) {
+    ctx.save();
+    ctx.globalAlpha = stickman.coopBoostFlash * 0.75;
+    ctx.strokeStyle = '#38BDF8';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(
+      p.pelvis.x,
+      p.pelvis.y + 28,
+      20 + (1 - stickman.coopBoostFlash) * 26,
+      7 + (1 - stickman.coopBoostFlash) * 8,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Soft ground shadow
+  if (stickman.grounded) {
+    const footMidX = (p.lFoot.x + p.rFoot.x) * 0.5;
+    const footMaxY = Math.max(p.lFoot.y, p.rFoot.y) + 4;
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.3)';
+    ctx.beginPath();
+    ctx.ellipse(footMidX, footMaxY, 15, 3.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Back limbs (smooth continuous curves)
+  drawSmoothLimb(ctx, p.pelvis.x, p.pelvis.y, p.lKnee.x, p.lKnee.y, p.lFoot.x, p.lFoot.y, 4.6, col);
+  drawSmoothLimb(ctx, p.neck.x, p.neck.y, p.lElbow.x, p.lElbow.y, p.lHand.x, p.lHand.y, 4.1, col);
+
+  // Smooth curved spine
+  drawSmoothLimb(ctx, p.pelvis.x, p.pelvis.y, p.chest.x, p.chest.y, p.neck.x, p.neck.y, 5.2, col);
+
+  // Front limbs (smooth continuous curves)
+  drawSmoothLimb(ctx, p.pelvis.x, p.pelvis.y, p.rKnee.x, p.rKnee.y, p.rFoot.x, p.rFoot.y, 4.6, col);
+  drawSmoothLimb(ctx, p.neck.x, p.neck.y, p.rElbow.x, p.rElbow.y, p.rHand.x, p.rHand.y, 4.1, col);
+
+  // Attack swoosh arc
+  if (stickman.attackTimer > 0.04) {
+    const strikePt =
+      stickman.attackType === 'punch'
+        ? stickman.facing === 1
+          ? p.rHand
+          : p.lHand
+        : stickman.facing === 1
+          ? p.rFoot
+          : p.lFoot;
+    ctx.save();
+    ctx.strokeStyle = '#FEF08A';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    const startAngle = stickman.facing === 1 ? -0.9 : Math.PI - 0.9;
+    const endAngle = stickman.facing === 1 ? 0.9 : Math.PI + 0.9;
+    ctx.arc(strikePt.x - stickman.facing * 6, strikePt.y, 16, startAngle, endAngle);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Head (completely outline-free: hollow ring for Player, solid head for Partner)
+  const hr = p.head.radius;
+  ctx.save();
+  ctx.translate(p.head.x, p.head.y);
+  ctx.scale(stickman.squashX, stickman.squashY);
+
+  if (stickman.hollowHead) {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 4.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, hr - 1.5, 0, Math.PI * 2);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(0, 0, hr - 1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  ctx.restore();
+}
+
+export function renderParticles(ctx: CanvasRenderingContext2D, pool: Particle[]): void {
+  ctx.save();
+  for (let i = 0; i < pool.length; i++) {
+    const pt = pool[i];
+    if (!pt.active) continue;
+    ctx.globalAlpha = Math.max(0, pt.alpha);
+    if (pt.kind === 'ring') {
+      ctx.strokeStyle = pt.color;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = pt.color;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}

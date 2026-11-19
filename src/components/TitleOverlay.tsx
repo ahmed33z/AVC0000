@@ -1,0 +1,134 @@
+import React from 'react';
+import { Monitor, Smartphone, Play } from 'lucide-react';
+
+interface TitleOverlayProps {
+  showTouchControls: boolean;
+  onToggleTouchControls: (enabled: boolean) => void;
+  onStart: () => void;
+}
+
+export const TitleOverlay: React.FC<TitleOverlayProps> = ({
+  showTouchControls,
+  onToggleTouchControls,
+  onStart,
+}) => {
+  return (
+    <div
+      className="fixed inset-0 z-20 flex flex-col items-center justify-between px-6 py-8 pointer-events-none"
+      role="dialog"
+      aria-label="شاشة البداية"
+    >
+      <div className="h-4" aria-hidden="true" />
+
+      {/* Center Negative-Space Title Lockup */}
+      <div
+        className="pointer-events-auto w-full max-w-lg rounded-xl border border-slate-700/80 px-7 py-7 text-center shadow-2xl"
+        style={{ backgroundColor: 'rgba(13, 22, 38, 0.92)' }}
+      >
+        {/* Custom SVG Emblem: Stickman leaping across OS Window frame */}
+        <div className="mx-auto mb-4 flex justify-center">
+          <svg
+            viewBox="0 0 120 68"
+            className="h-16 w-28"
+            aria-hidden="true"
+          >
+            {/* Mini OS window frame */}
+            <rect
+              x="16"
+              y="26"
+              width="88"
+              height="36"
+              rx="4"
+              fill="#1E293B"
+              stroke="#38BDF8"
+              strokeWidth="2"
+            />
+            <rect x="16" y="26" width="88" height="10" rx="3" fill="#0F172A" />
+            <rect x="90" y="28" width="10" height="6" rx="1.5" fill="#EF4444" />
+            {/* Linked-point stickman vaulting above */}
+            <circle cx="58" cy="14" r="6.5" fill="#0F172A" stroke="#FF6B2B" strokeWidth="3.2" />
+            <path
+              d="M58 21 L54 32 M56 24 L42 18 M56 24 L74 17 M54 32 L43 44 M54 32 L69 39"
+              stroke="#FF6B2B"
+              strokeWidth="3.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              fill="none"
+            />
+            {/* Co-op partner silhouette */}
+            <circle cx="84" cy="48" r="4.5" fill="#38BDF8" />
+            <path
+              d="M84 52 L84 61 M84 55 L76 47 M84 55 L92 47"
+              stroke="#38BDF8"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              fill="none"
+            />
+          </svg>
+        </div>
+
+        <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-50">
+          StickOS
+        </h1>
+        <p className="mt-2 text-sm sm:text-base text-slate-300 leading-relaxed">
+          نموذج أولي تفاعلي بفيزياء النقاط المترابطة داخل سطح مكتب نظام التشغيل
+        </p>
+
+        {/* Touch Controls Preference Before Starting */}
+        <div className="mt-6 text-right">
+          <p className="mb-2 text-xs font-semibold text-slate-400 text-center">
+            وضع أزرار التحكم على الشاشة
+          </p>
+          <div
+            className="grid grid-cols-2 gap-2 rounded-lg p-1.5 border border-slate-700/70"
+            style={{ backgroundColor: 'rgba(15, 23, 42, 0.9)' }}
+            role="group"
+            aria-label="إظهار أو إخفاء أزرار التحكم اللمسية"
+          >
+            <button
+              type="button"
+              onClick={() => onToggleTouchControls(false)}
+              aria-pressed={!showTouchControls}
+              className={`flex items-center justify-center gap-2 rounded-md px-3 py-2.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                !showTouchControls
+                  ? 'bg-slate-100 text-slate-900 shadow-sm'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+              }`}
+            >
+              <Monitor className="h-4 w-4 shrink-0" />
+              <span>إخفاء (للكمبيوتر)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onToggleTouchControls(true)}
+              aria-pressed={showTouchControls}
+              className={`flex items-center justify-center gap-2 rounded-md px-3 py-2.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                showTouchControls
+                  ? 'bg-sky-500 text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+              }`}
+            >
+              <Smartphone className="h-4 w-4 shrink-0" />
+              <span>إظهار (للهاتف)</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Primary Start Action */}
+        <div className="mt-6">
+          <button
+            type="button"
+            data-start="true"
+            onClick={onStart}
+            className="inline-flex w-full items-center justify-center gap-2.5 rounded-lg bg-[#FF6B2B] px-6 py-3.5 text-base font-bold text-slate-950 shadow-lg transition-transform hover:bg-[#ff7e47] active:scale-[0.98] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-400"
+          >
+            <Play className="h-5 w-5 fill-current" />
+            <span>بدء اللعب</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="h-4" aria-hidden="true" />
+    </div>
+  );
+};

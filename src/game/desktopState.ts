@@ -1,0 +1,662 @@
+import { AppId, DesktopWorld, Rect, Stickman, TaskbarApp } from './types';
+
+export const TASKBAR_HEIGHT = 54;
+export const WINDOW_TITLEBAR_HEIGHT = 40;
+export const CLOSE_BTN_WIDTH = 36;
+export const CLOSE_BTN_HEIGHT = 28;
+export const START_MENU_AUTO_CLOSE_SECONDS = 3.5;
+const SCREEN_WINDOW_MARGIN = 8;
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+export function easeOutBack(t: number): number {
+  const c1 = 1.25;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+}
+
+export function pointInRect(px: number, py: number, r: Rect, pad = 0): boolean {
+  return (
+    px >= r.x - pad &&
+    px <= r.x + r.width + pad &&
+    py >= r.y - pad &&
+    py <= r.y + r.height + pad
+  );
+}
+
+export function createDesktopWorld(width: number, height: number): DesktopWorld {
+  const apps: TaskbarApp[] = [
+    {
+      id: 'notepad',
+      title: 'المفكرة — Notepad',
+      shortLabel: 'المفكرة',
+      accent: '#38BDF8',
+      initialMinimized: true,
+      status: 'minimized',
+      taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
+      windowLayout: {
+        xRatio: 0.08,
+        yRatio: 0.76,
+        wRatio: 0.28,
+        hRatio: 0.22,
+        minW: 190,
+        minH: 130,
+        maxW: 415,
+        maxH: 195,
+      },
+      animProgress: 0,
+      pushOffsetX: 0,
+      pushVx: 0,
+      prevRect: { x: 0, y: 0, width: 0, height: 0 },
+      currentRect: { x: 0, y: 0, width: 0, height: 0 },
+      minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      closeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      minimizeHitFlash: 0,
+      xHitFlash: 0,
+      openBounce: 0,
+      interactionPulse: 0,
+    },
+    {
+      id: 'paint',
+      title: 'الرسام — Paint Studio',
+      shortLabel: 'الرسام',
+      accent: '#FB923C',
+      initialMinimized: false,
+      status: 'closed',
+      taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
+      windowLayout: {
+        xRatio: 0.37,
+        yRatio: 0.48,
+        wRatio: 0.28,
+        hRatio: 0.27,
+        minW: 200,
+        minH: 140,
+        maxW: 400,
+        maxH: 215,
+      },
+      animProgress: 0,
+      pushOffsetX: 0,
+      pushVx: 0,
+      prevRect: { x: 0, y: 0, width: 0, height: 0 },
+      currentRect: { x: 0, y: 0, width: 0, height: 0 },
+      minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      closeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      minimizeHitFlash: 0,
+      xHitFlash: 0,
+      openBounce: 0,
+      interactionPulse: 0,
+    },
+    {
+      id: 'browser',
+      title: 'المتصفح — Animator Web',
+      shortLabel: 'المتصفح',
+      accent: '#34D399',
+      initialMinimized: true,
+      status: 'minimized',
+      taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
+      windowLayout: {
+        xRatio: 0.16,
+        yRatio: 0.18,
+        wRatio: 0.31,
+        hRatio: 0.25,
+        minW: 210,
+        minH: 130,
+        maxW: 440,
+        maxH: 215,
+      },
+      animProgress: 0,
+      pushOffsetX: 0,
+      pushVx: 0,
+      prevRect: { x: 0, y: 0, width: 0, height: 0 },
+      currentRect: { x: 0, y: 0, width: 0, height: 0 },
+      minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      closeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      minimizeHitFlash: 0,
+      xHitFlash: 0,
+      openBounce: 0,
+      interactionPulse: 0,
+    },
+    {
+      id: 'terminal',
+      title: 'الطرفية — System Shell',
+      shortLabel: 'الطرفية',
+      accent: '#A78BFA',
+      initialMinimized: false,
+      status: 'closed',
+      taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
+      windowLayout: {
+        xRatio: 0.68,
+        yRatio: 0.76,
+        wRatio: 0.26,
+        hRatio: 0.22,
+        minW: 190,
+        minH: 130,
+        maxW: 370,
+        maxH: 195,
+      },
+      animProgress: 0,
+      pushOffsetX: 0,
+      pushVx: 0,
+      prevRect: { x: 0, y: 0, width: 0, height: 0 },
+      currentRect: { x: 0, y: 0, width: 0, height: 0 },
+      minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      closeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      minimizeHitFlash: 0,
+      xHitFlash: 0,
+      openBounce: 0,
+      interactionPulse: 0,
+    },
+  ];
+
+  const world: DesktopWorld = {
+    width,
+    height,
+    taskbarHeight: TASKBAR_HEIGHT,
+    apps,
+    startMenu: {
+      isOpen: false,
+      animProgress: 0,
+      autoCloseTimer: 0,
+      buttonRect: { x: 12, y: height - TASKBAR_HEIGHT + 7, width: 40, height: 40 },
+      targetMenuRect: { x: 12, y: height - TASKBAR_HEIGHT - 220, width: 220, height: 212 },
+      prevMenuRect: { x: 12, y: height - TASKBAR_HEIGHT, width: 220, height: 0 },
+      menuRect: { x: 12, y: height - TASKBAR_HEIGHT, width: 220, height: 0 },
+      itemRects: [],
+    },
+    openCount: 0,
+    closedCount: 0,
+  };
+
+  layoutDesktopWorld(world, width, height);
+  return world;
+}
+
+export function resolveBaseWindowRect(app: TaskbarApp, width: number, height: number): Rect {
+  const playHeight = Math.max(260, height - TASKBAR_HEIGHT);
+  const w = clamp(
+    width * app.windowLayout.wRatio,
+    app.windowLayout.minW,
+    Math.min(app.windowLayout.maxW, width - 28)
+  );
+  const h = clamp(
+    playHeight * app.windowLayout.hRatio,
+    app.windowLayout.minH,
+    Math.min(app.windowLayout.maxH, playHeight - 40)
+  );
+  const x = clamp(width * app.windowLayout.xRatio, 14, Math.max(14, width - w - 14));
+  const y = clamp(playHeight * app.windowLayout.yRatio, 16, Math.max(16, playHeight - h - 12));
+  return { x, y, width: w, height: h };
+}
+
+export function resolveTargetWindowRect(app: TaskbarApp, width: number, height: number): Rect {
+  const base = resolveBaseWindowRect(app, width, height);
+  const minX = SCREEN_WINDOW_MARGIN;
+  const maxX = Math.max(SCREEN_WINDOW_MARGIN, width - base.width - SCREEN_WINDOW_MARGIN);
+  const x = clamp(base.x + app.pushOffsetX, minX, maxX);
+  app.pushOffsetX = x - base.x;
+  return { x, y: base.y, width: base.width, height: base.height };
+}
+
+function updateStartMenuCurrentRect(world: DesktopWorld): void {
+  const sm = world.startMenu;
+  const barY = world.height - world.taskbarHeight;
+  sm.prevMenuRect = { ...sm.menuRect };
+
+  if (sm.animProgress <= 0.001) {
+    sm.menuRect = {
+      x: sm.targetMenuRect.x,
+      y: barY,
+      width: sm.targetMenuRect.width,
+      height: 0,
+    };
+    return;
+  }
+
+  const t = clamp(sm.animProgress, 0, 1);
+  const curH = sm.targetMenuRect.height * t;
+  sm.menuRect = {
+    x: sm.targetMenuRect.x,
+    y: barY - 6 - curH,
+    width: sm.targetMenuRect.width,
+    height: curH,
+  };
+
+  const compact = world.width < 640;
+  const menuW = compact ? 196 : 228;
+  sm.itemRects = world.apps.map((app, idx) => ({
+    id: app.id,
+    rect: {
+      x: sm.menuRect.x + 10,
+      y: sm.menuRect.y + 44 + idx * 40,
+      width: menuW - 20,
+      height: 34,
+    },
+  }));
+}
+
+export function layoutDesktopWorld(world: DesktopWorld, width: number, height: number): void {
+  world.width = width;
+  world.height = height;
+  const barY = height - world.taskbarHeight;
+  const compact = width < 640;
+
+  // Small square Start button in bottom taskbar
+  const startSize = 40;
+  const startX = 12;
+  world.startMenu.buttonRect = {
+    x: startX,
+    y: barY + (world.taskbarHeight - startSize) * 0.5,
+    width: startSize,
+    height: startSize,
+  };
+
+  const trayReserve = compact ? 74 : 118;
+  const availableW = Math.max(180, width - (startX + startSize + 14) - trayReserve);
+  const gap = compact ? 6 : 10;
+  const slotW = clamp(
+    (availableW - gap * (world.apps.length - 1)) / world.apps.length,
+    44,
+    compact ? 92 : 126
+  );
+
+  let cursorX = startX + startSize + (compact ? 10 : 14);
+  for (const app of world.apps) {
+    app.taskbarRect = {
+      x: cursorX,
+      y: barY + 7,
+      width: slotW,
+      height: 40,
+    };
+    cursorX += slotW + gap;
+  }
+
+  const menuW = compact ? 196 : 228;
+  const menuH = 216;
+  const menuX = 12;
+  const menuY = Math.max(20, barY - menuH - 6);
+  world.startMenu.targetMenuRect = { x: menuX, y: menuY, width: menuW, height: menuH };
+  updateStartMenuCurrentRect(world);
+
+  for (const app of world.apps) {
+    updateAppCurrentRect(app, width, height);
+  }
+}
+
+export function updateAppCurrentRect(app: TaskbarApp, width: number, height: number): void {
+  app.prevRect = { ...app.currentRect };
+  const target = resolveTargetWindowRect(app, width, height);
+  if (app.animProgress <= 0.001) {
+    app.currentRect = {
+      x: app.taskbarRect.x,
+      y: app.taskbarRect.y,
+      width: app.taskbarRect.width,
+      height: app.taskbarRect.height,
+    };
+    app.minimizeButtonRect = { x: -100, y: -100, width: 0, height: 0 };
+    app.closeButtonRect = { x: -100, y: -100, width: 0, height: 0 };
+    return;
+  }
+
+  const rawT = clamp(app.animProgress, 0, 1);
+  const scaleT = app.status === 'opening' ? easeOutBack(rawT) : rawT;
+  const sx = app.taskbarRect.x + app.taskbarRect.width * 0.5;
+  const sy = app.taskbarRect.y + app.taskbarRect.height * 0.5;
+  const tx = target.x + target.width * 0.5;
+  const ty = target.y + target.height * 0.5;
+
+  const cx = lerp(sx, tx, rawT);
+  const cy = lerp(sy, ty, rawT);
+  const w = Math.max(48, lerp(app.taskbarRect.width, target.width, scaleT));
+  const h = Math.max(32, lerp(app.taskbarRect.height, target.height, scaleT));
+
+  const rect: Rect = {
+    x: cx - w * 0.5,
+    y: cy - h * 0.5,
+    width: w,
+    height: h,
+  };
+  app.currentRect = rect;
+
+  const btnW = Math.min(CLOSE_BTN_WIDTH, Math.max(24, rect.width * 0.14));
+  const btnH = CLOSE_BTN_HEIGHT;
+  const btnY = rect.y + (WINDOW_TITLEBAR_HEIGHT - btnH) * 0.5;
+  app.closeButtonRect = {
+    x: rect.x + rect.width - btnW - 8,
+    y: btnY,
+    width: btnW,
+    height: btnH,
+  };
+  app.minimizeButtonRect = {
+    x: app.closeButtonRect.x - btnW - 6,
+    y: btnY,
+    width: btnW,
+    height: btnH,
+  };
+}
+
+export interface SolidBarrierRect extends Rect {
+  risingVelocityY: number;
+  appId?: AppId;
+}
+
+export function getActiveSolidRects(world: DesktopWorld, dt = 1 / 60): SolidBarrierRect[] {
+  const solids: SolidBarrierRect[] = [];
+  const safeDt = Math.max(dt, 0.004);
+
+  for (const app of world.apps) {
+    if (
+      (app.status === 'open' || app.status === 'opening') &&
+      app.animProgress > 0.08 &&
+      app.currentRect.width > 36 &&
+      app.currentRect.height > 24
+    ) {
+      const topDelta = app.currentRect.y - app.prevRect.y;
+      const risingVy = app.status === 'opening' && topDelta < 0 ? topDelta / safeDt : 0;
+      solids.push({
+        ...app.currentRect,
+        risingVelocityY: risingVy,
+        appId: app.id,
+      });
+    }
+  }
+
+  if (world.startMenu.animProgress > 0.08 && world.startMenu.menuRect.height > 14) {
+    const topDelta = world.startMenu.menuRect.y - world.startMenu.prevMenuRect.y;
+    const risingVy = world.startMenu.isOpen && topDelta < 0 ? topDelta / safeDt : 0;
+    solids.push({
+      ...world.startMenu.menuRect,
+      risingVelocityY: risingVy,
+    });
+  }
+
+  return solids;
+}
+
+function clampPushedWindowAgainstObstacles(
+  world: DesktopWorld,
+  app: TaskbarApp,
+  desiredX: number
+): number {
+  const base = resolveBaseWindowRect(app, world.width, world.height);
+  let x = clamp(
+    desiredX,
+    SCREEN_WINDOW_MARGIN,
+    Math.max(SCREEN_WINDOW_MARGIN, world.width - base.width - SCREEN_WINDOW_MARGIN)
+  );
+
+  // Solid barrier against other open windows that share vertical range
+  for (const other of world.apps) {
+    if (other.id === app.id || (other.status !== 'open' && other.status !== 'opening')) continue;
+    const oRect = other.currentRect;
+    const vertOverlap = base.y < oRect.y + oRect.height - 6 && base.y + base.height > oRect.y + 6;
+    if (!vertOverlap) continue;
+
+    const prevX = app.currentRect.x;
+    if (prevX + base.width <= oRect.x + 2 && x + base.width > oRect.x) {
+      x = Math.min(x, oRect.x - base.width);
+      app.pushVx = 0;
+    } else if (prevX >= oRect.x + oRect.width - 2 && x < oRect.x + oRect.width) {
+      x = Math.max(x, oRect.x + oRect.width);
+      app.pushVx = 0;
+    }
+  }
+
+  return x - base.x;
+}
+
+export function applyWindowPushFromStickman(
+  world: DesktopWorld,
+  appId: AppId,
+  pushDir: -1 | 1,
+  dt: number
+): boolean {
+  const app = world.apps.find((a) => a.id === appId);
+  if (!app || app.status !== 'open') return false;
+
+  const pushSpeed = 190;
+  app.pushVx = pushDir * pushSpeed;
+  const base = resolveBaseWindowRect(app, world.width, world.height);
+  const desiredX = base.x + app.pushOffsetX + app.pushVx * dt;
+  const clampedOffset = clampPushedWindowAgainstObstacles(world, app, desiredX);
+  const moved = Math.abs(clampedOffset - app.pushOffsetX) > 0.01;
+  app.pushOffsetX = clampedOffset;
+  updateAppCurrentRect(app, world.width, world.height);
+  return moved;
+}
+
+export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
+  let openCount = 0;
+  for (const app of world.apps) {
+    if (app.xHitFlash > 0) app.xHitFlash = Math.max(0, app.xHitFlash - dt * 5);
+    if (app.minimizeHitFlash > 0) app.minimizeHitFlash = Math.max(0, app.minimizeHitFlash - dt * 5);
+    if (app.openBounce > 0) app.openBounce = Math.max(0, app.openBounce - dt * 4);
+    if (app.interactionPulse > 0) app.interactionPulse = Math.max(0, app.interactionPulse - dt * 3);
+
+    if (app.status === 'opening') {
+      app.animProgress = Math.min(1, app.animProgress + dt * 5.2);
+      if (app.animProgress >= 1) {
+        app.status = 'open';
+        app.openBounce = 1;
+      }
+      updateAppCurrentRect(app, world.width, world.height);
+    } else if (app.status === 'closing') {
+      app.animProgress = Math.max(0, app.animProgress - dt * 5.2);
+      if (app.animProgress <= 0) {
+        app.status = 'closed';
+        app.pushOffsetX = 0;
+        app.pushVx = 0;
+      }
+      updateAppCurrentRect(app, world.width, world.height);
+    } else if (app.status === 'minimizing') {
+      app.animProgress = Math.max(0, app.animProgress - dt * 5.2);
+      if (app.animProgress <= 0) {
+        app.status = 'minimized';
+        app.pushVx = 0;
+      }
+      updateAppCurrentRect(app, world.width, world.height);
+    } else if (app.status === 'open') {
+      app.animProgress = 1;
+      if (Math.abs(app.pushVx) > 2) {
+        const base = resolveBaseWindowRect(app, world.width, world.height);
+        const desiredX = base.x + app.pushOffsetX + app.pushVx * dt;
+        app.pushOffsetX = clampPushedWindowAgainstObstacles(world, app, desiredX);
+        app.pushVx *= Math.pow(0.0005, dt);
+        if (Math.abs(app.pushVx) < 4) app.pushVx = 0;
+      } else {
+        app.pushVx = 0;
+      }
+      updateAppCurrentRect(app, world.width, world.height);
+    }
+
+    if (app.status === 'open' || app.status === 'opening') {
+      openCount++;
+    }
+  }
+
+  // Start menu smooth rise + automatic hide after a few seconds
+  if (world.startMenu.isOpen) {
+    world.startMenu.animProgress = Math.min(1, world.startMenu.animProgress + dt * 7.5);
+    world.startMenu.autoCloseTimer = Math.max(0, world.startMenu.autoCloseTimer - dt);
+    if (world.startMenu.autoCloseTimer <= 0) {
+      world.startMenu.isOpen = false;
+    }
+  } else {
+    world.startMenu.animProgress = Math.max(0, world.startMenu.animProgress - dt * 6.5);
+  }
+  updateStartMenuCurrentRect(world);
+
+  world.openCount = openCount;
+}
+
+export function openAppFromStickman(world: DesktopWorld, appId: AppId): boolean {
+  const app = world.apps.find((a) => a.id === appId);
+  if (!app) return false;
+
+  if (
+    app.status === 'closed' ||
+    app.status === 'minimized' ||
+    app.status === 'closing' ||
+    app.status === 'minimizing'
+  ) {
+    app.status = 'opening';
+    app.interactionPulse = 1;
+    app.pushVx = 0;
+    world.startMenu.isOpen = false;
+    return true;
+  }
+
+  app.interactionPulse = 1;
+  return false;
+}
+
+export function minimizeAppFromStickman(world: DesktopWorld, appId: AppId): boolean {
+  const app = world.apps.find((a) => a.id === appId);
+  if (!app) return false;
+  if (app.status === 'open' || app.status === 'opening') {
+    app.status = 'minimizing';
+    app.minimizeHitFlash = 1;
+    app.pushVx = 0;
+    return true;
+  }
+  return false;
+}
+
+export function closeAppFromStickman(world: DesktopWorld, appId: AppId): boolean {
+  const app = world.apps.find((a) => a.id === appId);
+  if (!app) return false;
+  if (app.status === 'open' || app.status === 'opening') {
+    app.status = 'closing';
+    app.xHitFlash = 1;
+    app.pushVx = 0;
+    world.closedCount += 1;
+    return true;
+  }
+  return false;
+}
+
+function getStickmanProbePoints(stickman: Stickman): Array<{ x: number; y: number }> {
+  const p = stickman.points;
+  return [
+    { x: p.lHand.x, y: p.lHand.y },
+    { x: p.rHand.x, y: p.rHand.y },
+    { x: p.lFoot.x, y: p.lFoot.y },
+    { x: p.rFoot.x, y: p.rFoot.y },
+    { x: p.pelvis.x, y: p.pelvis.y },
+    { x: p.chest.x, y: p.chest.y },
+    { x: p.head.x, y: p.head.y },
+  ];
+}
+
+function closestProbeDist(probes: Array<{ x: number; y: number }>, r: Rect): number {
+  const cx = r.x + r.width * 0.5;
+  const cy = r.y + r.height * 0.5;
+  let best = Infinity;
+  for (const pt of probes) {
+    const d = Math.hypot(pt.x - cx, pt.y - cy);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+export interface StickmanWorldFeedback {
+  openedAppId: AppId | null;
+  minimizedAppId: AppId | null;
+  closedAppId: AppId | null;
+  toggledStartMenu: boolean;
+}
+
+export function triggerStickmanInteractions(
+  world: DesktopWorld,
+  stickman: Stickman,
+  isActionTrigger: boolean,
+  isBodyImpactTrigger: boolean
+): StickmanWorldFeedback {
+  const feedback: StickmanWorldFeedback = {
+    openedAppId: null,
+    minimizedAppId: null,
+    closedAppId: null,
+    toggledStartMenu: false,
+  };
+
+  if (!isActionTrigger && !isBodyImpactTrigger) {
+    return feedback;
+  }
+
+  const probes = getStickmanProbePoints(stickman);
+
+  // 1. Check Minimize (-) and Close (X) buttons on open windows (pick closest if near both)
+  for (const app of world.apps) {
+    if (app.status !== 'open') continue;
+    const pad = isActionTrigger ? 20 : 10;
+    const hitClose = probes.some((pt) => pointInRect(pt.x, pt.y, app.closeButtonRect, pad));
+    const hitMin = probes.some((pt) => pointInRect(pt.x, pt.y, app.minimizeButtonRect, pad));
+
+    if (hitClose && hitMin) {
+      const distClose = closestProbeDist(probes, app.closeButtonRect);
+      const distMin = closestProbeDist(probes, app.minimizeButtonRect);
+      if (distMin <= distClose) {
+        if (minimizeAppFromStickman(world, app.id)) {
+          feedback.minimizedAppId = app.id;
+          return feedback;
+        }
+      } else if (closeAppFromStickman(world, app.id)) {
+        feedback.closedAppId = app.id;
+        return feedback;
+      }
+    } else if (hitMin) {
+      if (minimizeAppFromStickman(world, app.id)) {
+        feedback.minimizedAppId = app.id;
+        return feedback;
+      }
+    } else if (hitClose) {
+      if (closeAppFromStickman(world, app.id)) {
+        feedback.closedAppId = app.id;
+        return feedback;
+      }
+    }
+  }
+
+  if (!isActionTrigger) {
+    return feedback;
+  }
+
+  // 2. Start menu items
+  if (world.startMenu.isOpen && world.startMenu.animProgress > 0.6) {
+    for (const item of world.startMenu.itemRects) {
+      if (probes.some((pt) => pointInRect(pt.x, pt.y, item.rect, 12))) {
+        if (openAppFromStickman(world, item.id)) {
+          feedback.openedAppId = item.id;
+        }
+        return feedback;
+      }
+    }
+  }
+
+  // 3. Small square Start button
+  if (probes.some((pt) => pointInRect(pt.x, pt.y, world.startMenu.buttonRect, 18))) {
+    world.startMenu.isOpen = !world.startMenu.isOpen;
+    if (world.startMenu.isOpen) {
+      world.startMenu.autoCloseTimer = START_MENU_AUTO_CLOSE_SECONDS;
+    }
+    feedback.toggledStartMenu = true;
+    return feedback;
+  }
+
+  // 4. Taskbar app icons
+  for (const app of world.apps) {
+    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.taskbarRect, 18))) {
+      if (openAppFromStickman(world, app.id)) {
+        feedback.openedAppId = app.id;
+      }
+      return feedback;
+    }
+  }
+
+  return feedback;
+}
