@@ -112,6 +112,11 @@ export default function App() {
     touchJustPressed: Record<TouchActionKey, boolean>;
     lastHudKey: string;
     pausedRendered: boolean;
+    viewScale: number;
+    viewOffsetX: number;
+    viewOffsetY: number;
+    canvasCssW: number;
+    canvasCssH: number;
   } | null>(null);
 
   const syncBodyState = useCallback((phase: GamePhase, openWindows: number) => {
@@ -286,6 +291,11 @@ export default function App() {
       },
       lastHudKey: '',
       pausedRendered: false,
+      viewScale: 1,
+      viewOffsetX: 0,
+      viewOffsetY: 0,
+      canvasCssW: initW,
+      canvasCssH: initH,
     };
 
     syncBodyState(phaseRef.current, 0);
@@ -296,15 +306,36 @@ export default function App() {
       sim.pausedRendered = false;
       const oldH = sim.world.height;
       const rect = canvas.getBoundingClientRect();
-      const w = Math.max(320, Math.round(rect.width || window.innerWidth));
-      const h = Math.max(320, Math.round(rect.height || window.innerHeight));
+      const vw = Math.max(320, Math.round(rect.width || window.innerWidth));
+      const vh = Math.max(320, Math.round(rect.height || window.innerHeight));
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      layoutDesktopWorld(sim.world, w, h);
+      canvas.width = Math.round(vw * dpr);
+      canvas.height = Math.round(vh * dpr);
 
-      const deltaY = h - oldH;
+      // Keep playfield balanced Landscape at all times so Cursor stays within reach
+      let simW = vw;
+      let simH = vh;
+      let scale = 1;
+      let offsetX = 0;
+      let offsetY = 0;
+      if (vw < vh * 1.32) {
+        simW = Math.max(960, vw);
+        simH = Math.round(simW / 1.56);
+        scale = Math.min(vw / simW, vh / simH);
+        offsetX = (vw - simW * scale) * 0.5;
+        offsetY = (vh - simH * scale) * 0.5;
+      }
+
+      sim.viewScale = scale;
+      sim.viewOffsetX = offsetX;
+      sim.viewOffsetY = offsetY;
+      sim.canvasCssW = vw;
+      sim.canvasCssH = vh;
+
+      ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * offsetX, dpr * offsetY);
+      layoutDesktopWorld(sim.world, simW, simH);
+
+      const deltaY = simH - oldH;
       if (Math.abs(deltaY) > 1) {
         [sim.player, sim.partner].forEach((st) => {
           if (st.grounded) {
@@ -438,12 +469,14 @@ export default function App() {
             just.has('ShiftRight') ||
             just.has('KeyK') ||
             tj.dash,
-          attackPressed: false,
+          attackPressed:
+            just.has('KeyF') ||
+            just.has('KeyJ') ||
+            just.has('KeyX') ||
+            just.has('KeyZ'),
           interactPressed:
             just.has('KeyE') ||
             just.has('Enter') ||
-            just.has('KeyJ') ||
-            just.has('KeyF') ||
             tj.action,
           coopPressed: just.has('KeyC') || just.has('KeyQ') || tj.coop,
         };
@@ -456,9 +489,12 @@ export default function App() {
         // Step world animations (Windows + Start Menu auto-close)
         stepDesktopWorld(sim.world, dt);
 
-        // Initiate natural targeted limb reach (hand or foot) when Interact is pressed
+        // Initiate targeted limb reach if a UI target is nearby; otherwise allow Action to swing/attack
         if (playerInput.interactPressed) {
-          tryStartStickmanInteract(sim.world, sim.player);
+          const startedInteract = tryStartStickmanInteract(sim.world, sim.player);
+          if (!startedInteract) {
+            playerInput.attackPressed = true;
+          }
         }
 
         // Step Player physics (with solid stickman-vs-stickman separation)
@@ -526,10 +562,26 @@ export default function App() {
           soundEngine.play('windowClose');
           spawnBurst(cEvents.impactX, cEvents.impactY, 12, '#CBD5E1', 200, 'spark');
         }
+        if (cEvents.playerHitCreature) {
+          sim.hitstop = 0.032;
+          sim.trauma = Math.min(1, sim.trauma + 0.18);
+          spawnBurst(cEvents.impactX, cEvents.impactY, 8, '#F8FAFC', 170, 'spark');
+        }
+        if (cEvents.pickedUpSword) {
+          soundEngine.play('swordPickup');
+          spawnBurst(cEvents.impactX, cEvents.impactY, 1, '#38BDF8', 0, 'ring');
+          spawnBurst(cEvents.impactX, cEvents.impactY, 10, '#E2E8F0', 180, 'spark');
+        }
+        if (cEvents.threwProp) {
+          soundEngine.play('dash');
+        }
 
         const pFootX = (sim.player.points.lFoot.x + sim.player.points.rFoot.x) * 0.5;
         const pFootY = Math.max(sim.player.points.lFoot.y, sim.player.points.rFoot.y);
 
+        if (pEvents.attacked) {
+          soundEngine.play(sim.player.hasSword ? 'swordSwing' : 'attack');
+        }
         if (pEvents.coopLaunched) {
           soundEngine.play('coopLaunch');
           spawnBurst(sim.player.points.pelvis.x, sim.player.points.pelvis.y + 20, 1, '#38BDF8', 0, 'ring');
@@ -624,6 +676,13 @@ export default function App() {
         }
         // Render Frame
         ctx.save();
+        if (sim.viewOffsetX > 0 || sim.viewOffsetY > 0) {
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.fillStyle = '#09111E';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.restore();
+        }
         if (sim.trauma > 0) {
           const shake = sim.trauma * sim.trauma * 8;
           ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);

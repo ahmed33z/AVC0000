@@ -682,7 +682,60 @@ export function renderStickman(
   drawSmoothLimb(ctx, p.pelvis.x, p.pelvis.y, p.rKnee.x, p.rKnee.y, p.rFoot.x, p.rFoot.y, 4.6, col);
   drawSmoothLimb(ctx, p.neck.x, p.neck.y, p.rElbow.x, p.rElbow.y, p.rHand.x, p.rHand.y, 4.1, col);
 
-  // Attack swoosh arc
+  // Black Sword held & swung by player (if picked up from defeated Black Swordsman)
+  if (stickman.hasSword) {
+    const swordHand = stickman.facing === 1 ? p.rHand : p.lHand;
+    const f = stickman.facing;
+    let swordAngle = f === 1 ? -0.65 : Math.PI + 0.65;
+    if (stickman.swordSwingTimer > 0) {
+      const swingP = 1 - Math.min(1, stickman.swordSwingTimer / 0.26);
+      const localA = -1.35 + swingP * 2.55;
+      swordAngle = f === 1 ? localA : Math.PI - localA;
+    }
+
+    const bladeLen = 32;
+    const tipX = swordHand.x + Math.cos(swordAngle) * bladeLen;
+    const tipY = swordHand.y + Math.sin(swordAngle) * bladeLen;
+    const perpX = -Math.sin(swordAngle);
+    const perpY = Math.cos(swordAngle);
+
+    ctx.save();
+    // Crossguard
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(swordHand.x + perpX * 5.5, swordHand.y + perpY * 5.5);
+    ctx.lineTo(swordHand.x - perpX * 5.5, swordHand.y - perpY * 5.5);
+    ctx.stroke();
+
+    // Bold Black Blade with crisp edge sheen
+    ctx.strokeStyle = '#0B0F17';
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(swordHand.x, swordHand.y);
+    ctx.lineTo(tipX, tipY);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#94A3B8';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(swordHand.x + Math.cos(swordAngle) * 4, swordHand.y + Math.sin(swordAngle) * 4);
+    ctx.lineTo(tipX, tipY);
+    ctx.stroke();
+
+    if (stickman.swordSwingTimer > 0.04) {
+      ctx.strokeStyle = 'rgba(248, 250, 252, 0.85)';
+      ctx.lineWidth = 3.4;
+      ctx.beginPath();
+      const arcStart = f === 1 ? -1.15 : Math.PI - 0.95;
+      const arcEnd = f === 1 ? 0.95 : Math.PI + 1.15;
+      ctx.arc(swordHand.x, swordHand.y, 29, arcStart, arcEnd);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Attack swoosh arc (unarmed punch/kick)
   if (stickman.attackTimer > 0.04) {
     const strikePt =
       stickman.attackType === 'punch'
@@ -723,6 +776,18 @@ export function renderStickman(
   }
   ctx.restore();
 
+  // Subtle pinned indicator ring around feet when fastPincher holds player
+  if (stickman.pinnedTimer > 0) {
+    ctx.save();
+    ctx.globalAlpha = 0.72;
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.ellipse(p.pelvis.x, Math.max(p.lFoot.y, p.rFoot.y), 18, 5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   ctx.restore();
 }
 
@@ -759,27 +824,57 @@ export function renderDrawnCreatures(
 
     const col = creature.hitFlash > 0.2 ? '#EF4444' : creature.color;
     const isActive = creature.status === 'active';
-    const core = creature.points[0];
+    const mask = creature.drawnPointMask;
+    const core = mask[0]
+      ? creature.points[0]
+      : creature.points[mask.findIndex(Boolean)] ?? creature.points[0];
 
     // Subtle ground shadow when alive on desktop
     if (isActive && creature.grounded && core) {
       ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
       ctx.beginPath();
-      ctx.ellipse(core.x, core.y + 20, 18, 4.2, 0, 0, Math.PI * 2);
+      ctx.ellipse(core.x, core.y + 22, 18, 4.2, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
     // All completed permanent strokes
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 4.2;
+    const isSwordsman = creature.kind === 'blackSwordsman';
     for (const seg of creature.drawnSegments) {
       const pA = creature.points[seg.a];
       const pB = creature.points[seg.b];
       if (!pA || !pB) continue;
+      const isSwordSeg = isSwordsman && (seg.a === 12 || seg.b === 12);
+      ctx.strokeStyle = isSwordSeg ? (creature.hitFlash > 0.2 ? '#EF4444' : '#0B0F17') : col;
+      ctx.lineWidth = isSwordSeg ? 4.4 : isSwordsman ? 4.8 : 4.0;
       ctx.beginPath();
       ctx.moveTo(pA.x, pA.y);
       ctx.lineTo(pB.x, pB.y);
       ctx.stroke();
+
+      if (isSwordSeg) {
+        ctx.strokeStyle = '#94A3B8';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(pA.x, pA.y);
+        ctx.lineTo(pB.x, pB.y);
+        ctx.stroke();
+      }
+    }
+
+    // Sword slash arc when active Black Swordsman swings
+    if (isActive && isSwordsman && creature.hasSword && creature.swordSwingTimer > 0.04) {
+      const hand = creature.points[7];
+      if (hand) {
+        ctx.save();
+        ctx.strokeStyle = '#EF4444';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        const sa = creature.facing === 1 ? -1.1 : Math.PI - 0.95;
+        const ea = creature.facing === 1 ? 0.95 : Math.PI + 1.1;
+        ctx.arc(hand.x, hand.y, 28, sa, ea);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
     // In-progress live ink stroke currently being drawn by the Cursor
@@ -787,47 +882,89 @@ export function renderDrawnCreatures(
       const step = creature.steps[creature.completedSteps];
       if (step && creature.stepProgress > 0.01) {
         const t = Math.min(1, creature.stepProgress);
-        for (const seg of step.segments) {
-          const pA = creature.points[seg.a];
-          const pB = creature.points[seg.b];
-          if (!pA || !pB) continue;
-          ctx.beginPath();
-          ctx.moveTo(pA.x, pA.y);
-          ctx.lineTo(pA.x + (pB.x - pA.x) * t, pA.y + (pB.y - pA.y) * t);
-          ctx.stroke();
+        if (step.kind === 'circle' && step.circlePointIndex !== undefined) {
+          const center = creature.points[step.circlePointIndex];
+          const r = step.circleRadius ?? 8;
+          if (center) {
+            ctx.strokeStyle = col;
+            ctx.lineWidth = isSwordsman ? 4.4 : 3.8;
+            ctx.beginPath();
+            ctx.arc(center.x, center.y, r - 1.5, -Math.PI * 0.5, -Math.PI * 0.5 + t * Math.PI * 2);
+            ctx.stroke();
+          }
+        } else {
+          const trace =
+            step.tracePoints && step.tracePoints.length >= 2
+              ? step.tracePoints
+              : step.segments.length > 0
+                ? [step.segments[0].a, step.segments[0].b]
+                : [];
+          if (trace.length >= 2) {
+            const segCount = trace.length - 1;
+            const scaled = t * segCount;
+            const curIdx = Math.min(segCount - 1, Math.floor(scaled));
+            const localT = scaled - curIdx;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = step.label === 'sword' ? 4.4 : isSwordsman ? 4.8 : 4.0;
+            ctx.beginPath();
+            const startP = creature.points[trace[0]];
+            if (startP) {
+              ctx.moveTo(startP.x, startP.y);
+              for (let k = 0; k < curIdx; k++) {
+                const nextP = creature.points[trace[k + 1]];
+                if (nextP) ctx.lineTo(nextP.x, nextP.y);
+              }
+              const pA = creature.points[trace[curIdx]];
+              const pB = creature.points[trace[curIdx + 1]];
+              if (pA && pB) {
+                ctx.lineTo(pA.x + (pB.x - pA.x) * localT, pA.y + (pB.y - pA.y) * localT);
+              }
+              ctx.stroke();
+            }
+          }
         }
       }
     }
 
-    // Draw articulated sketch head once drawnPointCount covers headPointIndex (index 1)
-    if (
-      creature.drawnPointCount > creature.headPointIndex ||
-      (creature.status === 'drawing' && creature.completedSteps === 0 && creature.stepProgress > 0.65)
-    ) {
-      const head = creature.points[creature.headPointIndex];
-      if (head) {
+    // Draw articulated sketch head once drawnPointMask covers headPointIndex
+    const head = creature.points[creature.headPointIndex];
+    if (head && mask[creature.headPointIndex]) {
+      if (isSwordsman) {
+        // Hollow black stickman ring head (mirroring player silhouette in pure black)
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 4.4;
+        ctx.beginPath();
+        ctx.arc(head.x, head.y, head.radius - 1.5, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Sharp crimson eye glint
+        ctx.fillStyle = isActive ? '#EF4444' : '#FB923C';
+        ctx.beginPath();
+        ctx.arc(head.x + creature.facing * 3.0, head.y - 1, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
         ctx.fillStyle = col;
         ctx.beginPath();
         ctx.arc(head.x, head.y, head.radius, 0, Math.PI * 2);
         ctx.fill();
 
-        // Sharp crimson eye to clearly communicate hostile drawn entity
-        ctx.fillStyle = isActive ? '#F87171' : '#FB923C';
+        ctx.fillStyle = isActive ? '#F59E0B' : '#FB923C';
         ctx.beginPath();
-        ctx.arc(head.x + creature.facing * 2.5, head.y - 1, 2.1, 0, Math.PI * 2);
+        ctx.arc(head.x + creature.facing * 2.2, head.y - 1, 2.0, 0, Math.PI * 2);
         ctx.fill();
       }
     }
 
-    // Node joints for crisp connected-point ink aesthetic
-    ctx.fillStyle = col;
-    const count = Math.min(creature.drawnPointCount, creature.points.length);
-    for (let i = 0; i < count; i++) {
-      if (i === creature.headPointIndex) continue;
-      const pt = creature.points[i];
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 2.7, 0, Math.PI * 2);
-      ctx.fill();
+    // Node joints for crisp connected-point ink aesthetic (only already-drawn points!)
+    if (!isSwordsman) {
+      ctx.fillStyle = col;
+      for (let i = 0; i < creature.points.length; i++) {
+        if (!mask[i] || i === creature.headPointIndex) continue;
+        const pt = creature.points[i];
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     ctx.restore();
@@ -838,6 +975,82 @@ export function renderCursorEnemy(
   ctx: CanvasRenderingContext2D,
   cursor: CursorEnemyState
 ): void {
+  // Dropped Black Swords lying on floor or window top surface
+  for (const sw of cursor.droppedSwords) {
+    ctx.save();
+    ctx.translate(sw.x, sw.y);
+    ctx.rotate(sw.angle);
+
+    const pulse = 0.55 + Math.sin(sw.glowPhase) * 0.25;
+    ctx.globalAlpha = pulse;
+    ctx.strokeStyle = '#94A3B8';
+    ctx.lineWidth = 7;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-sw.length * 0.45, 0);
+    ctx.lineTo(sw.length * 0.55, 0);
+    ctx.stroke();
+
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = '#0B0F17';
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(-sw.length * 0.45, 0);
+    ctx.lineTo(sw.length * 0.55, 0);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#E2E8F0';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-sw.length * 0.25, -0.8);
+    ctx.lineTo(sw.length * 0.55, -0.8);
+    ctx.stroke();
+
+    // Hilt crossguard
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(-sw.length * 0.26, -6);
+    ctx.lineTo(-sw.length * 0.26, 6);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Thrown Desktop Props (folders, docs, gears)
+  for (const prop of cursor.thrownProps) {
+    ctx.save();
+    ctx.translate(prop.x, prop.y);
+    ctx.rotate(prop.rotation);
+    if (prop.kind === 'folder') {
+      roundedRectPath(ctx, -11, -8, 22, 16, 3);
+      ctx.fillStyle = '#FBBF24';
+      ctx.fill();
+      ctx.fillStyle = '#D97706';
+      ctx.fillRect(-11, -8, 10, 4);
+    } else if (prop.kind === 'doc') {
+      roundedRectPath(ctx, -8, -10, 16, 20, 2);
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fill();
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = '#64748B';
+      ctx.fillRect(-5, -4, 10, 2);
+      ctx.fillRect(-5, 1, 8, 2);
+    } else {
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 8, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#475569';
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   // Click / impact ripples
   for (const r of cursor.ripples) {
     const p = Math.min(1, r.life / r.maxLife);
@@ -855,7 +1068,7 @@ export function renderCursorEnemy(
   for (const t of cursor.trail) {
     ctx.save();
     ctx.globalAlpha = t.alpha * 0.28;
-    ctx.fillStyle = '#E2E8F0';
+    ctx.fillStyle = cursor.stunTimer > 0 ? '#FCA5A5' : '#E2E8F0';
     ctx.beginPath();
     ctx.arc(t.x + 4, t.y + 6, 3.5, 0, Math.PI * 2);
     ctx.fill();
@@ -864,6 +1077,9 @@ export function renderCursorEnemy(
 
   ctx.save();
   ctx.translate(cursor.x, cursor.y);
+  if (cursor.stunTimer > 0) {
+    ctx.rotate(Math.sin(cursor.stunTimer * 35) * 0.28);
+  }
 
   // Subtle shadow
   ctx.fillStyle = 'rgba(2, 6, 23, 0.35)';
@@ -880,7 +1096,7 @@ export function renderCursorEnemy(
     ctx.fill();
 
     // Crisp classic OS arrow cursor
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = cursor.stunTimer > 0 ? '#FECACA' : '#FFFFFF';
     ctx.strokeStyle = '#0F172A';
     ctx.lineWidth = 2.1;
     ctx.lineJoin = 'round';

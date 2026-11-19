@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createCursorEnemy,
+  createSketchCreatureInPaint,
+  getCursorStrokePosition,
   stepCursorAndCreatures,
 } from './cursorAi';
 import {
@@ -130,12 +132,25 @@ test('wall cling has fixed duration, auto-detaches without self-climbing, and wa
   player.grounded = false;
   const startPelvisY = player.points.pelvis.y;
 
-  // Hold right+up to cling
+  // Hold right+up to cling: performs brief Fancy Pants upward catch-up jerk first, then stops climbing
   for (let i = 0; i < 12; i++) {
     stepStickmanPhysics(player, world, { ...emptyInput(), right: true, up: true }, 1 / 60);
   }
   assert.equal(player.wallClingSide, 1, 'Stickman should cling to window wall');
-  assert.ok(player.points.pelvis.y >= startPelvisY - 2, 'Clinging must NOT climb upward continuously');
+  assert.ok(
+    player.points.pelvis.y < startPelvisY && player.points.pelvis.y >= startPelvisY - 30,
+    `Expected bounded Fancy Pants initial catch-up lift, got ${startPelvisY - player.points.pelvis.y}px`
+  );
+
+  // After the brief catch-up jerk timer ends, holding UP must NOT continue climbing upward
+  const postCatchY = player.points.pelvis.y;
+  for (let i = 0; i < 15; i++) {
+    stepStickmanPhysics(player, world, { ...emptyInput(), right: true, up: true }, 1 / 60);
+  }
+  assert.ok(
+    player.points.pelvis.y >= postCatchY - 0.5,
+    'After initial catch-up jerk, clinging must NOT climb upward continuously'
+  );
 
   // Wait past WALL_CLING_MAX_DURATION while still holding input; must auto-detach and fall
   const clingFrames = Math.ceil((WALL_CLING_MAX_DURATION + 0.25) * 60);
@@ -661,7 +676,7 @@ test('Cursor AI draws connected creature step-by-step in Paint, persisting strok
   const creatures1: DrawnCreatureState[] = [];
   let prevSegments = 0;
   let awakenedFull = false;
-  for (let i = 0; i < 300; i++) {
+  for (let i = 0; i < 380; i++) {
     stepDesktopWorld(world1, 1 / 60);
     stepStickmanPhysics(farPlayer, world1, emptyInput(), 1 / 60);
     const cEv = stepCursorAndCreatures(cursor1, creatures1, world1, farPlayer, 1 / 60);
@@ -738,4 +753,261 @@ test('Cursor AI draws connected creature step-by-step in Paint, persisting strok
     'Interrupted partial creature must move and chase player'
   );
 });
+
+test('near-top window ledge cling faces window with both hands on edge, mantles on plain jump, and pushes away on opposite-dir jump', () => {
+  const world = createDesktopWorld(1440, 900);
+  openAppFromStickman(world, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+
+  const win = world.apps.find((a) => a.id === 'paint')!.currentRect;
+
+  // 1. Cling near top left corner of Paint window (pelvis around win.y + 18)
+  const ledgePlayer = createStickman('player', win.x - 13, win.y + 58);
+  ledgePlayer.grounded = false;
+  for (let i = 0; i < 12; i++) {
+    stepStickmanPhysics(ledgePlayer, world, { ...emptyInput(), right: true }, 1 / 60);
+  }
+  assert.equal(ledgePlayer.wallClingSide, 1);
+  assert.equal(ledgePlayer.wallClingLedge, true, 'Near top edge should trigger ledge cling');
+  assert.equal(ledgePlayer.facing, 1, 'Ledge cling must face TOWARD the window (not outward)');
+  assert.ok(
+    ledgePlayer.points.rHand.y <= win.y + 16 && ledgePlayer.points.lHand.y <= win.y + 16,
+    'Both hands should grip near the top edge of the window'
+  );
+
+  // Jump WITHOUT pressing opposite direction -> mantles onto top surface of Paint window
+  const evMantle = stepStickmanPhysics(
+    ledgePlayer,
+    world,
+    { ...emptyInput(), jumpPressed: true, jumpHeld: true },
+    1 / 60
+  );
+  assert.equal(evMantle.wallJumped, true);
+  for (let i = 0; i < 42; i++) {
+    stepStickmanPhysics(ledgePlayer, world, { ...emptyInput(), right: i < 12 }, 1 / 60);
+  }
+  assert.equal(ledgePlayer.grounded, true, 'Mantle jump should land cleanly atop the window');
+  assert.ok(
+    ledgePlayer.points.pelvis.y < win.y,
+    `Expected pelvis above window top (${win.y}), got ${ledgePlayer.points.pelvis.y}`
+  );
+  assert.ok(
+    ledgePlayer.points.pelvis.x > win.x && ledgePlayer.points.pelvis.x < win.x + win.width,
+    'Mantled player should settle atop window horizontal span'
+  );
+
+  // 2. Ledge cling + Jump WITH opposite direction -> jumps away in opposite direction
+  const awayPlayer = createStickman('player', win.x - 13, win.y + 58);
+  awayPlayer.grounded = false;
+  for (let i = 0; i < 10; i++) {
+    stepStickmanPhysics(awayPlayer, world, { ...emptyInput(), right: true }, 1 / 60);
+  }
+  assert.equal(awayPlayer.wallClingLedge, true);
+
+  const preAwayX = awayPlayer.points.pelvis.x;
+  const evAway = stepStickmanPhysics(
+    awayPlayer,
+    world,
+    { ...emptyInput(), left: true, jumpPressed: true, jumpHeld: true },
+    1 / 60
+  );
+  assert.equal(evAway.wallJumped, true);
+  assert.equal(awayPlayer.facing, -1, 'Opposite-direction jump from ledge must face away');
+  for (let i = 0; i < 16; i++) {
+    stepStickmanPhysics(awayPlayer, world, { ...emptyInput(), left: true, jumpHeld: true }, 1 / 60);
+  }
+  assert.ok(awayPlayer.points.pelvis.x < preAwayX - 45, 'Opposite jump from ledge must push player away');
+});
+
+test('stickman standing atop window bends to interact with X/(-) button by HAND, never foot', () => {
+  const world = createDesktopWorld(1440, 900);
+  openAppFromStickman(world, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+
+  const paint = world.apps.find((a) => a.id === 'paint')!;
+  const cb = paint.closeButtonRect;
+  const player = createStickman('player', cb.x + cb.width * 0.5, paint.currentRect.y);
+  for (let i = 0; i < 8; i++) {
+    stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+  }
+  assert.equal(player.grounded, true);
+
+  const started = tryStartStickmanInteract(world, player);
+  assert.equal(started, true);
+  assert.equal(player.interactReach?.limb, 'hand', 'Top-of-window button interaction must use HAND');
+
+  const preHeadY = player.points.head.y;
+  let minHeadYDelta = 0;
+  for (let i = 0; i < 8; i++) {
+    stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+    minHeadYDelta = Math.max(minHeadYDelta, player.points.head.y - preHeadY);
+  }
+  assert.ok(minHeadYDelta > 2, 'Stickman should lean/bow forward-downward while reaching by hand');
+
+  const fb = executeInteractTarget(world, player.interactReach!);
+  assert.equal(fb.closedAppId, 'paint');
+});
+
+test('jump heights match calibrated ranges: normal ~1/3 screen, co-op ~1/2-2/3 from bottom, top requires window climb', () => {
+  const world = createDesktopWorld(1440, 900);
+  const floorY = world.height - TASKBAR_HEIGHT;
+  const playHeight = world.height - TASKBAR_HEIGHT;
+
+  // Normal jump peak
+  const pNorm = createStickman('player', 500, floorY);
+  const startPelvisY = pNorm.points.pelvis.y;
+  let minPelvisNorm = startPelvisY;
+  stepStickmanPhysics(pNorm, world, { ...emptyInput(), jumpPressed: true, jumpHeld: true }, 1 / 60);
+  for (let i = 0; i < 45; i++) {
+    stepStickmanPhysics(pNorm, world, { ...emptyInput(), jumpHeld: true }, 1 / 60);
+    minPelvisNorm = Math.min(minPelvisNorm, pNorm.points.pelvis.y);
+  }
+  const normalLift = startPelvisY - minPelvisNorm;
+  assert.ok(
+    normalLift > playHeight * 0.25 && normalLift < playHeight * 0.42,
+    `Expected normal jump lift ~1/3 screen (${Math.round(playHeight * 0.33)}px), got ${Math.round(normalLift)}px`
+  );
+
+  // Co-op jump peak (~50-67% from bottom)
+  const pCoop = createStickman('player', 700, floorY);
+  let minHeadCoop = pCoop.points.head.y;
+  stepStickmanPhysics(pCoop, world, { ...emptyInput(), coopPressed: true }, 1 / 60);
+  for (let i = 0; i < 55; i++) {
+    stepStickmanPhysics(pCoop, world, { ...emptyInput(), jumpHeld: true }, 1 / 60);
+    minHeadCoop = Math.min(minHeadCoop, pCoop.points.head.y);
+  }
+  const coopReachRatioFromBottom = (floorY - minHeadCoop) / playHeight;
+  assert.ok(
+    coopReachRatioFromBottom >= 0.48 && coopReachRatioFromBottom <= 0.78,
+    `Expected co-op jump reach ~0.50-0.67 from bottom, got ${coopReachRatioFromBottom.toFixed(2)}`
+  );
+  assert.ok(minHeadCoop > 40, 'Co-op jump from floor should not hit top ceiling; climbing a window reaches the top');
+});
+
+test('two drawn creature types: fastPincher pins player & triggers prop throws; blackSwordsman drops usable Black Sword', () => {
+  const world = createDesktopWorld(1440, 900);
+  openAppFromStickman(world, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+  const paint = world.apps.find((a) => a.id === 'paint')!;
+  const floorY = world.height - TASKBAR_HEIGHT;
+
+  // 1. Verify Cursor stroke path tracing and timing difference between fastPincher & blackSwordsman
+  const fastSketch = createSketchCreatureInPaint(paint, 'fastPincher');
+  const swordSketch = createSketchCreatureInPaint(paint, 'blackSwordsman');
+  const fastTotalDur = fastSketch.steps.reduce((acc, s) => acc + s.strokeDuration, 0);
+  const swordTotalDur = swordSketch.steps.reduce((acc, s) => acc + s.strokeDuration, 0);
+  assert.ok(
+    swordTotalDur > fastTotalDur * 2.2,
+    `Black Swordsman (${swordTotalDur.toFixed(2)}s) should take much longer to draw than fastPincher (${fastTotalDur.toFixed(2)}s)`
+  );
+  const pStart = getCursorStrokePosition(swordSketch, swordSketch.steps[0], 0);
+  const pQuarter = getCursorStrokePosition(swordSketch, swordSketch.steps[0], 0.25);
+  assert.ok(Math.hypot(pQuarter.x - pStart.x, pQuarter.y - pStart.y) > 4, 'Circle stroke path must trace perimeter');
+
+  // 2. Interrupting Black Swordsman BEFORE sword step keeps partial limbs without sword & reduced HP
+  const player = createStickman('player', 140, floorY);
+  const cursor = createCursorEnemy(1440, 900);
+  cursor.preferredDrawKind = 'blackSwordsman';
+  cursor.mode = 'drawMoveToPaint';
+  cursor.x = paint.currentRect.x + paint.currentRect.width * 0.5;
+  cursor.y = paint.currentRect.y + paint.currentRect.height * 0.5;
+  const creatures: DrawnCreatureState[] = [];
+
+  for (let i = 0; i < 70; i++) {
+    stepDesktopWorld(world, 1 / 60);
+    stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+    stepCursorAndCreatures(cursor, creatures, world, player, 1 / 60);
+  }
+  assert.equal(creatures.length, 1);
+  assert.equal(creatures[0].kind, 'blackSwordsman');
+  assert.equal(creatures[0].status, 'drawing');
+  // Interrupt before sword step
+  player.points.pelvis.x = cursor.x;
+  player.points.pelvis.y = cursor.y;
+  player.points.head.x = cursor.x;
+  player.points.head.y = cursor.y - 34;
+  const intEv = stepCursorAndCreatures(cursor, creatures, world, player, 1 / 60);
+  assert.equal(intEv.interruptedDrawing, true);
+  assert.equal(creatures[0].isComplete, false);
+  assert.equal(creatures[0].hasSword, false, 'Interrupted early Black Swordsman must not have sword');
+  assert.ok(creatures[0].maxHp < 105, 'Interrupted creature must have reduced HP');
+
+  // 3. FastPincher pins player on contact & Cursor throws prop while pinned
+  creatures.length = 0;
+  const pincher = createSketchCreatureInPaint(paint, 'fastPincher');
+  pincher.completedSteps = pincher.steps.length;
+  for (let s = 0; s < pincher.steps.length; s++) {
+    for (const ptIdx of pincher.steps[s].addPoints) pincher.drawnPointMask[ptIdx] = true;
+    pincher.drawnSegments.push(...pincher.steps[s].segments);
+  }
+  pincher.drawnPointCount = pincher.points.length;
+  pincher.isComplete = true;
+  pincher.status = 'active';
+  pincher.attackCooldown = 0;
+  for (const pt of pincher.points) {
+    pt.x = 320;
+    pt.y = floorY - 12;
+    pt.prevX = pt.x;
+    pt.prevY = pt.y;
+  }
+  creatures.push(pincher);
+
+  const pinnedTarget = createStickman('player', 325, floorY);
+  cursor.mode = 'stalk';
+  cursor.propThrowCooldown = 0;
+  cursor.grabCooldown = 99;
+  let threwProp = false;
+  for (let i = 0; i < 20; i++) {
+    const ev = stepCursorAndCreatures(cursor, creatures, world, pinnedTarget, 1 / 60);
+    if (ev.threwProp) threwProp = true;
+  }
+  assert.ok(pinnedTarget.pinnedTimer > 0, 'fastPincher hit should pin the player');
+  assert.equal(threwProp, true, 'Cursor should capitalize by throwing desktop prop');
+
+  // 4. Complete Black Swordsman drops Black Sword on defeat; player picks it up and swings it
+  creatures.length = 0;
+  const fullBoss = createSketchCreatureInPaint(paint, 'blackSwordsman');
+  for (let s = 0; s < fullBoss.steps.length; s++) {
+    for (const ptIdx of fullBoss.steps[s].addPoints) fullBoss.drawnPointMask[ptIdx] = true;
+    fullBoss.drawnSegments.push(...fullBoss.steps[s].segments);
+  }
+  fullBoss.completedSteps = fullBoss.steps.length;
+  fullBoss.hasSword = true;
+  fullBoss.isComplete = true;
+  fullBoss.status = 'active';
+  fullBoss.hp = 15;
+  for (const pt of fullBoss.points) {
+    pt.x = 520;
+    pt.y = floorY - 24;
+    pt.prevX = pt.x;
+    pt.prevY = pt.y;
+  }
+  creatures.push(fullBoss);
+
+  const fighter = createStickman('player', 495, floorY);
+  stepStickmanPhysics(fighter, world, { ...emptyInput(), right: true, attackPressed: true }, 1 / 60);
+  const killEv = stepCursorAndCreatures(cursor, creatures, world, fighter, 1 / 60);
+  assert.equal(killEv.creatureDispelled, true, 'Melees should defeat low-HP Black Swordsman');
+  assert.equal(cursor.droppedSwords.length, 1, 'Defeated Black Swordsman must drop its Black Sword');
+
+  // Step until sword falls to floor & player picks it up
+  let pickedUp = false;
+  for (let i = 0; i < 50; i++) {
+    fighter.points.pelvis.x = cursor.droppedSwords[0]?.x ?? fighter.points.pelvis.x;
+    const ev = stepCursorAndCreatures(cursor, creatures, world, fighter, 1 / 60);
+    if (ev.pickedUpSword) pickedUp = true;
+  }
+  assert.equal(pickedUp, true, 'Player should pick up dropped Black Sword');
+  assert.equal(fighter.hasSword, true);
+
+  // Verify sword swing triggers swordSwingTimer and can stun Cursor
+  cursor.x = fighter.points.pelvis.x + 28;
+  cursor.y = fighter.points.pelvis.y;
+  cursor.stunTimer = 0;
+  stepStickmanPhysics(fighter, world, { ...emptyInput(), right: true, attackPressed: true }, 1 / 60);
+  assert.ok(fighter.swordSwingTimer > 0, 'Attacking with Black Sword must trigger swordSwingTimer');
+  stepCursorAndCreatures(cursor, creatures, world, fighter, 1 / 60);
+  assert.ok(cursor.stunTimer > 0, 'Swinging Black Sword near Cursor must stun Cursor');
+});
+
 

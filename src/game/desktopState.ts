@@ -834,7 +834,11 @@ export function findBestInteractTarget(
     : chosenRect.y + chosenRect.height * 0.5;
 
   const isWindowTopButton = targetKind === 'close' || targetKind === 'minimize';
-  const limb: 'hand' | 'foot' = !isWindowTopButton && targetY >= py + 18 ? 'foot' : 'hand';
+  const standingNearFloor = py >= world.height - world.taskbarHeight - 56;
+  const limb: 'hand' | 'foot' =
+    !isWindowTopButton && isTaskbarTarget && standingNearFloor && targetY >= py + 18
+      ? 'foot'
+      : 'hand';
   const side: 'left' | 'right' = targetX >= px ? 'right' : 'left';
 
   return {
@@ -844,7 +848,7 @@ export function findBestInteractTarget(
     targetX,
     targetY,
     elapsed: 0,
-    duration: 0.2,
+    duration: 0.24,
     triggered: false,
     targetKind,
     appId,
