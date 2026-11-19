@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createDesktopWorld,
+  executeInteractTarget,
   getActiveSolidRects,
   openAppFromStickman,
   START_MENU_AUTO_CLOSE_SECONDS,
   stepDesktopWorld,
   TASKBAR_HEIGHT,
   triggerStickmanInteractions,
+  tryStartStickmanInteract,
 } from './desktopState';
 import {
   createStickman,
@@ -293,4 +295,226 @@ test('idle stickman remains stationary with natural relaxed arms and zero phanto
   // Verify arms hang naturally close to body rather than splayed wide
   const armSpan = Math.abs(player.points.rHand.x - player.points.lHand.x);
   assert.ok(armSpan < 16, `Expected natural relaxed idle arm span <16px, got ${armSpan}`);
+});
+
+test('wall cling starts only when pressing toward barrier and stays clung after key release until timer expires', () => {
+  const world = createDesktopWorld(1440, 900);
+  openAppFromStickman(world, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+
+  const win = world.apps.find((a) => a.id === 'paint')!.currentRect;
+  const startY = win.y + win.height * 0.65;
+
+  // Touching right wall while holding UP only (no right input) must NOT cling
+  const noDirPlayer = createStickman('player', win.x - 10, startY);
+  noDirPlayer.grounded = false;
+  for (let i = 0; i < 12; i++) {
+    stepStickmanPhysics(noDirPlayer, world, { ...emptyInput(), up: true }, 1 / 60);
+    assert.equal(noDirPlayer.wallClingSide, 0, 'Holding UP alone must never trigger wall cling');
+  }
+
+  // Pressing RIGHT toward the wall clings; releasing RIGHT keeps clinging while timer counts down
+  const dirPlayer = createStickman('player', win.x - 10, startY);
+  dirPlayer.grounded = false;
+  for (let i = 0; i < 8; i++) {
+    stepStickmanPhysics(dirPlayer, world, { ...emptyInput(), right: true }, 1 / 60);
+  }
+  assert.equal(dirPlayer.wallClingSide, 1);
+
+  for (let i = 0; i < 20; i++) {
+    stepStickmanPhysics(dirPlayer, world, emptyInput(), 1 / 60);
+  }
+  assert.equal(dirPlayer.wallClingSide, 1, 'Releasing direction key should stay clung during timer');
+
+  const remainingFrames = Math.ceil((WALL_CLING_MAX_DURATION + 0.15) * 60);
+  for (let i = 0; i < remainingFrames; i++) {
+    stepStickmanPhysics(dirPlayer, world, emptyInput(), 1 / 60);
+  }
+  assert.equal(dirPlayer.wallClingSide, 0, 'Should detach once cling timer expires');
+});
+
+test('Fancy Pants wall cling holds wall behind back, leans outward, and progressively loosens with timer', () => {
+  const world = createDesktopWorld(1440, 900);
+  openAppFromStickman(world, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+
+  const win = world.apps.find((a) => a.id === 'paint')!.currentRect;
+  const startY = win.y + win.height * 0.65;
+  const player = createStickman('player', win.x - 12, startY);
+  player.grounded = false;
+
+  for (let i = 0; i < 12; i++) {
+    stepStickmanPhysics(player, world, { ...emptyInput(), right: true }, 1 / 60);
+  }
+  assert.equal(player.wallClingSide, 1);
+  assert.equal(player.facing, -1, 'Should face outward away from right wall');
+  assert.ok(player.points.rHand.x > player.points.pelvis.x, 'Back hand should hold wall behind back');
+  assert.ok(player.points.head.x < player.points.pelvis.x, 'Head/torso should lean outward away from wall');
+
+  const earlyY = player.points.pelvis.y;
+  // Advance into the loosening phase (last 40% of cling timer)
+  const midFrames = Math.floor(WALL_CLING_MAX_DURATION * 0.72 * 60);
+  for (let i = 0; i < midFrames; i++) {
+    stepStickmanPhysics(player, world, { ...emptyInput(), right: true }, 1 / 60);
+  }
+  const lateSlideStart = player.points.pelvis.y;
+  for (let i = 0; i < 12; i++) {
+    stepStickmanPhysics(player, world, { ...emptyInput(), right: true }, 1 / 60);
+  }
+  assert.ok(player.points.pelvis.y > lateSlideStart + 5, 'Should slip faster as cling timer nears end');
+  assert.ok(lateSlideStart >= earlyY);
+});
+
+test('natural hand/foot interaction targets upper vs lower buttons without random attack or dash', () => {
+  const world = createDesktopWorld(1440, 900);
+  const floorY = world.height - TASKBAR_HEIGHT;
+
+  // 1. No nearby button -> returns false, no attack/dash
+  const awayPlayer = createStickman('player', 980, floorY);
+  assert.equal(tryStartStickmanInteract(world, awayPlayer), false);
+  assert.equal(awayPlayer.attackTimer, 0);
+  assert.equal(awayPlayer.dashTimer, 0);
+
+  // 2. Taskbar button below feet -> uses FOOT and steps onto button
+  const notepad = world.apps.find((a) => a.id === 'notepad')!;
+  const tbPlayer = createStickman('player', notepad.taskbarRect.x + notepad.taskbarRect.width * 0.5, floorY);
+  assert.equal(tryStartStickmanInteract(world, tbPlayer), true);
+  assert.equal(tbPlayer.interactReach?.limb, 'foot');
+  for (let i = 0; i < 6; i++) {
+    stepStickmanPhysics(tbPlayer, world, emptyInput(), 1 / 60);
+  }
+  assert.ok(tbPlayer.points.rFoot.y >= floorY - 5 || tbPlayer.points.lFoot.y >= floorY - 5);
+  const openFb = executeInteractTarget(world, tbPlayer.interactReach!);
+  assert.equal(openFb.openedAppId, 'notepad');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+
+  // 3. Window X button at head/arm level -> uses HAND and reaches inside button
+  const cb = notepad.closeButtonRect;
+  const npRect = notepad.currentRect;
+  const handPlayer = createStickman('player', npRect.x + npRect.width + 14, cb.y + 52);
+  handPlayer.grounded = false;
+  assert.equal(tryStartStickmanInteract(world, handPlayer), true);
+  assert.equal(handPlayer.interactReach?.limb, 'hand');
+  for (let i = 0; i < 6; i++) {
+    stepStickmanPhysics(handPlayer, world, { ...emptyInput(), left: true }, 1 / 60);
+  }
+  const activeHand = handPlayer.interactReach?.side === 'right' ? handPlayer.points.rHand : handPlayer.points.lHand;
+  assert.ok(Math.hypot(activeHand.x - (cb.x + cb.width * 0.5), activeHand.y - (cb.y + cb.height * 0.5)) < 26);
+  const closeFb = executeInteractTarget(world, handPlayer.interactReach!);
+  assert.equal(closeFb.closedAppId, 'notepad');
+});
+
+test('jumping opposite to facing is normal/direct (no backflip), and wall-jump climbs cleanly between facing barriers', () => {
+  const world = createDesktopWorld(1440, 900);
+  const floorY = world.height - TASKBAR_HEIGHT;
+  const player = createStickman('player', 640, floorY);
+  assert.equal(player.facing, 1);
+
+  // Press LEFT + JUMP while facing RIGHT -> normal direct jump facing LEFT (never inverts head)
+  const ev = stepStickmanPhysics(
+    player,
+    world,
+    { ...emptyInput(), left: true, jumpPressed: true, jumpHeld: true },
+    1 / 60
+  );
+  assert.equal(ev.jumped, true);
+  assert.equal(player.facing, -1);
+
+  for (let i = 0; i < 30; i++) {
+    stepStickmanPhysics(player, world, { ...emptyInput(), left: true, jumpHeld: true }, 1 / 60);
+    assert.ok(player.points.head.y < player.points.pelvis.y - 18, 'Head must remain upright above pelvis');
+  }
+
+  // Wall-jump climbing between two facing barriers (left edge wall -> Paint window)
+  openAppFromStickman(world, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+  const paintRect = world.apps.find((a) => a.id === 'paint')!.currentRect;
+
+  // Position stickman near left wall of Paint window, jump off it toward Browser or opposite edge
+  openAppFromStickman(world, 'browser');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+
+  // Cling to left screen edge (at x=6) and jump upward/rightward toward Notepad/Browser side
+  const climber = createStickman('player', 20, paintRect.y + paintRect.height * 0.6);
+  climber.grounded = false;
+  for (let i = 0; i < 10; i++) {
+    stepStickmanPhysics(climber, world, { ...emptyInput(), left: true }, 1 / 60);
+  }
+  assert.equal(climber.wallClingSide, -1, 'Should cling to left screen wall');
+
+  // Release direction for a few frames (stays clung), then jump with RIGHT input
+  for (let i = 0; i < 6; i++) {
+    stepStickmanPhysics(climber, world, emptyInput(), 1 / 60);
+  }
+  assert.equal(climber.wallClingSide, -1);
+
+  const preJumpY = climber.points.pelvis.y;
+  const wjEv = stepStickmanPhysics(
+    climber,
+    world,
+    { ...emptyInput(), right: true, jumpPressed: true, jumpHeld: true },
+    1 / 60
+  );
+  assert.equal(wjEv.wallJumped, true);
+  for (let i = 0; i < 20; i++) {
+    stepStickmanPhysics(climber, world, { ...emptyInput(), right: true, jumpHeld: true }, 1 / 60);
+  }
+  assert.ok(climber.points.pelvis.x > 120, 'Wall jump should carry stickman clearly away from wall');
+  assert.ok(climber.points.pelvis.y < preJumpY - 40, 'Wall jump should gain clear upward height for climbing');
+});
+
+test('rapid movement, jumping, and collision never self-overlap or fling stickman wildly across screen', () => {
+  const world = createDesktopWorld(1440, 900);
+  const floorY = world.height - TASKBAR_HEIGHT;
+  openAppFromStickman(world, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+
+  const player = createStickman('player', 460, floorY);
+  const partner = createStickman('partner', 510, floorY);
+
+  let maxStepSpeed = 0;
+  for (let i = 0; i < 180; i++) {
+    const dirLeft = i % 24 < 12;
+    const prevX = player.points.pelvis.x;
+    stepStickmanPhysics(
+      player,
+      world,
+      {
+        ...emptyInput(),
+        left: dirLeft,
+        right: !dirLeft,
+        jumpPressed: i % 18 === 0,
+        jumpHeld: i % 18 < 10,
+      },
+      1 / 60,
+      partner
+    );
+    stepStickmanPhysics(partner, world, emptyInput(), 1 / 60, player);
+
+    const frameDx = Math.abs(player.points.pelvis.x - prevX);
+    if (frameDx > maxStepSpeed) maxStepSpeed = frameDx;
+
+    // Verify no core self-overlap
+    const headPelvisDist = Math.hypot(
+      player.points.head.x - player.points.pelvis.x,
+      player.points.head.y - player.points.pelvis.y
+    );
+    assert.ok(headPelvisDist >= 24, `Head-pelvis collapsed: ${headPelvisDist}`);
+  }
+
+  // Max per-frame displacement must remain well-bounded (never flinging across screen)
+  assert.ok(maxStepSpeed < 12, `Expected bounded horizontal frame delta <12px, got ${maxStepSpeed}px`);
+
+  // Release all inputs and verify stickman settles immediately without sliding away
+  for (let i = 0; i < 45; i++) {
+    stepStickmanPhysics(player, world, emptyInput(), 1 / 60, partner);
+  }
+  const settleStartX = player.points.pelvis.x;
+  for (let i = 0; i < 30; i++) {
+    stepStickmanPhysics(player, world, emptyInput(), 1 / 60, partner);
+  }
+  assert.ok(
+    Math.abs(player.points.pelvis.x - settleStartX) < 1.0,
+    'Stickman must settle immediately when input is released'
+  );
 });

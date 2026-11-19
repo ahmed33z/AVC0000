@@ -57,6 +57,19 @@ export type StickPoseState =
   | 'attack'
   | 'hurt';
 
+export interface InteractReachState {
+  active: boolean;
+  limb: 'hand' | 'foot';
+  side: 'left' | 'right';
+  targetX: number;
+  targetY: number;
+  elapsed: number;
+  duration: number;
+  triggered: boolean;
+  targetKind: 'close' | 'minimize' | 'startButton' | 'startItem' | 'taskbarApp';
+  appId?: AppId;
+}
+
 export interface Stickman {
   id: 'player' | 'partner';
   color: string;
@@ -75,6 +88,7 @@ export interface Stickman {
   wallRegrabCooldown: number;
   lastWallClingSide: -1 | 0 | 1;
   wallJumpLockTimer: number;
+  interactReach: InteractReachState | null;
   pushingSide: -1 | 0 | 1;
   pushTargetEdgeX: number;
   dashTimer: number;

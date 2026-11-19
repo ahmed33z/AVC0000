@@ -4,10 +4,12 @@ import { TitleOverlay } from './components/TitleOverlay';
 import { soundEngine } from './game/audio';
 import {
   createDesktopWorld,
+  executeInteractTarget,
   layoutDesktopWorld,
   stepDesktopWorld,
+  StickmanWorldFeedback,
   TASKBAR_HEIGHT,
-  triggerStickmanInteractions,
+  tryStartStickmanInteract,
 } from './game/desktopState';
 import { createStickman, stepStickmanPhysics } from './game/physics';
 import {
@@ -419,10 +421,7 @@ export default function App() {
             just.has('ShiftRight') ||
             just.has('KeyK') ||
             tj.dash,
-          attackPressed:
-            just.has('KeyJ') ||
-            just.has('KeyF') ||
-            tj.action,
+          attackPressed: false,
           interactPressed:
             just.has('KeyE') ||
             just.has('Enter') ||
@@ -439,6 +438,11 @@ export default function App() {
 
         // Step world animations (Windows + Start Menu auto-close)
         stepDesktopWorld(sim.world, dt);
+
+        // Initiate natural targeted limb reach (hand or foot) when Interact is pressed
+        if (playerInput.interactPressed) {
+          tryStartStickmanInteract(sim.world, sim.player);
+        }
 
         // Step Player physics (with solid stickman-vs-stickman separation)
         const pEvents = stepStickmanPhysics(
@@ -487,19 +491,19 @@ export default function App() {
           soundEngine.play('land');
           spawnBurst(pFootX, pFootY, 5, '#94A3B8', 85, 'dust');
         }
-        if (pEvents.attacked) {
-          soundEngine.play('attack');
-        }
 
-        // Stickman-to-World interaction (ONLY via the stickman character!)
-        const isActionTrigger = playerInput.interactPressed || playerInput.attackPressed;
-        const isBodyImpactTrigger = sim.player.dashTimer > 0;
-        const interactRes = triggerStickmanInteractions(
-          sim.world,
-          sim.player,
-          isActionTrigger,
-          isBodyImpactTrigger
-        );
+        // Complete interaction right as hand/foot enters the target button
+        let interactRes: StickmanWorldFeedback = {
+          openedAppId: null,
+          minimizedAppId: null,
+          closedAppId: null,
+          toggledStartMenu: false,
+        };
+        const reach = sim.player.interactReach;
+        if (reach && reach.active && !reach.triggered && reach.elapsed >= reach.duration * 0.42) {
+          reach.triggered = true;
+          interactRes = executeInteractTarget(sim.world, reach);
+        }
 
         if (interactRes.openedAppId) {
           soundEngine.play('windowOpen');

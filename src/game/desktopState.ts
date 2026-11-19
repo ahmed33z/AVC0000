@@ -1,4 +1,4 @@
-import { AppId, DesktopWorld, Rect, Stickman, TaskbarApp } from './types';
+import { AppId, DesktopWorld, InteractReachState, Rect, Stickman, TaskbarApp } from './types';
 
 export const TASKBAR_HEIGHT = 54;
 export const WINDOW_TITLEBAR_HEIGHT = 40;
@@ -656,6 +656,162 @@ export function triggerStickmanInteractions(
       }
       return feedback;
     }
+  }
+
+  return feedback;
+}
+
+export function findBestInteractTarget(
+  world: DesktopWorld,
+  stickman: Stickman
+): InteractReachState | null {
+  const probes = getStickmanProbePoints(stickman);
+  const px = stickman.points.pelvis.x;
+  const py = stickman.points.pelvis.y;
+
+  let chosenRect: Rect | null = null;
+  let targetKind: InteractReachState['targetKind'] | null = null;
+  let appId: AppId | undefined;
+  let clampInsideX = false;
+
+  // 1. Open windows' (-) and (X) buttons
+  for (const app of world.apps) {
+    if (app.status !== 'open') continue;
+    const pad = 34;
+    const hitClose = probes.some((pt) => pointInRect(pt.x, pt.y, app.closeButtonRect, pad));
+    const hitMin = probes.some((pt) => pointInRect(pt.x, pt.y, app.minimizeButtonRect, pad));
+
+    if (hitClose && hitMin) {
+      const distClose = closestProbeDist(probes, app.closeButtonRect);
+      const distMin = closestProbeDist(probes, app.minimizeButtonRect);
+      if (distMin <= distClose) {
+        chosenRect = app.minimizeButtonRect;
+        targetKind = 'minimize';
+      } else {
+        chosenRect = app.closeButtonRect;
+        targetKind = 'close';
+      }
+      appId = app.id;
+      break;
+    } else if (hitMin) {
+      chosenRect = app.minimizeButtonRect;
+      targetKind = 'minimize';
+      appId = app.id;
+      break;
+    } else if (hitClose) {
+      chosenRect = app.closeButtonRect;
+      targetKind = 'close';
+      appId = app.id;
+      break;
+    }
+  }
+
+  // 2. Open Start Menu items
+  if (!chosenRect && world.startMenu.isOpen && world.startMenu.animProgress > 0.6) {
+    for (const item of world.startMenu.itemRects) {
+      if (probes.some((pt) => pointInRect(pt.x, pt.y, item.rect, 22))) {
+        chosenRect = item.rect;
+        targetKind = 'startItem';
+        appId = item.id;
+        clampInsideX = true;
+        break;
+      }
+    }
+  }
+
+  // 3. Start button
+  if (!chosenRect && probes.some((pt) => pointInRect(pt.x, pt.y, world.startMenu.buttonRect, 26))) {
+    chosenRect = world.startMenu.buttonRect;
+    targetKind = 'startButton';
+  }
+
+  // 4. Taskbar app icons
+  if (!chosenRect) {
+    for (const app of world.apps) {
+      if (probes.some((pt) => pointInRect(pt.x, pt.y, app.taskbarRect, 26))) {
+        chosenRect = app.taskbarRect;
+        targetKind = 'taskbarApp';
+        appId = app.id;
+        clampInsideX = true;
+        break;
+      }
+    }
+  }
+
+  if (!chosenRect || !targetKind) {
+    return null;
+  }
+
+  const targetX = clampInsideX
+    ? clamp(px, chosenRect.x + 14, chosenRect.x + chosenRect.width - 14)
+    : chosenRect.x + chosenRect.width * 0.5;
+  const isTaskbarTarget = targetKind === 'startButton' || targetKind === 'taskbarApp';
+  const targetY = isTaskbarTarget
+    ? chosenRect.y + chosenRect.height * 0.35
+    : chosenRect.y + chosenRect.height * 0.5;
+
+  const limb: 'hand' | 'foot' = targetY >= py + 18 ? 'foot' : 'hand';
+  const side: 'left' | 'right' = targetX >= px ? 'right' : 'left';
+
+  return {
+    active: true,
+    limb,
+    side,
+    targetX,
+    targetY,
+    elapsed: 0,
+    duration: 0.2,
+    triggered: false,
+    targetKind,
+    appId,
+  };
+}
+
+export function tryStartStickmanInteract(world: DesktopWorld, stickman: Stickman): boolean {
+  if (stickman.hurtTimer > 0) return false;
+  if (stickman.interactReach && stickman.interactReach.active && !stickman.interactReach.triggered) {
+    return false;
+  }
+  const target = findBestInteractTarget(world, stickman);
+  if (!target) {
+    return false;
+  }
+  stickman.interactReach = target;
+  return true;
+}
+
+export function executeInteractTarget(
+  world: DesktopWorld,
+  reach: InteractReachState
+): StickmanWorldFeedback {
+  const feedback: StickmanWorldFeedback = {
+    openedAppId: null,
+    minimizedAppId: null,
+    closedAppId: null,
+    toggledStartMenu: false,
+  };
+
+  if (reach.targetKind === 'close' && reach.appId) {
+    if (closeAppFromStickman(world, reach.appId)) {
+      feedback.closedAppId = reach.appId;
+    }
+  } else if (reach.targetKind === 'minimize' && reach.appId) {
+    if (minimizeAppFromStickman(world, reach.appId)) {
+      feedback.minimizedAppId = reach.appId;
+    }
+  } else if (
+    (reach.targetKind === 'startItem' || reach.targetKind === 'taskbarApp') &&
+    reach.appId
+  ) {
+    if (openAppFromStickman(world, reach.appId)) {
+      feedback.openedAppId = reach.appId;
+    }
+  } else if (reach.targetKind === 'startButton') {
+    world.startMenu.isOpen = !world.startMenu.isOpen;
+    if (world.startMenu.isOpen) {
+      world.startMenu.autoCloseTimer = START_MENU_AUTO_CLOSE_SECONDS;
+    }
+    feedback.toggledStartMenu = true;
   }
 
   return feedback;
