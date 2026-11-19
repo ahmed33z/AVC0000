@@ -973,17 +973,33 @@ export function renderDrawnCreatures(
 
 export function renderCursorEnemy(
   ctx: CanvasRenderingContext2D,
-  cursor: CursorEnemyState
+  cursor: CursorEnemyState,
+  player?: Stickman
 ): void {
   // Dropped Black Swords lying on floor or window top surface
   for (const sw of cursor.droppedSwords) {
+    const canPickUp =
+      player &&
+      !player.hasSword &&
+      Math.hypot(sw.x - player.points.pelvis.x, sw.y - (player.points.pelvis.y + 8)) < 56;
+
+    if (canPickUp) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.7)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sw.x, sw.y, 18 + Math.sin(sw.glowPhase * 1.2) * 2.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     ctx.save();
     ctx.translate(sw.x, sw.y);
     ctx.rotate(sw.angle);
 
     const pulse = 0.55 + Math.sin(sw.glowPhase) * 0.25;
     ctx.globalAlpha = pulse;
-    ctx.strokeStyle = '#94A3B8';
+    ctx.strokeStyle = canPickUp ? '#38BDF8' : '#94A3B8';
     ctx.lineWidth = 7;
     ctx.lineCap = 'round';
     ctx.beginPath();

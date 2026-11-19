@@ -492,8 +492,8 @@ export function awakenDrawnCreature(creature: DrawnCreatureState, player: Stickm
   for (let i = 0; i < creature.points.length; i++) {
     if (!mask[i]) continue;
     const pt = creature.points[i];
-    pt.prevX = pt.x - dir * 190 * dtStep;
-    pt.prevY = pt.y + 240 * dtStep;
+    pt.prevX = pt.x - dir * 150 * dtStep;
+    pt.prevY = pt.y - 60 * dtStep;
   }
   creature.facing = dir;
   creature.status = 'active';
@@ -576,17 +576,27 @@ function spawnDesktopPropThrow(
   addClickRipple(cursor, cursor.x, cursor.y, color);
 }
 
-function spawnDroppedSword(cursor: CursorEnemyState, x: number, y: number, dir: -1 | 1): void {
+function spawnDroppedSword(
+  cursor: CursorEnemyState,
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  angle: number,
+  thrownByPlayer = false
+): void {
   const sword: DroppedSword = {
     id: nextSwordId++,
     x,
     y,
-    vx: -dir * 75,
-    vy: -220,
-    angle: dir * 0.35,
+    vx,
+    vy,
+    angle,
     grounded: false,
     length: 34,
     glowPhase: 0,
+    thrownByPlayer,
+    hitCooldown: 0,
   };
   cursor.droppedSwords.push(sword);
 }
@@ -607,6 +617,7 @@ export interface CursorAndCreaturesEvents {
   threwProp: boolean;
   playerHitCreature: boolean;
   pickedUpSword: boolean;
+  threwSword: boolean;
   impactX: number;
   impactY: number;
 }
@@ -857,7 +868,7 @@ function stepActiveDrawnCreature(
       events.impactY = core.y;
       if (creature.kind === 'blackSwordsman' && creature.hasSword) {
         const dropPt = mask[7] ? creature.points[7] : core;
-        spawnDroppedSword(cursor, dropPt.x, dropPt.y - 6, chaseDir);
+        spawnDroppedSword(cursor, dropPt.x, dropPt.y - 6, -chaseDir * 75, -220, chaseDir * 0.35, false);
       }
       return false;
     }
@@ -909,7 +920,8 @@ export function stepCursorAndCreatures(
   creatures: DrawnCreatureState[],
   world: DesktopWorld,
   player: Stickman,
-  dt: number
+  dt: number,
+  pickThrowPressed = false
 ): CursorAndCreaturesEvents {
   const events: CursorAndCreaturesEvents = {
     grabbedPlayer: false,
@@ -927,6 +939,7 @@ export function stepCursorAndCreatures(
     threwProp: false,
     playerHitCreature: false,
     pickedUpSword: false,
+    threwSword: false,
     impactX: cursor.x,
     impactY: cursor.y,
   };
@@ -954,10 +967,12 @@ export function stepCursorAndCreatures(
   const solidRects = getActiveSolidRects(world, clampedDt);
   const floorY = world.height - TASKBAR_HEIGHT;
 
-  // Player melee / sword swing hitting Cursor directly (interrupts/stuns Cursor)
+  // Player melee / sword swing hitting Cursor directly (never interrupts active drawing inside Paint)
   const distCursorToPlayer = Math.hypot(cursor.x - pPelvis.x, cursor.y - pPelvis.y);
   if (
     cursor.stunTimer <= 0 &&
+    cursor.mode !== 'drawing' &&
+    cursor.mode !== 'drawMoveToPaint' &&
     ((player.swordSwingTimer > 0.05 && distCursorToPlayer < 58) ||
       (player.attackTimer > 0.05 && distCursorToPlayer < 42))
   ) {
@@ -1402,23 +1417,11 @@ export function stepCursorAndCreatures(
         }
       }
 
-      const playerDistToCursor = Math.hypot(pPelvis.x - cursor.x, pPelvis.y - cursor.y);
-      const playerHeadDistToCursor = Math.hypot(player.points.head.x - cursor.x, player.points.head.y - cursor.y);
-      const pr = paint.currentRect;
-      const playerInsidePaintCanvas =
-        paint.status === 'open' &&
-        pPelvis.x >= pr.x - 12 &&
-        pPelvis.x <= pr.x + pr.width + 12 &&
-        pPelvis.y >= pr.y - 12 &&
-        pPelvis.y <= pr.y + pr.height + 12;
+      // Cursor stops drawing ONLY when the player closes the Paint window via its X button
+      const closedPaint = paint.status === 'closing' || paint.status === 'closed';
+      const minimizedPaint = paint.status === 'minimizing' || paint.status === 'minimized';
 
-      const interrupted =
-        paint.status !== 'open' ||
-        playerDistToCursor < 56 ||
-        playerHeadDistToCursor < 50 ||
-        playerInsidePaintCanvas;
-
-      if (interrupted) {
+      if (closedPaint) {
         awakenDrawnCreature(creature, player);
         events.interruptedDrawing = true;
         events.awakenedCreature = true;
@@ -1432,6 +1435,15 @@ export function stepCursorAndCreatures(
         cursor.activeCreatureId = null;
         cursor.drawCooldown = 6.0;
         cursor.decisionCooldown = 0.85;
+        cursor.modeTimer = 0;
+      } else if (minimizedPaint) {
+        const idx = creatures.indexOf(creature);
+        if (idx >= 0) creatures.splice(idx, 1);
+        cursor.mode = 'stalk';
+        cursor.visual = 'pointer';
+        cursor.activeCreatureId = null;
+        cursor.drawCooldown = 3.5;
+        cursor.decisionCooldown = 0.6;
         cursor.modeTimer = 0;
       } else {
         const step = creature.steps[creature.completedSteps];
@@ -1540,17 +1552,168 @@ export function stepCursorAndCreatures(
     }
   }
 
-  // --- STEP DROPPED BLACK SWORDS & PICKUP ---
+  // --- EXPLICIT PICK UP OR THROW BLACK SWORD ---
+  if (pickThrowPressed && player.hurtTimer <= 0 && !player.cursorGrabbed) {
+    if (player.hasSword) {
+      const handPt = player.facing === 1 ? player.points.rHand : player.points.lHand;
+      player.hasSword = false;
+      player.swordSwingTimer = 0;
+      player.swordSwingCooldown = 0;
+      spawnDroppedSword(
+        cursor,
+        handPt.x + player.facing * 12,
+        handPt.y - 4,
+        player.facing * 760,
+        -130,
+        player.facing === 1 ? 0 : Math.PI,
+        true
+      );
+      events.threwSword = true;
+      events.impactX = handPt.x;
+      events.impactY = handPt.y;
+    } else {
+      let bestIdx = -1;
+      let bestDist = 56;
+      const footMidX = (player.points.lFoot.x + player.points.rFoot.x) * 0.5;
+      const footMidY = Math.max(player.points.lFoot.y, player.points.rFoot.y);
+      for (let i = 0; i < cursor.droppedSwords.length; i++) {
+        const sw = cursor.droppedSwords[i];
+        const dPelvis = Math.hypot(sw.x - pPelvis.x, sw.y - (pPelvis.y + 8));
+        const dFoot = Math.hypot(sw.x - footMidX, sw.y - footMidY);
+        const d = Math.min(dPelvis, dFoot);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        const picked = cursor.droppedSwords[bestIdx];
+        player.hasSword = true;
+        events.pickedUpSword = true;
+        events.impactX = picked.x;
+        events.impactY = picked.y;
+        cursor.droppedSwords.splice(bestIdx, 1);
+      }
+    }
+  }
+
+  // --- STEP DROPPED & THROWN BLACK SWORDS (MANUAL PICKUP ONLY) ---
   for (let i = cursor.droppedSwords.length - 1; i >= 0; i--) {
     const sw = cursor.droppedSwords[i];
     sw.glowPhase += clampedDt * 5;
-    if (!sw.grounded) {
-      sw.vy += GRAVITY * 0.72 * clampedDt;
-      sw.x = clamp(sw.x + sw.vx * clampedDt, 18, world.width - 18);
-      sw.y += sw.vy * clampedDt;
-      sw.angle += (sw.vx >= 0 ? 1 : -1) * 4 * clampedDt;
+    if (sw.hitCooldown && sw.hitCooldown > 0) {
+      sw.hitCooldown = Math.max(0, sw.hitCooldown - clampedDt);
+    }
 
-      // Land on open window top surface
+    // Drop again if the window beneath a resting sword moved away or closed
+    if (sw.grounded && sw.y < floorY - 8) {
+      const stillSupported = solidRects.some(
+        (rect) =>
+          sw.x >= rect.x + 4 &&
+          sw.x <= rect.x + rect.width - 4 &&
+          Math.abs(sw.y - (rect.y - 4)) <= 10
+      );
+      if (!stillSupported) {
+        sw.grounded = false;
+      }
+    }
+
+    if (!sw.grounded) {
+      const isThrown = Boolean(sw.thrownByPlayer);
+      sw.vy += GRAVITY * (isThrown ? 0.42 : 0.72) * clampedDt;
+      const nextX = sw.x + sw.vx * clampedDt;
+      if (nextX <= 18) {
+        sw.x = 18;
+        sw.vx = Math.abs(sw.vx) * 0.42;
+        sw.thrownByPlayer = false;
+      } else if (nextX >= world.width - 18) {
+        sw.x = world.width - 18;
+        sw.vx = -Math.abs(sw.vx) * 0.42;
+        sw.thrownByPlayer = false;
+      } else {
+        sw.x = nextX;
+      }
+      sw.y += sw.vy * clampedDt;
+      sw.angle += (sw.vx >= 0 ? 1 : -1) * (isThrown ? 16 : 4) * clampedDt;
+
+      // Thrown sword hits active creatures
+      if (sw.thrownByPlayer && (sw.hitCooldown ?? 0) <= 0) {
+        let hitSomething = false;
+        for (let ci = creatures.length - 1; ci >= 0; ci--) {
+          const c = creatures[ci];
+          if (c.status !== 'active') continue;
+          const core = getCreatureCorePoint(c);
+          let minD = Math.hypot(sw.x - core.x, sw.y - core.y);
+          for (let pi = 0; pi < c.points.length; pi++) {
+            if (!c.drawnPointMask[pi]) continue;
+            const dPt = Math.hypot(sw.x - c.points[pi].x, sw.y - c.points[pi].y);
+            if (dPt < minD) minD = dPt;
+          }
+          if (minD < 36) {
+            const subDt = clampedDt / 3;
+            const pushDir: -1 | 1 = sw.vx >= 0 ? 1 : -1;
+            c.hp -= 42;
+            c.hitFlash = 1;
+            for (let pi = 0; pi < c.points.length; pi++) {
+              if (!c.drawnPointMask[pi]) continue;
+              c.points[pi].prevX = c.points[pi].x - pushDir * 380 * subDt;
+              c.points[pi].prevY = c.points[pi].y + 220 * subDt;
+            }
+            events.playerHitCreature = true;
+            events.impactX = sw.x;
+            events.impactY = sw.y;
+            if (c.hp <= 0) {
+              events.creatureDispelled = true;
+              if (c.kind === 'blackSwordsman' && c.hasSword) {
+                const dropPt = c.drawnPointMask[7] ? c.points[7] : core;
+                spawnDroppedSword(
+                  cursor,
+                  dropPt.x,
+                  dropPt.y - 6,
+                  -pushDir * 75,
+                  -220,
+                  pushDir * 0.35,
+                  false
+                );
+              }
+              creatures.splice(ci, 1);
+            }
+            sw.vx = -sw.vx * 0.35;
+            sw.vy = -200;
+            sw.thrownByPlayer = false;
+            sw.hitCooldown = 0.25;
+            hitSomething = true;
+            break;
+          }
+        }
+
+        // Thrown sword hitting Cursor directly (does NOT interrupt drawing inside Paint)
+        if (
+          !hitSomething &&
+          cursor.stunTimer <= 0 &&
+          cursor.mode !== 'drawing' &&
+          cursor.mode !== 'drawMoveToPaint' &&
+          Math.hypot(sw.x - cursor.x, sw.y - cursor.y) < 34
+        ) {
+          cursor.stunTimer = 0.65;
+          cursor.vx = (sw.vx >= 0 ? 1 : -1) * 380;
+          cursor.vy = -240;
+          if (cursor.mode === 'grabCarry' || cursor.mode === 'windowSmash') {
+            cursor.mode = 'stalk';
+            cursor.visual = 'pointer';
+            player.cursorGrabbed = false;
+          }
+          addClickRipple(cursor, cursor.x, cursor.y, '#EF4444');
+          events.impactX = cursor.x;
+          events.impactY = cursor.y;
+          sw.vx = -sw.vx * 0.32;
+          sw.vy = -190;
+          sw.thrownByPlayer = false;
+          sw.hitCooldown = 0.25;
+        }
+      }
+
+      // Land on open window top surface or bounce off window sides
       for (const rect of solidRects) {
         if (
           sw.x >= rect.x + 6 &&
@@ -1564,6 +1727,20 @@ export function stepCursorAndCreatures(
           sw.vx = 0;
           sw.angle = 0.12;
           sw.grounded = true;
+          sw.thrownByPlayer = false;
+          break;
+        }
+        if (
+          sw.x >= rect.x - 6 &&
+          sw.x <= rect.x + rect.width + 6 &&
+          sw.y > rect.y + 8 &&
+          sw.y <= rect.y + rect.height + 6
+        ) {
+          const winMidX = rect.x + rect.width * 0.5;
+          sw.x = sw.x < winMidX ? rect.x - 8 : rect.x + rect.width + 8;
+          sw.vx = (sw.x < winMidX ? -1 : 1) * Math.max(85, Math.abs(sw.vx) * 0.35);
+          sw.vy = Math.min(sw.vy, -90);
+          sw.thrownByPlayer = false;
           break;
         }
       }
@@ -1574,16 +1751,8 @@ export function stepCursorAndCreatures(
         sw.vx = 0;
         sw.angle = 0.12;
         sw.grounded = true;
+        sw.thrownByPlayer = false;
       }
-    }
-
-    const pickDist = Math.hypot(sw.x - pPelvis.x, sw.y - (pPelvis.y + 8));
-    if (pickDist < 38 && !player.hasSword) {
-      player.hasSword = true;
-      events.pickedUpSword = true;
-      events.impactX = sw.x;
-      events.impactY = sw.y;
-      cursor.droppedSwords.splice(i, 1);
     }
   }
 

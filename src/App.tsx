@@ -46,6 +46,7 @@ const IDLE_INPUT: InputState = {
   dashPressed: false,
   attackPressed: false,
   interactPressed: false,
+  pickThrowPressed: false,
   coopPressed: false,
 };
 
@@ -278,7 +279,9 @@ export default function App() {
         right: false,
         jump: false,
         dash: false,
-        action: false,
+        interact: false,
+        pickThrow: false,
+        attack: false,
         coop: false,
       },
       touchJustPressed: {
@@ -286,7 +289,9 @@ export default function App() {
         right: false,
         jump: false,
         dash: false,
-        action: false,
+        interact: false,
+        pickThrow: false,
+        attack: false,
         coop: false,
       },
       lastHudKey: '',
@@ -473,11 +478,17 @@ export default function App() {
             just.has('KeyF') ||
             just.has('KeyJ') ||
             just.has('KeyX') ||
-            just.has('KeyZ'),
+            just.has('KeyZ') ||
+            tj.attack,
           interactPressed:
             just.has('KeyE') ||
             just.has('Enter') ||
-            tj.action,
+            tj.interact,
+          pickThrowPressed:
+            just.has('KeyG') ||
+            just.has('KeyV') ||
+            just.has('KeyH') ||
+            tj.pickThrow,
           coopPressed: just.has('KeyC') || just.has('KeyQ') || tj.coop,
         };
 
@@ -489,12 +500,9 @@ export default function App() {
         // Step world animations (Windows + Start Menu auto-close)
         stepDesktopWorld(sim.world, dt);
 
-        // Initiate targeted limb reach if a UI target is nearby; otherwise allow Action to swing/attack
+        // Interact is strictly for desktop UI elements (X, -, taskbar, Start menu) — never combat
         if (playerInput.interactPressed) {
-          const startedInteract = tryStartStickmanInteract(sim.world, sim.player);
-          if (!startedInteract) {
-            playerInput.attackPressed = true;
-          }
+          tryStartStickmanInteract(sim.world, sim.player);
         }
 
         // Step Player physics (with solid stickman-vs-stickman separation)
@@ -515,7 +523,8 @@ export default function App() {
           sim.creatures,
           sim.world,
           sim.player,
-          dt
+          dt,
+          playerInput.pickThrowPressed
         );
         if (cEvents.grabbedPlayer) {
           soundEngine.play('cursorGrab');
@@ -571,6 +580,10 @@ export default function App() {
           soundEngine.play('swordPickup');
           spawnBurst(cEvents.impactX, cEvents.impactY, 1, '#38BDF8', 0, 'ring');
           spawnBurst(cEvents.impactX, cEvents.impactY, 10, '#E2E8F0', 180, 'spark');
+        }
+        if (cEvents.threwSword) {
+          soundEngine.play('swordSwing');
+          spawnBurst(cEvents.impactX, cEvents.impactY, 6, '#94A3B8', 140, 'spark');
         }
         if (cEvents.threwProp) {
           soundEngine.play('dash');
@@ -695,7 +708,7 @@ export default function App() {
         renderTaskbar(ctx, sim.world, sim.player);
         renderStickman(ctx, sim.partner, sim.elapsed);
         renderStickman(ctx, sim.player, sim.elapsed);
-        renderCursorEnemy(ctx, sim.cursor);
+        renderCursorEnemy(ctx, sim.cursor, sim.player);
         renderParticles(ctx, sim.particles);
         ctx.restore();
       }

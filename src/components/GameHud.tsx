@@ -11,6 +11,8 @@ import {
   ArrowUp,
   Zap,
   Hand,
+  Sword,
+  Swords,
   Users,
   Smartphone,
   Monitor,
@@ -22,7 +24,9 @@ export type TouchActionKey =
   | 'right'
   | 'jump'
   | 'dash'
-  | 'action'
+  | 'interact'
+  | 'pickThrow'
+  | 'attack'
   | 'coop';
 
 interface GameHudProps {
@@ -198,8 +202,8 @@ export const GameHud: React.FC<GameHudProps> = ({
               </button>
             </div>
 
-            {/* Action Buttons */}
-            <div className="pointer-events-auto grid grid-cols-2 gap-2.5">
+            {/* Action Buttons (separated: Interact, Pick/Throw Sword, Attack, Dash, Co-op, Jump) */}
+            <div className="pointer-events-auto grid grid-cols-3 gap-2">
               <button
                 type="button"
                 aria-label="قفز تعاوني"
@@ -222,13 +226,33 @@ export const GameHud: React.FC<GameHudProps> = ({
               </button>
               <button
                 type="button"
-                aria-label="تفاعل أو ضرب"
-                {...bindTouch('action')}
-                className="flex h-14 w-14 flex-col items-center justify-center rounded-xl border border-rose-400/80 text-rose-100 active:scale-95 shadow-lg"
-                style={{ backgroundColor: 'rgba(88, 22, 34, 0.88)' }}
+                aria-label="التقاط أو رمي السيف"
+                {...bindTouch('pickThrow')}
+                className="flex h-13 w-14 flex-col items-center justify-center rounded-xl border border-slate-400/80 text-slate-100 active:scale-95 shadow-lg"
+                style={{ backgroundColor: 'rgba(30, 41, 59, 0.88)' }}
+              >
+                <Sword className="h-5 w-5" />
+                <span className="text-[10px] font-bold">التقاط/رمي</span>
+              </button>
+              <button
+                type="button"
+                aria-label="تفاعل مع النوافذ"
+                {...bindTouch('interact')}
+                className="flex h-14 w-14 flex-col items-center justify-center rounded-xl border border-emerald-400/80 text-emerald-100 active:scale-95 shadow-lg"
+                style={{ backgroundColor: 'rgba(12, 62, 52, 0.88)' }}
               >
                 <Hand className="h-5 w-5" />
                 <span className="text-[10px] font-bold">تفاعل</span>
+              </button>
+              <button
+                type="button"
+                aria-label="هجوم بالسيف"
+                {...bindTouch('attack')}
+                className="flex h-14 w-14 flex-col items-center justify-center rounded-xl border border-rose-400/80 text-rose-100 active:scale-95 shadow-lg"
+                style={{ backgroundColor: 'rgba(88, 22, 34, 0.88)' }}
+              >
+                <Swords className="h-5 w-5" />
+                <span className="text-[10px] font-bold">هجوم</span>
               </button>
               <button
                 type="button"

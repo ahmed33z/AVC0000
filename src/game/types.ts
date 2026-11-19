@@ -84,10 +84,6 @@ export interface Stickman {
   jumpBufferTimer: number;
   wallClingSide: -1 | 0 | 1; // -1 = clinging to wall on left, 1 = wall on right
   wallEdgeX: number;
-  wallClingAppId: AppId | null;
-  wallClingTopY: number;
-  wallClingLedge: boolean;
-  wallClingCatchTimer: number;
   wallClingTimer: number;
   wallRegrabCooldown: number;
   lastWallClingSide: -1 | 0 | 1;
@@ -187,6 +183,7 @@ export interface InputState {
   dashPressed: boolean;
   attackPressed: boolean;
   interactPressed: boolean;
+  pickThrowPressed: boolean;
   coopPressed: boolean;
 }
 
@@ -258,6 +255,8 @@ export interface DroppedSword {
   grounded: boolean;
   length: number;
   glowPhase: number;
+  thrownByPlayer?: boolean;
+  hitCooldown?: number;
 }
 
 export interface CursorEnemyState {
