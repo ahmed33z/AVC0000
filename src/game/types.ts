@@ -95,10 +95,21 @@ export interface Stickman {
   jumpBufferTimer: number;
   wallClingSide: -1 | 0 | 1; // -1 = clinging to wall on left, 1 = wall on right
   wallEdgeX: number;
+  wallTopY: number;
   wallClingTimer: number;
+  wallClingHitchTimer: number;
+  wallNearLedge: boolean;
   wallRegrabCooldown: number;
   lastWallClingSide: -1 | 0 | 1;
   wallJumpLockTimer: number;
+  ledgeClimbTimer: number;
+  ledgeClimbDuration: number;
+  ledgeClimbSide: -1 | 0 | 1;
+  ledgeClimbStartX: number;
+  ledgeClimbStartY: number;
+  ledgeClimbTargetX: number;
+  ledgeClimbTargetY: number;
+  ledgeClimbTopY: number;
   interactReach: InteractReachState | null;
   swordPickupReach: SwordPickupReachState | null;
   pushingSide: -1 | 0 | 1;

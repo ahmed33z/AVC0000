@@ -848,7 +848,7 @@ export function findBestInteractTarget(
     targetX,
     targetY,
     elapsed: 0,
-    duration: 0.24,
+    duration: isWindowTopButton ? 0.36 : 0.28,
     triggered: false,
     targetKind,
     appId,

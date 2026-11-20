@@ -1462,7 +1462,7 @@ export function stepCursorAndCreatures(
         const spawnY = handPt.y - 2;
         const throwSpeed = 860;
 
-        let dirX = player.facing;
+        let dirX: number = player.facing;
         let dirY = -0.08;
 
         const isDirectedHoldThrow =

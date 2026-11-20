@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Pause,
   RotateCcw,
@@ -15,6 +15,9 @@ import {
   Users,
   Smartphone,
   Monitor,
+  SlidersHorizontal,
+  Check,
+  X,
 } from 'lucide-react';
 import { HudSnapshot } from '../game/types';
 
@@ -26,6 +29,39 @@ export type TouchActionKey =
   | 'pickThrow'
   | 'attack'
   | 'coop';
+
+type ButtonOffsets = Record<TouchActionKey, { x: number; y: number }>;
+
+const TOUCH_LAYOUT_STORAGE_KEY = 'stickos_touch_layout_v1';
+
+const DEFAULT_OFFSETS: ButtonOffsets = {
+  left: { x: 0, y: 0 },
+  right: { x: 0, y: 0 },
+  jump: { x: 0, y: 0 },
+  interact: { x: 0, y: 0 },
+  pickThrow: { x: 0, y: 0 },
+  attack: { x: 0, y: 0 },
+  coop: { x: 0, y: 0 },
+};
+
+function loadSavedOffsets(): ButtonOffsets {
+  try {
+    const raw = localStorage.getItem(TOUCH_LAYOUT_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_OFFSETS };
+    const parsed = JSON.parse(raw) as Partial<ButtonOffsets>;
+    return {
+      left: parsed.left ?? { x: 0, y: 0 },
+      right: parsed.right ?? { x: 0, y: 0 },
+      jump: parsed.jump ?? { x: 0, y: 0 },
+      interact: parsed.interact ?? { x: 0, y: 0 },
+      pickThrow: parsed.pickThrow ?? { x: 0, y: 0 },
+      attack: parsed.attack ?? { x: 0, y: 0 },
+      coop: parsed.coop ?? { x: 0, y: 0 },
+    };
+  } catch {
+    return { ...DEFAULT_OFFSETS };
+  }
+}
 
 interface GameHudProps {
   hud: HudSnapshot;
@@ -58,49 +94,153 @@ export const GameHud: React.FC<GameHudProps> = ({
     active: false,
   });
 
+  const [savedOffsets, setSavedOffsets] = useState<ButtonOffsets>(() => loadSavedOffsets());
+  const [draftOffsets, setDraftOffsets] = useState<ButtonOffsets>(() => loadSavedOffsets());
+  const [isCustomizingLayout, setIsCustomizingLayout] = useState<boolean>(false);
+
+  const dragStateRef = useRef<{
+    key: TouchActionKey | null;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  }>({
+    key: null,
+    startX: 0,
+    startY: 0,
+    originX: 0,
+    originY: 0,
+  });
+
+  useEffect(() => {
+    if (hud.phase !== 'paused' && isCustomizingLayout) {
+      setIsCustomizingLayout(false);
+    }
+  }, [hud.phase, isCustomizingLayout]);
+
   if (hud.phase === 'title') {
     return null;
   }
 
-  const bindTouch = (key: TouchActionKey) => ({
-    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
-      e.preventDefault();
-      e.currentTarget.setPointerCapture?.(e.pointerId);
-      if (key === 'pickThrow') {
-        pickThrowOriginRef.current = { x: e.clientX, y: e.clientY, active: true };
-        onTouchAim?.(0, 0);
-      }
-      onTouchInput(key, true);
-    },
-    onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => {
-      if (key !== 'pickThrow' || !pickThrowOriginRef.current.active) return;
-      const dx = e.clientX - pickThrowOriginRef.current.x;
-      const dy = e.clientY - pickThrowOriginRef.current.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist > 12) {
-        onTouchAim?.(dx / dist, dy / dist);
-      } else {
-        onTouchAim?.(0, 0);
-      }
-    },
-    onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
-      e.preventDefault();
-      if (key === 'pickThrow') {
-        pickThrowOriginRef.current.active = false;
-      }
-      onTouchInput(key, false);
-      if (key === 'pickThrow') {
-        onTouchAim?.(0, 0);
-      }
-    },
-    onPointerCancel: () => {
-      if (key === 'pickThrow') {
-        pickThrowOriginRef.current.active = false;
-        onTouchAim?.(0, 0);
-      }
-      onTouchInput(key, false);
-    },
+  const activeOffsets = isCustomizingLayout ? draftOffsets : savedOffsets;
+
+  const openLayoutEditor = () => {
+    setDraftOffsets({ ...savedOffsets });
+    if (!showTouchControls) {
+      onToggleTouchControls(true);
+    }
+    setIsCustomizingLayout(true);
+  };
+
+  const saveLayoutEditor = () => {
+    setSavedOffsets({ ...draftOffsets });
+    try {
+      localStorage.setItem(TOUCH_LAYOUT_STORAGE_KEY, JSON.stringify(draftOffsets));
+    } catch {
+      // ignore storage quota errors
+    }
+    setIsCustomizingLayout(false);
+  };
+
+  const resetLayoutEditor = () => {
+    setDraftOffsets({ ...DEFAULT_OFFSETS });
+  };
+
+  const cancelLayoutEditor = () => {
+    setDraftOffsets({ ...savedOffsets });
+    setIsCustomizingLayout(false);
+  };
+
+  const bindTouch = (key: TouchActionKey) => {
+    if (isCustomizingLayout) {
+      return {
+        onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+          e.preventDefault();
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          dragStateRef.current = {
+            key,
+            startX: e.clientX,
+            startY: e.clientY,
+            originX: draftOffsets[key].x,
+            originY: draftOffsets[key].y,
+          };
+        },
+        onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => {
+          if (dragStateRef.current.key !== key) return;
+          const dx = e.clientX - dragStateRef.current.startX;
+          const dy = e.clientY - dragStateRef.current.startY;
+          setDraftOffsets((prev) => ({
+            ...prev,
+            [key]: {
+              x: Math.round(dragStateRef.current.originX + dx),
+              y: Math.round(dragStateRef.current.originY + dy),
+            },
+          }));
+        },
+        onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
+          e.preventDefault();
+          if (dragStateRef.current.key === key) {
+            dragStateRef.current.key = null;
+          }
+        },
+        onPointerCancel: () => {
+          if (dragStateRef.current.key === key) {
+            dragStateRef.current.key = null;
+          }
+        },
+      };
+    }
+
+    return {
+      onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        if (key === 'pickThrow') {
+          pickThrowOriginRef.current = { x: e.clientX, y: e.clientY, active: true };
+          onTouchAim?.(0, 0);
+        }
+        onTouchInput(key, true);
+      },
+      onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => {
+        if (key !== 'pickThrow' || !pickThrowOriginRef.current.active) return;
+        const dx = e.clientX - pickThrowOriginRef.current.x;
+        const dy = e.clientY - pickThrowOriginRef.current.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 12) {
+          onTouchAim?.(dx / dist, dy / dist);
+        } else {
+          onTouchAim?.(0, 0);
+        }
+      },
+      onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
+        e.preventDefault();
+        if (key === 'pickThrow') {
+          pickThrowOriginRef.current.active = false;
+        }
+        onTouchInput(key, false);
+        if (key === 'pickThrow') {
+          onTouchAim?.(0, 0);
+        }
+      },
+      onPointerCancel: () => {
+        if (key === 'pickThrow') {
+          pickThrowOriginRef.current.active = false;
+          onTouchAim?.(0, 0);
+        }
+        onTouchInput(key, false);
+      },
+    };
+  };
+
+  const offsetStyle = (key: TouchActionKey, bg: string): React.CSSProperties => ({
+    backgroundColor: bg,
+    transform: `translate(${activeOffsets[key].x}px, ${activeOffsets[key].y}px)`,
+    touchAction: 'none',
   });
+
+  const dragRing = isCustomizingLayout
+    ? 'ring-2 ring-amber-400/90 cursor-grab active:cursor-grabbing'
+    : 'active:scale-95';
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none">
@@ -205,13 +345,49 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
+      {/* Layout Editor Top Controls (shown only while actively customizing inside Settings) */}
+      {isCustomizingLayout && (
+        <div className="fixed inset-x-0 top-16 z-40 flex justify-center px-4 pointer-events-none">
+          <div
+            className="pointer-events-auto flex items-center gap-2 rounded-xl border border-amber-400/50 px-3 py-2 shadow-2xl"
+            style={{ backgroundColor: 'rgba(15, 23, 42, 0.94)' }}
+          >
+            <button
+              type="button"
+              onClick={saveLayoutEditor}
+              className="flex items-center gap-1.5 rounded-lg bg-[#FF6B2B] px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-[#ff7e47] cursor-pointer"
+            >
+              <Check className="h-3.5 w-3.5" />
+              <span>حفظ</span>
+            </button>
+            <button
+              type="button"
+              onClick={resetLayoutEditor}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-700 cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>افتراضي</span>
+            </button>
+            <button
+              type="button"
+              onClick={cancelLayoutEditor}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>إلغاء</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Optional On-Screen Mobile Touch Controls */}
-      {showTouchControls && hud.phase === 'playing' && (
+      {((showTouchControls && hud.phase === 'playing') || isCustomizingLayout) && (
         <div
           data-testid="touch-controls-overlay"
-          className="fixed inset-x-0 bottom-16 z-20 flex items-end justify-between px-4 sm:px-6 pointer-events-none"
+          className={`fixed inset-x-0 bottom-16 ${
+            isCustomizingLayout ? 'z-40' : 'z-20'
+          } flex items-end justify-between px-4 sm:px-6 pointer-events-none`}
         >
-          {/* Left Side in DOM -> Visually Right in RTL: Action Cluster, or let's keep explicit dir="ltr" so Movement is Left and Actions are Right */}
           <div dir="ltr" className="flex w-full items-end justify-between">
             {/* Movement D-Pad */}
             <div className="pointer-events-auto flex items-center gap-2.5">
@@ -219,8 +395,8 @@ export const GameHud: React.FC<GameHudProps> = ({
                 type="button"
                 aria-label="تحرك لليسار"
                 {...bindTouch('left')}
-                className="flex h-14 w-14 items-center justify-center rounded-xl border border-slate-500/60 text-slate-100 active:scale-95 active:bg-slate-700/90 shadow-lg"
-                style={{ backgroundColor: 'rgba(15, 23, 42, 0.78)' }}
+                className={`flex h-14 w-14 items-center justify-center rounded-xl border border-slate-500/60 text-slate-100 active:bg-slate-700/90 shadow-lg ${dragRing}`}
+                style={offsetStyle('left', 'rgba(15, 23, 42, 0.78)')}
               >
                 <ArrowLeft className="h-6 w-6" />
               </button>
@@ -228,21 +404,24 @@ export const GameHud: React.FC<GameHudProps> = ({
                 type="button"
                 aria-label="تحرك لليمين"
                 {...bindTouch('right')}
-                className="flex h-14 w-14 items-center justify-center rounded-xl border border-slate-500/60 text-slate-100 active:scale-95 active:bg-slate-700/90 shadow-lg"
-                style={{ backgroundColor: 'rgba(15, 23, 42, 0.78)' }}
+                className={`flex h-14 w-14 items-center justify-center rounded-xl border border-slate-500/60 text-slate-100 active:bg-slate-700/90 shadow-lg ${dragRing}`}
+                style={offsetStyle('right', 'rgba(15, 23, 42, 0.78)')}
               >
                 <ArrowRight className="h-6 w-6" />
               </button>
             </div>
 
-            {/* Action Buttons (separated: Interact, Pick/Throw Sword, Unified Attack/Dash, Co-op, Jump) */}
+            {/* Restored Action Cluster:
+                Row 1 (Top):    [ empty  | Co-op    | Pick/Throw ]
+                Row 2 (Bottom): [ Attack | Interact | Jump       ] */}
             <div className="pointer-events-auto grid grid-cols-3 gap-2">
+              <div aria-hidden="true" />
               <button
                 type="button"
                 aria-label="قفز تعاوني"
                 {...bindTouch('coop')}
-                className="flex h-13 w-14 flex-col items-center justify-center rounded-xl border border-sky-400/70 text-sky-200 active:scale-95 shadow-lg"
-                style={{ backgroundColor: 'rgba(14, 48, 78, 0.84)' }}
+                className={`flex h-13 w-14 flex-col items-center justify-center rounded-xl border border-sky-400/70 text-sky-200 shadow-lg ${dragRing}`}
+                style={offsetStyle('coop', 'rgba(14, 48, 78, 0.84)')}
               >
                 <Users className="h-5 w-5" />
                 <span className="text-[10px] font-bold">تعاون</span>
@@ -251,38 +430,39 @@ export const GameHud: React.FC<GameHudProps> = ({
                 type="button"
                 aria-label="التقاط أو رمي السيف"
                 {...bindTouch('pickThrow')}
-                className="flex h-13 w-14 flex-col items-center justify-center rounded-xl border border-slate-400/80 text-slate-100 active:scale-95 shadow-lg"
-                style={{ backgroundColor: 'rgba(30, 41, 59, 0.88)' }}
+                className={`flex h-13 w-14 flex-col items-center justify-center rounded-xl border border-slate-400/80 text-slate-100 shadow-lg ${dragRing}`}
+                style={offsetStyle('pickThrow', 'rgba(30, 41, 59, 0.88)')}
               >
                 <Sword className="h-5 w-5" />
                 <span className="text-[10px] font-bold">التقاط/رمي</span>
+              </button>
+
+              <button
+                type="button"
+                aria-label="هجوم واندفاع"
+                {...bindTouch('attack')}
+                className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border border-rose-400/80 text-rose-100 shadow-lg ${dragRing}`}
+                style={offsetStyle('attack', 'rgba(88, 22, 34, 0.88)')}
+              >
+                <Swords className="h-5 w-5" />
+                <span className="text-[10px] font-bold">هجوم</span>
               </button>
               <button
                 type="button"
                 aria-label="تفاعل مع النوافذ"
                 {...bindTouch('interact')}
-                className="flex h-13 w-14 flex-col items-center justify-center rounded-xl border border-emerald-400/80 text-emerald-100 active:scale-95 shadow-lg"
-                style={{ backgroundColor: 'rgba(12, 62, 52, 0.88)' }}
+                className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border border-emerald-400/80 text-emerald-100 shadow-lg ${dragRing}`}
+                style={offsetStyle('interact', 'rgba(12, 62, 52, 0.88)')}
               >
                 <Hand className="h-5 w-5" />
                 <span className="text-[10px] font-bold">تفاعل</span>
               </button>
               <button
                 type="button"
-                aria-label="هجوم واندفاع"
-                {...bindTouch('attack')}
-                className="col-span-2 flex h-14 flex-col items-center justify-center rounded-xl border border-rose-400/80 text-rose-100 active:scale-95 shadow-lg"
-                style={{ backgroundColor: 'rgba(88, 22, 34, 0.88)' }}
-              >
-                <Swords className="h-5 w-5" />
-                <span className="text-[10px] font-bold">هجوم/اندفاع</span>
-              </button>
-              <button
-                type="button"
                 aria-label="قفز"
                 {...bindTouch('jump')}
-                className="flex h-14 w-14 flex-col items-center justify-center rounded-xl border border-orange-400/90 text-slate-950 active:scale-95 shadow-lg"
-                style={{ backgroundColor: 'rgba(255, 107, 43, 0.92)' }}
+                className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border border-orange-400/90 text-slate-950 shadow-lg ${dragRing}`}
+                style={offsetStyle('jump', 'rgba(255, 107, 43, 0.92)')}
               >
                 <ArrowUp className="h-6 w-6" />
                 <span className="text-[10px] font-bold">قفز</span>
@@ -292,8 +472,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* Pause Modal */}
-      {hud.phase === 'paused' && (
+      {/* Pause / Settings Modal */}
+      {hud.phase === 'paused' && !isCustomizingLayout && (
         <div
           className="fixed inset-0 z-30 flex items-center justify-center p-4 pointer-events-auto"
           style={{ backgroundColor: 'rgba(2, 6, 23, 0.68)' }}
@@ -327,8 +507,8 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
             </div>
 
-            {/* Touch Controls Switch inside Pause */}
-            <div className="mt-4">
+            {/* Touch Controls & Layout Customization inside Settings */}
+            <div className="mt-4 flex flex-col gap-2">
               <button
                 type="button"
                 onClick={() => onToggleTouchControls(!showTouchControls)}
@@ -345,6 +525,15 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <span>إظهار أزرار التحكم اللمسية</span>
                   </>
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={openLayoutEditor}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-amber-500/40 bg-slate-800/80 px-4 py-2.5 text-xs font-semibold text-amber-200 hover:bg-slate-800 cursor-pointer"
+              >
+                <SlidersHorizontal className="h-4 w-4 text-amber-400" />
+                <span>تخصيص أماكن الأزرار</span>
               </button>
             </div>
 
@@ -380,3 +569,4 @@ export const GameHud: React.FC<GameHudProps> = ({
     </div>
   );
 };
+
