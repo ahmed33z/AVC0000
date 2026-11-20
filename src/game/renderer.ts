@@ -686,20 +686,47 @@ export function renderStickman(
   if (stickman.hasSword) {
     const swordHand = stickman.facing === 1 ? p.rHand : p.lHand;
     const f = stickman.facing;
-    let swordAngle = f === 1 ? -0.65 : Math.PI + 0.65;
-    if (stickman.swordSwingTimer > 0) {
-      const swingP = 1 - Math.min(1, stickman.swordSwingTimer / 0.26);
-      const localA = -1.35 + swingP * 2.55;
+    let swordAngle = f === 1 ? 0.32 : Math.PI - 0.32;
+
+    if (stickman.swordThrowAiming) {
+      swordAngle = Math.atan2(stickman.swordThrowAimY, stickman.swordThrowAimX);
+    } else if (stickman.swordSwingTimer > 0) {
+      const swingP = 1 - Math.min(1, stickman.swordSwingTimer / 0.28);
+      let localA = 0.32;
+      if (swingP < 0.24) {
+        const w = swingP / 0.24;
+        localA = -0.35 - 2.0 * w;
+      } else if (swingP < 0.68) {
+        const s = (swingP - 0.24) / 0.44;
+        const ease = 1 - Math.pow(1 - s, 2.2);
+        localA = -2.35 + 3.3 * ease;
+      } else {
+        const r = (swingP - 0.68) / 0.32;
+        localA = 0.95 - 0.55 * r;
+      }
       swordAngle = f === 1 ? localA : Math.PI - localA;
+    } else if (stickman.pose === 'run') {
+      swordAngle = f === 1 ? -2.38 : Math.PI + 2.38;
     }
 
     const bladeLen = 32;
+    const hiltBack = 6;
+    const baseX = swordHand.x - Math.cos(swordAngle) * hiltBack;
+    const baseY = swordHand.y - Math.sin(swordAngle) * hiltBack;
     const tipX = swordHand.x + Math.cos(swordAngle) * bladeLen;
     const tipY = swordHand.y + Math.sin(swordAngle) * bladeLen;
     const perpX = -Math.sin(swordAngle);
     const perpY = Math.cos(swordAngle);
 
     ctx.save();
+    // Hilt grip behind hand
+    ctx.strokeStyle = '#1E293B';
+    ctx.lineWidth = 3.4;
+    ctx.beginPath();
+    ctx.moveTo(baseX, baseY);
+    ctx.lineTo(swordHand.x, swordHand.y);
+    ctx.stroke();
+
     // Crossguard
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 3.2;
@@ -721,37 +748,6 @@ export function renderStickman(
     ctx.beginPath();
     ctx.moveTo(swordHand.x + Math.cos(swordAngle) * 4, swordHand.y + Math.sin(swordAngle) * 4);
     ctx.lineTo(tipX, tipY);
-    ctx.stroke();
-
-    if (stickman.swordSwingTimer > 0.04) {
-      ctx.strokeStyle = 'rgba(248, 250, 252, 0.85)';
-      ctx.lineWidth = 3.4;
-      ctx.beginPath();
-      const arcStart = f === 1 ? -1.15 : Math.PI - 0.95;
-      const arcEnd = f === 1 ? 0.95 : Math.PI + 1.15;
-      ctx.arc(swordHand.x, swordHand.y, 29, arcStart, arcEnd);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  // Attack swoosh arc (unarmed punch/kick)
-  if (stickman.attackTimer > 0.04) {
-    const strikePt =
-      stickman.attackType === 'punch'
-        ? stickman.facing === 1
-          ? p.rHand
-          : p.lHand
-        : stickman.facing === 1
-          ? p.rFoot
-          : p.lFoot;
-    ctx.save();
-    ctx.strokeStyle = '#FEF08A';
-    ctx.lineWidth = 3.2;
-    ctx.beginPath();
-    const startAngle = stickman.facing === 1 ? -0.9 : Math.PI - 0.9;
-    const endAngle = stickman.facing === 1 ? 0.9 : Math.PI + 0.9;
-    ctx.arc(strikePt.x - stickman.facing * 6, strikePt.y, 16, startAngle, endAngle);
     ctx.stroke();
     ctx.restore();
   }
@@ -775,18 +771,6 @@ export function renderStickman(
     ctx.fill();
   }
   ctx.restore();
-
-  // Subtle pinned indicator ring around feet when fastPincher holds player
-  if (stickman.pinnedTimer > 0) {
-    ctx.save();
-    ctx.globalAlpha = 0.72;
-    ctx.strokeStyle = '#F59E0B';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.ellipse(p.pelvis.x, Math.max(p.lFoot.y, p.rFoot.y), 18, 5, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
 
   ctx.restore();
 }
@@ -858,22 +842,6 @@ export function renderDrawnCreatures(
         ctx.moveTo(pA.x, pA.y);
         ctx.lineTo(pB.x, pB.y);
         ctx.stroke();
-      }
-    }
-
-    // Sword slash arc when active Black Swordsman swings
-    if (isActive && isSwordsman && creature.hasSword && creature.swordSwingTimer > 0.04) {
-      const hand = creature.points[7];
-      if (hand) {
-        ctx.save();
-        ctx.strokeStyle = '#EF4444';
-        ctx.lineWidth = 3.2;
-        ctx.beginPath();
-        const sa = creature.facing === 1 ? -1.1 : Math.PI - 0.95;
-        const ea = creature.facing === 1 ? 0.95 : Math.PI + 1.1;
-        ctx.arc(hand.x, hand.y, 28, sa, ea);
-        ctx.stroke();
-        ctx.restore();
       }
     }
 
@@ -981,7 +949,7 @@ export function renderCursorEnemy(
     const canPickUp =
       player &&
       !player.hasSword &&
-      Math.hypot(sw.x - player.points.pelvis.x, sw.y - (player.points.pelvis.y + 8)) < 56;
+      Math.hypot(sw.x - player.points.pelvis.x, sw.y - (player.points.pelvis.y + 8)) < 64;
 
     if (canPickUp) {
       ctx.save();
@@ -1029,41 +997,6 @@ export function renderCursorEnemy(
     ctx.moveTo(-sw.length * 0.26, -6);
     ctx.lineTo(-sw.length * 0.26, 6);
     ctx.stroke();
-    ctx.restore();
-  }
-
-  // Thrown Desktop Props (folders, docs, gears)
-  for (const prop of cursor.thrownProps) {
-    ctx.save();
-    ctx.translate(prop.x, prop.y);
-    ctx.rotate(prop.rotation);
-    if (prop.kind === 'folder') {
-      roundedRectPath(ctx, -11, -8, 22, 16, 3);
-      ctx.fillStyle = '#FBBF24';
-      ctx.fill();
-      ctx.fillStyle = '#D97706';
-      ctx.fillRect(-11, -8, 10, 4);
-    } else if (prop.kind === 'doc') {
-      roundedRectPath(ctx, -8, -10, 16, 20, 2);
-      ctx.fillStyle = '#F8FAFC';
-      ctx.fill();
-      ctx.strokeStyle = '#38BDF8';
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-      ctx.fillStyle = '#64748B';
-      ctx.fillRect(-5, -4, 10, 2);
-      ctx.fillRect(-5, 1, 8, 2);
-    } else {
-      ctx.strokeStyle = '#CBD5E1';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(0, 0, 8, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = '#475569';
-      ctx.beginPath();
-      ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
     ctx.restore();
   }
 

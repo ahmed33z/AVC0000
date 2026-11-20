@@ -70,6 +70,17 @@ export interface InteractReachState {
   appId?: AppId;
 }
 
+export interface SwordPickupReachState {
+  active: boolean;
+  swordId: number;
+  side: 'left' | 'right';
+  targetX: number;
+  targetY: number;
+  elapsed: number;
+  duration: number;
+  picked: boolean;
+}
+
 export interface Stickman {
   id: 'player' | 'partner';
   color: string;
@@ -89,6 +100,7 @@ export interface Stickman {
   lastWallClingSide: -1 | 0 | 1;
   wallJumpLockTimer: number;
   interactReach: InteractReachState | null;
+  swordPickupReach: SwordPickupReachState | null;
   pushingSide: -1 | 0 | 1;
   pushTargetEdgeX: number;
   dashTimer: number;
@@ -99,7 +111,10 @@ export interface Stickman {
   hasSword: boolean;
   swordSwingTimer: number;
   swordSwingCooldown: number;
-  pinnedTimer: number;
+  swordThrowAiming: boolean;
+  swordThrowAimX: number;
+  swordThrowAimY: number;
+  swordThrowAnimTimer: number;
   coopBoostCooldown: number;
   coopBoostFlash: number;
   launchGraceTimer: number;
@@ -231,20 +246,6 @@ export interface CursorClickRipple {
   color: string;
 }
 
-export interface ThrownDesktopProp {
-  id: number;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  rotation: number;
-  rotSpeed: number;
-  radius: number;
-  color: string;
-  kind: 'folder' | 'doc' | 'gear';
-  life: number;
-}
-
 export interface DroppedSword {
   id: number;
   x: number;
@@ -272,7 +273,6 @@ export interface CursorEnemyState {
   windowCooldown: number;
   startTrapCooldown: number;
   drawCooldown: number;
-  propThrowCooldown: number;
   stunTimer: number;
   preferredDrawKind: DrawnCreatureKind;
   grabbedLimb: 'lFoot' | 'rFoot' | 'pelvis';
@@ -288,11 +288,10 @@ export interface CursorEnemyState {
   hoverPhase: number;
   trail: Array<{ x: number; y: number; alpha: number }>;
   ripples: CursorClickRipple[];
-  thrownProps: ThrownDesktopProp[];
   droppedSwords: DroppedSword[];
 }
 
-export type DrawnCreatureKind = 'fastPincher' | 'blackSwordsman';
+export type DrawnCreatureKind = 'blackSwordsman';
 
 export type DrawnPartLabel =
   | 'head'
@@ -301,10 +300,7 @@ export type DrawnPartLabel =
   | 'armR'
   | 'legL'
   | 'legR'
-  | 'sword'
-  | 'body'
-  | 'clawL'
-  | 'clawR';
+  | 'sword';
 
 export interface DrawnCreatureStep {
   kind: 'circle' | 'polyline';
@@ -340,7 +336,6 @@ export interface DrawnCreatureState {
   hopCooldown: number;
   attackCooldown: number;
   swordSwingTimer: number;
-  pinningTimer: number;
   lungeTimer: number;
   hitFlash: number;
   hp: number;

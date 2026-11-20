@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import {
   Pause,
   RotateCcw,
@@ -9,7 +9,6 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
-  Zap,
   Hand,
   Sword,
   Swords,
@@ -23,7 +22,6 @@ export type TouchActionKey =
   | 'left'
   | 'right'
   | 'jump'
-  | 'dash'
   | 'interact'
   | 'pickThrow'
   | 'attack'
@@ -39,6 +37,7 @@ interface GameHudProps {
   onReturnTitle: () => void;
   onToggleTouchControls: (enabled: boolean) => void;
   onTouchInput: (key: TouchActionKey, pressed: boolean) => void;
+  onTouchAim?: (x: number, y: number) => void;
 }
 
 export const GameHud: React.FC<GameHudProps> = ({
@@ -51,7 +50,14 @@ export const GameHud: React.FC<GameHudProps> = ({
   onReturnTitle,
   onToggleTouchControls,
   onTouchInput,
+  onTouchAim,
 }) => {
+  const pickThrowOriginRef = useRef<{ x: number; y: number; active: boolean }>({
+    x: 0,
+    y: 0,
+    active: false,
+  });
+
   if (hud.phase === 'title') {
     return null;
   }
@@ -60,13 +66,40 @@ export const GameHud: React.FC<GameHudProps> = ({
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.preventDefault();
       e.currentTarget.setPointerCapture?.(e.pointerId);
+      if (key === 'pickThrow') {
+        pickThrowOriginRef.current = { x: e.clientX, y: e.clientY, active: true };
+        onTouchAim?.(0, 0);
+      }
       onTouchInput(key, true);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (key !== 'pickThrow' || !pickThrowOriginRef.current.active) return;
+      const dx = e.clientX - pickThrowOriginRef.current.x;
+      const dy = e.clientY - pickThrowOriginRef.current.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 12) {
+        onTouchAim?.(dx / dist, dy / dist);
+      } else {
+        onTouchAim?.(0, 0);
+      }
     },
     onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.preventDefault();
+      if (key === 'pickThrow') {
+        pickThrowOriginRef.current.active = false;
+      }
+      onTouchInput(key, false);
+      if (key === 'pickThrow') {
+        onTouchAim?.(0, 0);
+      }
+    },
+    onPointerCancel: () => {
+      if (key === 'pickThrow') {
+        pickThrowOriginRef.current.active = false;
+        onTouchAim?.(0, 0);
+      }
       onTouchInput(key, false);
     },
-    onPointerCancel: () => onTouchInput(key, false),
   });
 
   return (
@@ -202,7 +235,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               </button>
             </div>
 
-            {/* Action Buttons (separated: Interact, Pick/Throw Sword, Attack, Dash, Co-op, Jump) */}
+            {/* Action Buttons (separated: Interact, Pick/Throw Sword, Unified Attack/Dash, Co-op, Jump) */}
             <div className="pointer-events-auto grid grid-cols-3 gap-2">
               <button
                 type="button"
@@ -213,16 +246,6 @@ export const GameHud: React.FC<GameHudProps> = ({
               >
                 <Users className="h-5 w-5" />
                 <span className="text-[10px] font-bold">تعاون</span>
-              </button>
-              <button
-                type="button"
-                aria-label="اندفاع"
-                {...bindTouch('dash')}
-                className="flex h-13 w-14 flex-col items-center justify-center rounded-xl border border-amber-400/70 text-amber-200 active:scale-95 shadow-lg"
-                style={{ backgroundColor: 'rgba(66, 42, 12, 0.84)' }}
-              >
-                <Zap className="h-5 w-5" />
-                <span className="text-[10px] font-bold">اندفاع</span>
               </button>
               <button
                 type="button"
@@ -238,7 +261,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 type="button"
                 aria-label="تفاعل مع النوافذ"
                 {...bindTouch('interact')}
-                className="flex h-14 w-14 flex-col items-center justify-center rounded-xl border border-emerald-400/80 text-emerald-100 active:scale-95 shadow-lg"
+                className="flex h-13 w-14 flex-col items-center justify-center rounded-xl border border-emerald-400/80 text-emerald-100 active:scale-95 shadow-lg"
                 style={{ backgroundColor: 'rgba(12, 62, 52, 0.88)' }}
               >
                 <Hand className="h-5 w-5" />
@@ -246,13 +269,13 @@ export const GameHud: React.FC<GameHudProps> = ({
               </button>
               <button
                 type="button"
-                aria-label="هجوم بالسيف"
+                aria-label="هجوم واندفاع"
                 {...bindTouch('attack')}
-                className="flex h-14 w-14 flex-col items-center justify-center rounded-xl border border-rose-400/80 text-rose-100 active:scale-95 shadow-lg"
+                className="col-span-2 flex h-14 flex-col items-center justify-center rounded-xl border border-rose-400/80 text-rose-100 active:scale-95 shadow-lg"
                 style={{ backgroundColor: 'rgba(88, 22, 34, 0.88)' }}
               >
                 <Swords className="h-5 w-5" />
-                <span className="text-[10px] font-bold">هجوم</span>
+                <span className="text-[10px] font-bold">هجوم/اندفاع</span>
               </button>
               <button
                 type="button"

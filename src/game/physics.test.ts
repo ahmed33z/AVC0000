@@ -853,7 +853,7 @@ test('interact, pick/throw sword, and attack controls are completely independent
   assert.equal(nearClose.interactReach, null, 'Attack must never initiate UI interact reach');
   assert.equal(notepad.status, 'open', 'Attacking near X must not close window');
 
-  // 3. Dropped sword does NOT auto-pickup; explicit pickThrowPressed picks it up & throws it to damage/stun & recover
+  // 3. Dropped sword does NOT auto-pickup; explicit pickThrowPressed bends & reaches to pick it up & throws it to damage/stun & recover
   const cursor = createCursorEnemy(1440, 900);
   cursor.droppedSwords.push({
     id: 9001,
@@ -876,31 +876,46 @@ test('interact, pick/throw sword, and attack controls are completely independent
   assert.equal(thrower.hasSword, false, 'Walking/standing on sword must NOT auto-pickup');
   assert.equal(cursor.droppedSwords.length, 1);
 
-  // Explicit pick via pickThrowPressed
-  const pickEv = stepCursorAndCreatures(cursor, creatures, world, thrower, 1 / 60, true);
-  assert.equal(pickEv.pickedUpSword, true, 'pickThrowPressed near sword must pick it up');
+  // Explicit pick via pickThrowPressed starts bend-and-reach pickup
+  const preHeadY = thrower.points.head.y;
+  stepCursorAndCreatures(cursor, creatures, world, thrower, 1 / 60, true);
+  assert.ok(thrower.swordPickupReach?.active, 'pickThrowPressed near sword must initiate bend-and-reach');
+
+  let pickedUp = false;
+  let maxHeadDrop = 0;
+  for (let i = 0; i < 16; i++) {
+    stepStickmanPhysics(thrower, world, emptyInput(), 1 / 60);
+    maxHeadDrop = Math.max(maxHeadDrop, thrower.points.head.y - preHeadY);
+    const ev = stepCursorAndCreatures(cursor, creatures, world, thrower, 1 / 60, false);
+    if (ev.pickedUpSword) pickedUp = true;
+  }
+  assert.ok(maxHeadDrop > 2, 'Stickman must bend downward while reaching to pick up the sword');
+  assert.equal(pickedUp, true, 'Bend-and-reach must complete sword pickup');
   assert.equal(thrower.hasSword, true);
   assert.equal(cursor.droppedSwords.length, 0);
 
-  // Throw sword via pickThrowPressed at a creature -> hits creature and drops back onto desktop
-  const targetPincher = createSketchCreatureInPaint(notepad, 'fastPincher');
-  for (let s = 0; s < targetPincher.steps.length; s++) {
-    for (const ptIdx of targetPincher.steps[s].addPoints) targetPincher.drawnPointMask[ptIdx] = true;
-    targetPincher.drawnSegments.push(...targetPincher.steps[s].segments);
+  // Throw sword via pickThrowPressed at a Black Swordsman -> hits creature and drops back onto desktop
+  const targetSwordsman = createSketchCreatureInPaint(notepad, 'blackSwordsman');
+  for (let s = 0; s < targetSwordsman.steps.length; s++) {
+    for (const ptIdx of targetSwordsman.steps[s].addPoints) targetSwordsman.drawnPointMask[ptIdx] = true;
+    targetSwordsman.drawnSegments.push(...targetSwordsman.steps[s].segments);
   }
-  targetPincher.completedSteps = targetPincher.steps.length;
-  targetPincher.isComplete = true;
-  targetPincher.status = 'active';
-  targetPincher.hp = 35;
-  for (const pt of targetPincher.points) {
+  targetSwordsman.completedSteps = targetSwordsman.steps.length;
+  targetSwordsman.isComplete = true;
+  targetSwordsman.status = 'active';
+  targetSwordsman.hp = 35;
+  for (const pt of targetSwordsman.points) {
     pt.x = 670;
     pt.y = floorY - 22;
     pt.prevX = pt.x;
     pt.prevY = pt.y;
   }
-  creatures.push(targetPincher);
+  creatures.push(targetSwordsman);
 
   thrower.facing = 1;
+  cursor.x = 1200;
+  cursor.y = 200;
+  cursor.mode = 'drawing';
   const throwEv = stepCursorAndCreatures(cursor, creatures, world, thrower, 1 / 60, true);
   assert.equal(throwEv.threwSword, true, 'pickThrowPressed while holding sword must throw it');
   assert.equal(thrower.hasSword, false);
@@ -912,27 +927,20 @@ test('interact, pick/throw sword, and attack controls are completely independent
     if (ev.playerHitCreature) hitCreature = true;
   }
   assert.equal(hitCreature, true, 'Thrown sword must strike active creature in flight');
-  assert.equal(creatures.length, 0, 'Thrown sword (42 dmg) should defeat 35 HP fastPincher');
+  assert.equal(creatures.length, 0, 'Thrown sword (42 dmg) should defeat 35 HP creature');
   assert.equal(cursor.droppedSwords.length, 1, 'Thrown sword must settle back for re-pickup');
   assert.equal(cursor.droppedSwords[0].grounded, true);
 });
 
-test('two drawn creature types: fastPincher pins player & triggers prop throws; blackSwordsman drops usable Black Sword', () => {
+test('blackSwordsman drawing, zero-recoil merged attack/dash, no pinning/projectiles, and auto vs directed sword throw', () => {
   const world = createDesktopWorld(1440, 900);
   openAppFromStickman(world, 'paint');
   for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
   const paint = world.apps.find((a) => a.id === 'paint')!;
   const floorY = world.height - TASKBAR_HEIGHT;
 
-  // 1. Verify Cursor stroke path tracing and timing difference between fastPincher & blackSwordsman
-  const fastSketch = createSketchCreatureInPaint(paint, 'fastPincher');
+  // 1. Verify Cursor stroke path tracing for blackSwordsman and no fastPincher/thrownProps exist
   const swordSketch = createSketchCreatureInPaint(paint, 'blackSwordsman');
-  const fastTotalDur = fastSketch.steps.reduce((acc, s) => acc + s.strokeDuration, 0);
-  const swordTotalDur = swordSketch.steps.reduce((acc, s) => acc + s.strokeDuration, 0);
-  assert.ok(
-    swordTotalDur > fastTotalDur * 2.2,
-    `Black Swordsman (${swordTotalDur.toFixed(2)}s) should take much longer to draw than fastPincher (${fastTotalDur.toFixed(2)}s)`
-  );
   const pStart = getCursorStrokePosition(swordSketch, swordSketch.steps[0], 0);
   const pQuarter = getCursorStrokePosition(swordSketch, swordSketch.steps[0], 0.25);
   assert.ok(Math.hypot(pQuarter.x - pStart.x, pQuarter.y - pStart.y) > 4, 'Circle stroke path must trace perimeter');
@@ -940,6 +948,7 @@ test('two drawn creature types: fastPincher pins player & triggers prop throws; 
   // 2. Closing Paint BEFORE sword step keeps partial limbs without sword & reduced HP (proximity alone does NOT interrupt)
   const player = createStickman('player', 140, floorY);
   const cursor = createCursorEnemy(1440, 900);
+  assert.equal('thrownProps' in (cursor as unknown as Record<string, unknown>), false, 'Cursor must not carry thrownProps');
   cursor.preferredDrawKind = 'blackSwordsman';
   cursor.mode = 'drawMoveToPaint';
   cursor.x = paint.currentRect.x + paint.currentRect.width * 0.5;
@@ -966,39 +975,21 @@ test('two drawn creature types: fastPincher pins player & triggers prop throws; 
   openAppFromStickman(world, 'paint');
   for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
 
-  // 3. FastPincher pins player on contact & Cursor throws prop while pinned
-  creatures.length = 0;
-  const pincher = createSketchCreatureInPaint(paint, 'fastPincher');
-  pincher.completedSteps = pincher.steps.length;
-  for (let s = 0; s < pincher.steps.length; s++) {
-    for (const ptIdx of pincher.steps[s].addPoints) pincher.drawnPointMask[ptIdx] = true;
-    pincher.drawnSegments.push(...pincher.steps[s].segments);
+  // 3. Merged Attack/Dash executes forward strike + dash with ZERO backward recoil
+  const striker = createStickman('player', 400, floorY);
+  striker.facing = 1;
+  const startPelvisX = striker.points.pelvis.x;
+  const atkEv = stepStickmanPhysics(striker, world, { ...emptyInput(), right: true, attackPressed: true }, 1 / 60);
+  assert.equal(atkEv.attacked, true, 'Merged button must trigger attack');
+  assert.equal(atkEv.dashed, true, 'Merged button must also trigger forward dash');
+  for (let i = 0; i < 15; i++) {
+    stepStickmanPhysics(striker, world, emptyInput(), 1 / 60);
+    const vx = striker.points.pelvis.x - striker.points.pelvis.prevX;
+    assert.ok(vx >= -0.001, `Strike must have zero backward recoil (vx=${vx.toFixed(4)})`);
   }
-  pincher.drawnPointCount = pincher.points.length;
-  pincher.isComplete = true;
-  pincher.status = 'active';
-  pincher.attackCooldown = 0;
-  for (const pt of pincher.points) {
-    pt.x = 320;
-    pt.y = floorY - 12;
-    pt.prevX = pt.x;
-    pt.prevY = pt.y;
-  }
-  creatures.push(pincher);
+  assert.ok(striker.points.pelvis.x > startPelvisX + 15, 'Attack/Dash must advance forward cleanly');
 
-  const pinnedTarget = createStickman('player', 325, floorY);
-  cursor.mode = 'stalk';
-  cursor.propThrowCooldown = 0;
-  cursor.grabCooldown = 99;
-  let threwProp = false;
-  for (let i = 0; i < 20; i++) {
-    const ev = stepCursorAndCreatures(cursor, creatures, world, pinnedTarget, 1 / 60);
-    if (ev.threwProp) threwProp = true;
-  }
-  assert.ok(pinnedTarget.pinnedTimer > 0, 'fastPincher hit should pin the player');
-  assert.equal(threwProp, true, 'Cursor should capitalize by throwing desktop prop');
-
-  // 4. Complete Black Swordsman drops Black Sword on defeat; player explicitly picks it up and swings it
+  // 4. Complete Black Swordsman drops Black Sword on defeat; bend-and-reach pickup; swing stuns Cursor
   creatures.length = 0;
   const fullBoss = createSketchCreatureInPaint(paint, 'blackSwordsman');
   for (let s = 0; s < fullBoss.steps.length; s++) {
@@ -1019,12 +1010,12 @@ test('two drawn creature types: fastPincher pins player & triggers prop throws; 
   creatures.push(fullBoss);
 
   const fighter = createStickman('player', 495, floorY);
+  fighter.facing = 1;
   stepStickmanPhysics(fighter, world, { ...emptyInput(), right: true, attackPressed: true }, 1 / 60);
   const killEv = stepCursorAndCreatures(cursor, creatures, world, fighter, 1 / 60);
-  assert.equal(killEv.creatureDispelled, true, 'Melees should defeat low-HP Black Swordsman');
+  assert.equal(killEv.creatureDispelled, true, 'Melee strike should defeat low-HP Black Swordsman');
   assert.equal(cursor.droppedSwords.length, 1, 'Defeated Black Swordsman must drop its Black Sword');
 
-  // Step until sword settles on floor, verify NO auto-pickup, then press pickThrowPressed
   for (let i = 0; i < 50; i++) {
     fighter.points.pelvis.x = cursor.droppedSwords[0]?.x ?? fighter.points.pelvis.x;
     const ev = stepCursorAndCreatures(cursor, creatures, world, fighter, 1 / 60, false);
@@ -1032,11 +1023,16 @@ test('two drawn creature types: fastPincher pins player & triggers prop throws; 
   }
   assert.equal(fighter.hasSword, false);
 
-  const pickEv = stepCursorAndCreatures(cursor, creatures, world, fighter, 1 / 60, true);
-  assert.equal(pickEv.pickedUpSword, true, 'Player should pick up dropped Black Sword on explicit Pick/Throw press');
+  stepCursorAndCreatures(cursor, creatures, world, fighter, 1 / 60, true);
+  let fighterPicked = false;
+  for (let i = 0; i < 16; i++) {
+    stepStickmanPhysics(fighter, world, emptyInput(), 1 / 60);
+    const ev = stepCursorAndCreatures(cursor, creatures, world, fighter, 1 / 60, false);
+    if (ev.pickedUpSword) fighterPicked = true;
+  }
+  assert.equal(fighterPicked, true, 'Player should pick up dropped Black Sword via bend-and-reach');
   assert.equal(fighter.hasSword, true);
 
-  // Verify sword swing triggers swordSwingTimer and can stun Cursor
   cursor.x = fighter.points.pelvis.x + 28;
   cursor.y = fighter.points.pelvis.y;
   cursor.stunTimer = 0;
@@ -1044,6 +1040,75 @@ test('two drawn creature types: fastPincher pins player & triggers prop throws; 
   assert.ok(fighter.swordSwingTimer > 0, 'Attacking with Black Sword must trigger swordSwingTimer');
   stepCursorAndCreatures(cursor, creatures, world, fighter, 1 / 60);
   assert.ok(cursor.stunTimer > 0, 'Swinging Black Sword near Cursor must stun Cursor');
+
+  // 5. Quick-tap targets nearest enemy; long-hold + directional aim targets aimed enemy
+  const helper = (x: number, y: number, hp: number) => {
+    const c = createSketchCreatureInPaint(paint, 'blackSwordsman');
+    for (let s = 0; s < c.steps.length; s++) {
+      for (const ptIdx of c.steps[s].addPoints) c.drawnPointMask[ptIdx] = true;
+      c.drawnSegments.push(...c.steps[s].segments);
+    }
+    c.completedSteps = c.steps.length;
+    c.isComplete = true;
+    c.status = 'active';
+    c.hp = hp;
+    for (const pt of c.points) {
+      pt.x = x;
+      pt.y = y;
+      pt.prevX = pt.x;
+      pt.prevY = pt.y;
+    }
+    return c;
+  };
+
+  // Near enemy on right (dist ~120), far enemy on left (dist ~240)
+  creatures.length = 0;
+  cursor.droppedSwords.length = 0;
+  cursor.mode = 'drawing'; // keep cursor out of candidate pool
+  const nearRight = helper(720, floorY - 22, 60);
+  const aimedLeft = helper(360, floorY - 22, 60);
+  creatures.push(nearRight, aimedLeft);
+
+  const aimer = createStickman('player', 600, floorY);
+  aimer.hasSword = true;
+  aimer.facing = -1;
+
+  // Quick tap (chargeTime < 0.16): auto-targets NEAREST enemy (nearRight)
+  const tapEv = stepCursorAndCreatures(cursor, creatures, world, aimer, 1 / 60, {
+    pressed: false,
+    held: false,
+    released: true,
+    aimX: -1,
+    aimY: 0,
+    chargeTime: 0.05,
+  });
+  assert.equal(tapEv.threwSword, true);
+  assert.ok(cursor.droppedSwords[0].vx > 200, 'Quick tap must auto-target nearest enemy on the right');
+
+  // Long hold + aim left: aims toward aimedLeft even though nearRight is closer
+  cursor.droppedSwords.length = 0;
+  aimer.hasSword = true;
+  aimer.facing = 1;
+  stepCursorAndCreatures(cursor, creatures, world, aimer, 1 / 60, {
+    pressed: false,
+    held: true,
+    released: false,
+    aimX: -1,
+    aimY: 0,
+    chargeTime: 0.25,
+  });
+  assert.equal(aimer.swordThrowAiming, true, 'Long hold must enter swordThrowAiming pose');
+  const holdThrowEv = stepCursorAndCreatures(cursor, creatures, world, aimer, 1 / 60, {
+    pressed: false,
+    held: false,
+    released: true,
+    aimX: -1,
+    aimY: 0,
+    chargeTime: 0.25,
+  });
+  assert.equal(holdThrowEv.threwSword, true);
+  assert.ok(cursor.droppedSwords[0].vx < -200, 'Held + aimed throw must launch in the aimed left direction');
 });
+
 
 

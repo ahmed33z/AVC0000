@@ -29,8 +29,8 @@ const JUMP_VY = -780;
 const WALL_JUMP_VX = 310;
 const WALL_JUMP_VY = -700;
 const COOP_BOOST_VY = -1080;
-const DASH_SPEED = 500;
-const DASH_DURATION = 0.14;
+const DASH_SPEED = 425;
+const DASH_DURATION = 0.13;
 const MAX_CONSTRAINT_CORRECTION = 4.2;
 
 const BONE_DEFS: Array<[StickPointKey, StickPointKey, number, number]> = [
@@ -104,6 +104,7 @@ export function createStickman(
     lastWallClingSide: 0,
     wallJumpLockTimer: 0,
     interactReach: null,
+    swordPickupReach: null,
     pushingSide: 0,
     pushTargetEdgeX: 0,
     dashTimer: 0,
@@ -114,7 +115,10 @@ export function createStickman(
     hasSword: false,
     swordSwingTimer: 0,
     swordSwingCooldown: 0,
-    pinnedTimer: 0,
+    swordThrowAiming: false,
+    swordThrowAimX: 1,
+    swordThrowAimY: 0,
+    swordThrowAnimTimer: 0,
     coopBoostCooldown: 0,
     coopBoostFlash: 0,
     launchGraceTimer: 0,
@@ -269,12 +273,15 @@ function solveConstraints(stickman: Stickman, reverse = false): void {
   enforceMinSeparation(pts.lElbow, pts.rElbow, 6.0, 1.8, 1, 0);
 
   const isBendingForHandReach =
-    stickman.interactReach !== null &&
-    stickman.interactReach.active &&
-    stickman.interactReach.limb === 'hand' &&
-    stickman.interactReach.targetY > pts.pelvis.y - 6;
+    (stickman.interactReach !== null &&
+      stickman.interactReach.active &&
+      stickman.interactReach.limb === 'hand' &&
+      stickman.interactReach.targetY > pts.pelvis.y - 6) ||
+    (stickman.swordPickupReach !== null &&
+      stickman.swordPickupReach.active &&
+      stickman.swordPickupReach.targetY > pts.pelvis.y - 12);
 
-  // Keep spine cleanly upright unless intentionally bending forward/downward to touch a window button
+  // Keep spine cleanly upright unless intentionally bending forward/downward to touch a button or pick up sword
   if (!isBendingForHandReach && pts.chest.y > pts.pelvis.y - 10) {
     const corr = Math.min((pts.chest.y - (pts.pelvis.y - 10)) * 0.45, 3.0);
     pts.chest.y -= corr;
@@ -849,7 +856,7 @@ export function stepStickmanPhysics(
   if (stickman.attackCooldown > 0) stickman.attackCooldown = Math.max(0, stickman.attackCooldown - clampedDt);
   if (stickman.swordSwingTimer > 0) stickman.swordSwingTimer = Math.max(0, stickman.swordSwingTimer - clampedDt);
   if (stickman.swordSwingCooldown > 0) stickman.swordSwingCooldown = Math.max(0, stickman.swordSwingCooldown - clampedDt);
-  if (stickman.pinnedTimer > 0) stickman.pinnedTimer = Math.max(0, stickman.pinnedTimer - clampedDt);
+  if (stickman.swordThrowAnimTimer > 0) stickman.swordThrowAnimTimer = Math.max(0, stickman.swordThrowAnimTimer - clampedDt);
   if (stickman.coopBoostCooldown > 0) stickman.coopBoostCooldown = Math.max(0, stickman.coopBoostCooldown - clampedDt);
   if (stickman.coopBoostFlash > 0) stickman.coopBoostFlash = Math.max(0, stickman.coopBoostFlash - clampedDt * 3);
   if (stickman.launchGraceTimer > 0) stickman.launchGraceTimer = Math.max(0, stickman.launchGraceTimer - clampedDt);
@@ -874,6 +881,22 @@ export function stepStickmanPhysics(
     }
   }
 
+  if (stickman.swordPickupReach && stickman.swordPickupReach.active) {
+    stickman.swordPickupReach.elapsed += clampedDt;
+    const distFromSword = Math.hypot(
+      stickman.points.pelvis.x - stickman.swordPickupReach.targetX,
+      stickman.points.pelvis.y - stickman.swordPickupReach.targetY
+    );
+    if (
+      stickman.swordPickupReach.elapsed >= stickman.swordPickupReach.duration ||
+      stickman.hurtTimer > 0 ||
+      stickman.cursorGrabbed ||
+      distFromSword > 120
+    ) {
+      stickman.swordPickupReach = null;
+    }
+  }
+
   stickman.idlePhase += clampedDt;
   stickman.squashX += (1 - stickman.squashX) * Math.min(1, clampedDt * 14);
   stickman.squashY += (1 - stickman.squashY) * Math.min(1, clampedDt * 14);
@@ -888,11 +911,12 @@ export function stepStickmanPhysics(
     }
   }
 
-  if (input.jumpPressed && canAct) {
+  if (input.jumpPressed && canAct && !stickman.swordThrowAiming) {
     stickman.jumpBufferTimer = 0.12;
   }
 
-  const moveDir = canAct ? (input.right ? 1 : 0) - (input.left ? 1 : 0) : 0;
+  const moveDir =
+    canAct && !stickman.swordThrowAiming ? (input.right ? 1 : 0) - (input.left ? 1 : 0) : 0;
   if (
     moveDir !== 0 &&
     stickman.dashTimer <= 0 &&
@@ -909,36 +933,48 @@ export function stepStickmanPhysics(
     }
   }
 
-  // Trigger Dash (only from dedicated Dash input, never from Interact)
-  if (canAct && input.dashPressed && stickman.dashCooldown <= 0 && stickman.dashTimer <= 0) {
-    stickman.dashTimer = DASH_DURATION;
-    stickman.dashCooldown = 0.44;
-    stickman.wallClingSide = 0;
-    stickman.wallClingTimer = 0;
-    events.dashed = true;
-    stickman.squashX = 1.2;
-    stickman.squashY = 0.82;
+  // Unified Attack/Dash button (combines forward lunge dash + smooth strike/sword slash)
+  const attackDashPressed = input.attackPressed || input.dashPressed;
+  if (canAct && attackDashPressed) {
     const dashDir = moveDir !== 0 ? (moveDir as 1 | -1) : stickman.facing;
-    stickman.facing = dashDir;
-    const keys = Object.keys(stickman.points) as StickPointKey[];
-    for (const k of keys) {
-      const pt = stickman.points[k];
-      pt.prevX = pt.x - dashDir * DASH_SPEED * subDt;
-      pt.prevY = pt.y;
-    }
-  }
-
-  // Trigger Black Sword swing or explicit Attack (strictly independent from Interact)
-  if (canAct && input.attackPressed) {
     if (stickman.hasSword && stickman.swordSwingCooldown <= 0) {
-      stickman.swordSwingTimer = 0.26;
-      stickman.swordSwingCooldown = 0.32;
+      stickman.facing = dashDir;
+      stickman.swordSwingTimer = 0.28;
+      stickman.swordSwingCooldown = 0.34;
+      stickman.swordThrowAiming = false;
       events.attacked = true;
+      if (stickman.dashCooldown <= 0 && stickman.pushingSide === 0) {
+        stickman.dashTimer = DASH_DURATION;
+        stickman.dashCooldown = 0.34;
+        stickman.wallClingSide = 0;
+        stickman.wallClingTimer = 0;
+        events.dashed = true;
+        const keys = Object.keys(stickman.points) as StickPointKey[];
+        for (const k of keys) {
+          const pt = stickman.points[k];
+          pt.prevX = pt.x - dashDir * DASH_SPEED * subDt;
+          pt.prevY = pt.y;
+        }
+      }
     } else if (!stickman.hasSword && stickman.attackCooldown <= 0) {
-      stickman.attackTimer = 0.22;
-      stickman.attackCooldown = 0.28;
+      stickman.facing = dashDir;
+      stickman.attackTimer = 0.26;
+      stickman.attackCooldown = 0.32;
       stickman.attackType = stickman.grounded ? 'punch' : 'kick';
       events.attacked = true;
+      if (stickman.dashCooldown <= 0 && stickman.pushingSide === 0) {
+        stickman.dashTimer = DASH_DURATION;
+        stickman.dashCooldown = 0.32;
+        stickman.wallClingSide = 0;
+        stickman.wallClingTimer = 0;
+        events.dashed = true;
+        const keys = Object.keys(stickman.points) as StickPointKey[];
+        for (const k of keys) {
+          const pt = stickman.points[k];
+          pt.prevX = pt.x - dashDir * DASH_SPEED * subDt;
+          pt.prevY = pt.y;
+        }
+      }
     }
   }
 
@@ -952,8 +988,7 @@ export function stepStickmanPhysics(
   // Handle direct Jump or controlled Fancy-Pants Wall Jump between barriers
   if (stickman.jumpBufferTimer > 0 && canAct) {
     if (stickman.coyoteTimer > 0) {
-      const jumpVy = stickman.pinnedTimer > 0 ? JUMP_VY * 0.55 : JUMP_VY;
-      launchStickmanUpward(stickman, jumpVy, subDt, false);
+      launchStickmanUpward(stickman, JUMP_VY, subDt, false);
       if (moveDir !== 0) {
         stickman.facing = moveDir as 1 | -1;
       }
@@ -1028,8 +1063,7 @@ export function stepStickmanPhysics(
 
     // 1. Controlled horizontal locomotion & immediate idle settling
     if (stickman.dashTimer <= 0 && stickman.wallClingSide === 0) {
-      const pinScale = stickman.pinnedTimer > 0 ? 0.32 : 1.0;
-      const targetVx = moveDir * MAX_RUN_SPEED * pinScale;
+      const targetVx = moveDir * MAX_RUN_SPEED;
       const accel = stickman.grounded ? GROUND_ACCEL : AIR_ACCEL;
       const canSteer =
         moveDir !== 0 &&
@@ -1198,24 +1232,75 @@ export function stepStickmanPhysics(
         ? Math.pow(Math.abs(Math.sin(stickman.stridePhase)), 1.5) * 1.9 * speedRatio
         : 0;
 
-      // Alan Becker dynamic forward lean during sprint + impact absorption lean on landing
-      const spineAngle =
-        stickman.dashTimer > 0
-          ? f * 0.56
-          : isPushing
-            ? stickman.pushingSide * 0.32
-            : isRunningPose
-              ? f * (0.18 + speedRatio * 0.34)
-              : isLandingShock
-                ? f * (0.24 * landDip)
-                : f * 0.012;
+      const isSwingingSword = stickman.swordSwingTimer > 0 && stickman.hurtTimer <= 0;
+      const isUnarmedAttacking = stickman.attackTimer > 0 && stickman.hurtTimer <= 0;
+      const isAimingThrow = stickman.swordThrowAiming && stickman.hasSword && stickman.hurtTimer <= 0;
+      const isThrowFollowThrough = stickman.swordThrowAnimTimer > 0 && stickman.hurtTimer <= 0;
+
+      // Alan Becker dynamic torso angle across combat, dash, sprint, and landing
+      let spineAngle = f * 0.012;
+      let torsoDropY = 0;
+
+      if (isSwingingSword) {
+        const sp = 1 - clamp(stickman.swordSwingTimer / 0.28, 0, 1);
+        if (sp < 0.24) {
+          const w = sp / 0.24;
+          spineAngle = -f * 0.14 * w;
+          torsoDropY = 2.5 * w;
+        } else if (sp < 0.68) {
+          const s = (sp - 0.24) / 0.44;
+          const ease = 1 - Math.pow(1 - s, 2.2);
+          spineAngle = f * (-0.14 + 0.58 * ease);
+          torsoDropY = 3.5 * ease;
+        } else {
+          const r = (sp - 0.68) / 0.32;
+          spineAngle = f * (0.44 * (1 - r * 0.7));
+          torsoDropY = 3.5 * (1 - r);
+        }
+      } else if (isUnarmedAttacking) {
+        const ap = 1 - clamp(stickman.attackTimer / 0.26, 0, 1);
+        if (stickman.attackType === 'punch') {
+          if (ap < 0.22) {
+            const w = ap / 0.22;
+            spineAngle = -f * 0.1 * w;
+            torsoDropY = 2.0 * w;
+          } else if (ap < 0.66) {
+            const s = (ap - 0.22) / 0.44;
+            const ease = 1 - Math.pow(1 - s, 2.2);
+            spineAngle = f * (-0.1 + 0.52 * ease);
+            torsoDropY = 2.5 * ease;
+          } else {
+            const r = (ap - 0.66) / 0.34;
+            spineAngle = f * (0.42 * (1 - r * 0.7));
+            torsoDropY = 2.5 * (1 - r);
+          }
+        } else {
+          // Aerial flying kick leans torso gracefully back as leg extends forward
+          const kickEase = Math.sin(clamp(ap / 0.85, 0, 1) * Math.PI);
+          spineAngle = -f * 0.3 * kickEase;
+        }
+      } else if (isAimingThrow) {
+        spineAngle = -f * 0.18;
+        torsoDropY = 2.0;
+      } else if (isThrowFollowThrough) {
+        const tp = clamp(stickman.swordThrowAnimTimer / 0.18, 0, 1);
+        spineAngle = f * 0.34 * tp;
+      } else if (stickman.dashTimer > 0) {
+        spineAngle = f * 0.52;
+      } else if (isPushing) {
+        spineAngle = stickman.pushingSide * 0.32;
+      } else if (isRunningPose) {
+        spineAngle = f * (0.18 + speedRatio * 0.34);
+      } else if (isLandingShock) {
+        spineAngle = f * (0.24 * landDip);
+      }
 
       const sinT = Math.sin(spineAngle);
       const cosT = Math.cos(spineAngle);
 
       if (stickman.hurtTimer <= 0) {
         const chestX = px + sinT * 15;
-        const chestY = py - cosT * 15 - runFlight * 0.4 + landDip * 2.0 + breath * 0.3;
+        const chestY = py - cosT * 15 - runFlight * 0.4 + landDip * 2.0 + torsoDropY + breath * 0.3;
         const neckX = chestX + Math.sin(spineAngle * 1.05) * 13;
         const neckY = chestY - Math.cos(spineAngle * 1.05) * 13 + breath * 0.3;
         const headX = neckX + Math.sin(spineAngle * 1.08) * 10.5;
@@ -1242,13 +1327,212 @@ export function stepStickmanPhysics(
         springTo(pts.rKnee, px + ps * 6, py + 17, 0.25);
         springTo(pts.lFoot, px - ps * 10, py + 36.2, 0.28);
         springTo(pts.rFoot, px + ps * 5, py + 36.2, 0.28);
+      } else if (isSwingingSword) {
+        const sp = 1 - clamp(stickman.swordSwingTimer / 0.28, 0, 1);
+        const swordHand = f === 1 ? pts.rHand : pts.lHand;
+        const swordElbow = f === 1 ? pts.rElbow : pts.lElbow;
+        const offHand = f === 1 ? pts.lHand : pts.rHand;
+        const offElbow = f === 1 ? pts.lElbow : pts.rElbow;
+
+        let targetHandX = neckX + f * 18;
+        let targetHandY = neckY + 4;
+        let targetOffX = neckX - f * 12;
+        let targetOffY = neckY + 7;
+
+        if (sp < 0.24) {
+          const w = sp / 0.24;
+          targetHandX = neckX - f * (6 * w);
+          targetHandY = neckY + 4 - 18 * w;
+          targetOffX = neckX + f * (11 * w);
+          targetOffY = neckY + 4;
+        } else if (sp < 0.68) {
+          const s = (sp - 0.24) / 0.44;
+          const ease = 1 - Math.pow(1 - s, 2.2);
+          const sweepA = -1.25 + ease * 2.2;
+          targetHandX = neckX + f * Math.cos(sweepA) * 24;
+          targetHandY = neckY + Math.sin(sweepA) * 21;
+          targetOffX = neckX - f * (4 + 13 * ease);
+          targetOffY = neckY + 7 + 4 * ease;
+        } else {
+          const r = (sp - 0.68) / 0.32;
+          targetHandX = neckX + f * (16 - 5 * r);
+          targetHandY = neckY + 14 - 4 * r;
+          targetOffX = neckX - f * (16 - 8 * r);
+          targetOffY = neckY + 10;
+        }
+
+        const swordArm = computeTwoBoneJoint(neckX, neckY, targetHandX, targetHandY, 13.5, 13.5, -f, 0.4);
+        const offArm = computeTwoBoneJoint(neckX, neckY, targetOffX, targetOffY, 13.5, 13.5, f, 0.4);
+        springTo(swordElbow, swordArm.x, swordArm.y, 0.36);
+        springTo(swordHand, swordArm.endX, swordArm.endY, 0.42);
+        springTo(offElbow, offArm.x, offArm.y, 0.28);
+        springTo(offHand, offArm.endX, offArm.endY, 0.32);
+
+        if (stickman.grounded) {
+          const stride = sp < 0.24 ? 6 : 12.5;
+          const frontLeg = computeTwoBoneJoint(px, py, px + f * stride, py + 34.5, 18, 18, f, 0);
+          const backLeg = computeTwoBoneJoint(px, py, px - f * (stride * 0.9), py + 35.2, 18, 18, f, 0);
+          springTo(pts.rKnee, f === 1 ? frontLeg.x : backLeg.x, f === 1 ? frontLeg.y : backLeg.y, 0.26, 0.5);
+          springTo(pts.rFoot, f === 1 ? frontLeg.endX : backLeg.endX, f === 1 ? frontLeg.endY : backLeg.endY, 0.28, 0.5);
+          springTo(pts.lKnee, f === 1 ? backLeg.x : frontLeg.x, f === 1 ? backLeg.y : frontLeg.y, 0.26, 0.5);
+          springTo(pts.lFoot, f === 1 ? backLeg.endX : frontLeg.endX, f === 1 ? backLeg.endY : frontLeg.endY, 0.28, 0.5);
+        } else {
+          const frontLeg = computeTwoBoneJoint(px, py, px + f * 9, py + 25, 18, 18, f, 0);
+          const backLeg = computeTwoBoneJoint(px, py, px - f * 12, py + 28, 18, 18, f, 0);
+          springTo(pts.rKnee, frontLeg.x, frontLeg.y, 0.2);
+          springTo(pts.rFoot, frontLeg.endX, frontLeg.endY, 0.2);
+          springTo(pts.lKnee, backLeg.x, backLeg.y, 0.2);
+          springTo(pts.lFoot, backLeg.endX, backLeg.endY, 0.2);
+        }
+      } else if (isUnarmedAttacking) {
+        const ap = 1 - clamp(stickman.attackTimer / 0.26, 0, 1);
+        if (stickman.attackType === 'punch') {
+          const strikeHand = f === 1 ? pts.rHand : pts.lHand;
+          const strikeElbow = f === 1 ? pts.rElbow : pts.lElbow;
+          const offHand = f === 1 ? pts.lHand : pts.rHand;
+          const offElbow = f === 1 ? pts.lElbow : pts.rElbow;
+
+          let sX = neckX + f * 24;
+          let sY = neckY + 2;
+          let oX = neckX - f * 12;
+          let oY = neckY + 7;
+          if (ap < 0.22) {
+            const w = ap / 0.22;
+            sX = neckX - f * (7 * w);
+            sY = neckY + 6;
+            oX = neckX + f * (11 * w);
+            oY = neckY + 3;
+          } else if (ap < 0.66) {
+            const s = (ap - 0.22) / 0.44;
+            const ease = 1 - Math.pow(1 - s, 2.3);
+            sX = neckX + f * (-7 + 32.5 * ease);
+            sY = neckY + 6 - 5 * ease;
+            oX = neckX + f * (11 - 25 * ease);
+            oY = neckY + 3 + 5 * ease;
+          } else {
+            const r = (ap - 0.66) / 0.34;
+            sX = neckX + f * (25.5 - 14 * r);
+            sY = neckY + 1 + 6 * r;
+            oX = neckX - f * (14 - 7 * r);
+            oY = neckY + 8;
+          }
+
+          const strikeArm = computeTwoBoneJoint(neckX, neckY, sX, sY, 13.5, 13.5, -f, 0.25);
+          const offArm = computeTwoBoneJoint(neckX, neckY, oX, oY, 13.5, 13.5, f, 0.35);
+          springTo(strikeElbow, strikeArm.x, strikeArm.y, 0.36);
+          springTo(strikeHand, strikeArm.endX, strikeArm.endY, 0.42);
+          springTo(offElbow, offArm.x, offArm.y, 0.28);
+          springTo(offHand, offArm.endX, offArm.endY, 0.32);
+
+          const stride = ap < 0.22 ? 5.5 : 12;
+          const frontLeg = computeTwoBoneJoint(px, py, px + f * stride, py + 34.5, 18, 18, f, 0);
+          const backLeg = computeTwoBoneJoint(px, py, px - f * stride, py + 35.2, 18, 18, f, 0);
+          springTo(pts.rKnee, f === 1 ? frontLeg.x : backLeg.x, f === 1 ? frontLeg.y : backLeg.y, 0.25, 0.5);
+          springTo(pts.rFoot, f === 1 ? frontLeg.endX : backLeg.endX, f === 1 ? frontLeg.endY : backLeg.endY, 0.27, 0.5);
+          springTo(pts.lKnee, f === 1 ? backLeg.x : frontLeg.x, f === 1 ? backLeg.y : frontLeg.y, 0.25, 0.5);
+          springTo(pts.lFoot, f === 1 ? backLeg.endX : frontLeg.endX, f === 1 ? backLeg.endY : frontLeg.endY, 0.27, 0.5);
+        } else {
+          // Aerial flying kick
+          const kickFoot = f === 1 ? pts.rFoot : pts.lFoot;
+          const kickKnee = f === 1 ? pts.rKnee : pts.lKnee;
+          const tuckFoot = f === 1 ? pts.lFoot : pts.rFoot;
+          const tuckKnee = f === 1 ? pts.lKnee : pts.rKnee;
+
+          const ext = ap < 0.2 ? ap / 0.2 * 0.25 : ap < 0.74 ? 1 : 1 - (ap - 0.74) / 0.26 * 0.6;
+          const kickTargetX = px + f * (10 + 21 * ext);
+          const kickTargetY = py + (22 - 17 * ext);
+          const kLeg = computeTwoBoneJoint(px, py, kickTargetX, kickTargetY, 18, 18, f, -0.35);
+          const tLeg = computeTwoBoneJoint(px, py, px - f * 10, py + 21, 18, 18, f, 0.2);
+
+          springTo(kickKnee, kLeg.x, kLeg.y, 0.34);
+          springTo(kickFoot, kLeg.endX, kLeg.endY, 0.38);
+          springTo(tuckKnee, tLeg.x, tLeg.y, 0.24);
+          springTo(tuckFoot, tLeg.endX, tLeg.endY, 0.24);
+
+          const frontArm = computeTwoBoneJoint(neckX, neckY, neckX + f * 14, neckY - 3, 13.5, 13.5, -f, 0.5);
+          const backArm = computeTwoBoneJoint(neckX, neckY, neckX - f * 16, neckY + 4, 13.5, 13.5, f, 0.4);
+          springTo(pts.rElbow, f === 1 ? frontArm.x : backArm.x, f === 1 ? frontArm.y : backArm.y, 0.2);
+          springTo(pts.rHand, f === 1 ? frontArm.endX : backArm.endX, f === 1 ? frontArm.endY : backArm.endY, 0.22);
+          springTo(pts.lElbow, f === 1 ? backArm.x : frontArm.x, f === 1 ? backArm.y : frontArm.y, 0.2);
+          springTo(pts.lHand, f === 1 ? backArm.endX : frontArm.endX, f === 1 ? backArm.endY : frontArm.endY, 0.22);
+        }
+      } else if (isAimingThrow) {
+        const swordHand = f === 1 ? pts.rHand : pts.lHand;
+        const swordElbow = f === 1 ? pts.rElbow : pts.lElbow;
+        const offHand = f === 1 ? pts.lHand : pts.rHand;
+        const offElbow = f === 1 ? pts.lElbow : pts.rElbow;
+
+        // Cocked back throwing windup, off-hand pointing smoothly toward aim direction
+        const aimDx = stickman.swordThrowAimX;
+        const aimDy = stickman.swordThrowAimY;
+        const throwArm = computeTwoBoneJoint(neckX, neckY, neckX - f * 11, neckY - 12, 13.5, 13.5, -f, 0.3);
+        const guideArm = computeTwoBoneJoint(
+          neckX,
+          neckY,
+          neckX + aimDx * 18,
+          neckY + aimDy * 16 + 2,
+          13.5,
+          13.5,
+          -f,
+          0.4
+        );
+        springTo(swordElbow, throwArm.x, throwArm.y, 0.3);
+        springTo(swordHand, throwArm.endX, throwArm.endY, 0.34);
+        springTo(offElbow, guideArm.x, guideArm.y, 0.26);
+        springTo(offHand, guideArm.endX, guideArm.endY, 0.28);
+
+        if (stickman.grounded) {
+          const frontLeg = computeTwoBoneJoint(px, py, px + f * 9, py + 34.8, 18, 18, f, 0);
+          const backLeg = computeTwoBoneJoint(px, py, px - f * 9, py + 35.2, 18, 18, f, 0);
+          springTo(pts.rKnee, f === 1 ? frontLeg.x : backLeg.x, f === 1 ? frontLeg.y : backLeg.y, 0.24);
+          springTo(pts.rFoot, f === 1 ? frontLeg.endX : backLeg.endX, f === 1 ? frontLeg.endY : backLeg.endY, 0.26);
+          springTo(pts.lKnee, f === 1 ? backLeg.x : frontLeg.x, f === 1 ? backLeg.y : frontLeg.y, 0.24);
+          springTo(pts.lFoot, f === 1 ? backLeg.endX : frontLeg.endX, f === 1 ? backLeg.endY : frontLeg.endY, 0.26);
+        }
+      } else if (isThrowFollowThrough) {
+        const throwHand = f === 1 ? pts.rHand : pts.lHand;
+        const throwElbow = f === 1 ? pts.rElbow : pts.lElbow;
+        const offHand = f === 1 ? pts.lHand : pts.rHand;
+        const offElbow = f === 1 ? pts.lElbow : pts.rElbow;
+
+        const throwArm = computeTwoBoneJoint(
+          neckX,
+          neckY,
+          neckX + stickman.swordThrowAimX * 24,
+          neckY + stickman.swordThrowAimY * 22 + 2,
+          13.5,
+          13.5,
+          -f,
+          0.3
+        );
+        const offArm = computeTwoBoneJoint(neckX, neckY, neckX - f * 14, neckY + 9, 13.5, 13.5, f, 0.4);
+        springTo(throwElbow, throwArm.x, throwArm.y, 0.36);
+        springTo(throwHand, throwArm.endX, throwArm.endY, 0.42);
+        springTo(offElbow, offArm.x, offArm.y, 0.26);
+        springTo(offHand, offArm.endX, offArm.endY, 0.28);
+
+        if (stickman.grounded) {
+          const frontLeg = computeTwoBoneJoint(px, py, px + f * 9, py + 35, 18, 18, f, 0);
+          const backLeg = computeTwoBoneJoint(px, py, px - f * 9, py + 35, 18, 18, f, 0);
+          springTo(pts.rKnee, frontLeg.x, frontLeg.y, 0.24);
+          springTo(pts.rFoot, frontLeg.endX, frontLeg.endY, 0.24);
+          springTo(pts.lKnee, backLeg.x, backLeg.y, 0.24);
+          springTo(pts.lFoot, backLeg.endX, backLeg.endY, 0.24);
+        }
       } else if (stickman.dashTimer > 0) {
-        springTo(pts.lKnee, px - f * 10, py + 12, 0.3);
-        springTo(pts.rKnee, px + f * 14, py + 11, 0.3);
-        springTo(pts.lFoot, px - f * 23, py + 22, 0.32);
-        springTo(pts.rFoot, px + f * 18, py + 27, 0.32);
-        springTo(pts.lHand, px - f * 15, py - 12, 0.32);
-        springTo(pts.rHand, px + f * 19, py - 18, 0.32);
+        const frontLeg = computeTwoBoneJoint(px, py, px + f * 13, py + 29, 18, 18, f, 0);
+        const backLeg = computeTwoBoneJoint(px, py, px - f * 17, py + 26, 18, 18, f, 0);
+        springTo(pts.rKnee, f === 1 ? frontLeg.x : backLeg.x, f === 1 ? frontLeg.y : backLeg.y, 0.26);
+        springTo(pts.rFoot, f === 1 ? frontLeg.endX : backLeg.endX, f === 1 ? frontLeg.endY : backLeg.endY, 0.28);
+        springTo(pts.lKnee, f === 1 ? backLeg.x : frontLeg.x, f === 1 ? backLeg.y : frontLeg.y, 0.26);
+        springTo(pts.lFoot, f === 1 ? backLeg.endX : frontLeg.endX, f === 1 ? backLeg.endY : frontLeg.endY, 0.28);
+
+        const frontArm = computeTwoBoneJoint(neckX, neckY, neckX + f * 17, neckY - 3, 13.5, 13.5, -f, 0.35);
+        const backArm = computeTwoBoneJoint(neckX, neckY, neckX - f * 16, neckY + 6, 13.5, 13.5, f, 0.35);
+        springTo(pts.rElbow, f === 1 ? frontArm.x : backArm.x, f === 1 ? frontArm.y : backArm.y, 0.24);
+        springTo(pts.rHand, f === 1 ? frontArm.endX : backArm.endX, f === 1 ? frontArm.endY : backArm.endY, 0.26);
+        springTo(pts.lElbow, f === 1 ? backArm.x : frontArm.x, f === 1 ? backArm.y : frontArm.y, 0.24);
+        springTo(pts.lHand, f === 1 ? backArm.endX : frontArm.endX, f === 1 ? backArm.endY : frontArm.endY, 0.26);
       } else if (stickman.hurtTimer > 0) {
         springTo(pts.lHand, px - 12, py - 16, 0.16);
         springTo(pts.rHand, px + 12, py - 16, 0.16);
@@ -1329,12 +1613,22 @@ export function stepStickmanPhysics(
         springTo(pts.lFoot, lLeg.endX, lLeg.endY, 0.26);
         springTo(pts.rFoot, rLeg.endX, rLeg.endY, 0.26);
 
-        // Opposite arm swing: Right arm forward when Left leg forward (+sinP), Left arm forward when Right leg forward (-sinP)
+        // Opposite arm swing (with sword arm held cleanly back when carrying the Black Sword)
         const armAmp = 9.5 + speedRatio * 5.5;
-        const rHandX = neckX + f * (sinP * armAmp + 2.5);
-        const lHandX = neckX - f * (sinP * armAmp - 2.5);
-        const rHandY = neckY + 12.5 - sinP * 5.2 * speedRatio - Math.abs(sinP) * 2;
-        const lHandY = neckY + 12.5 + sinP * 5.2 * speedRatio - Math.abs(sinP) * 2;
+        let rHandX = neckX + f * (sinP * armAmp + 2.5);
+        let lHandX = neckX - f * (sinP * armAmp - 2.5);
+        let rHandY = neckY + 12.5 - sinP * 5.2 * speedRatio - Math.abs(sinP) * 2;
+        let lHandY = neckY + 12.5 + sinP * 5.2 * speedRatio - Math.abs(sinP) * 2;
+
+        if (stickman.hasSword) {
+          if (f === 1) {
+            rHandX = neckX - 9;
+            rHandY = neckY + 13;
+          } else {
+            lHandX = neckX + 9;
+            lHandY = neckY + 13;
+          }
+        }
 
         const rArm = computeTwoBoneJoint(neckX, neckY, rHandX, rHandY, 13.5, 13.5, -f, 0.35);
         const lArm = computeTwoBoneJoint(neckX, neckY, lHandX, lHandY, 13.5, 13.5, -f, 0.35);
@@ -1420,19 +1714,55 @@ export function stepStickmanPhysics(
       }
     }
 
-    // Attack limb extension (only if explicitly triggered, never on interact)
-    if (stickman.attackTimer > 0.06 && stickman.hurtTimer <= 0) {
-      if (stickman.attackType === 'punch') {
-        const strikeHand = f === 1 ? pts.rHand : pts.lHand;
-        const strikeElbow = f === 1 ? pts.rElbow : pts.lElbow;
-        springTo(strikeElbow, px + f * 17, py - 24, 0.45, 0.3);
-        springTo(strikeHand, px + f * 32, py - 25, 0.55, 0.35);
-      } else {
-        const strikeFoot = f === 1 ? pts.rFoot : pts.lFoot;
-        const strikeKnee = f === 1 ? pts.rKnee : pts.lKnee;
-        springTo(strikeKnee, px + f * 18, py - 2, 0.45, 0.3);
-        springTo(strikeFoot, px + f * 32, py - 5, 0.55, 0.35);
-      }
+    // Smooth bend-and-reach animation when picking up the Black Sword from floor/window
+    if (stickman.swordPickupReach && stickman.swordPickupReach.active && stickman.hurtTimer <= 0) {
+      const reach = stickman.swordPickupReach;
+      const p = clamp(reach.elapsed / reach.duration, 0, 1);
+      const bell = Math.sin(p * Math.PI);
+      const reachDir = reach.targetX >= px ? 1 : -1;
+      stickman.facing = reachDir;
+
+      const hand = reach.side === 'right' ? pts.rHand : pts.lHand;
+      const elbow = reach.side === 'right' ? pts.rElbow : pts.lElbow;
+      const offHand = reach.side === 'right' ? pts.lHand : pts.rHand;
+      const offElbow = reach.side === 'right' ? pts.lElbow : pts.rElbow;
+
+      // Crouch & bow torso forward toward the sword smoothly
+      springTo(pts.pelvis, px + reachDir * 3 * bell, py + 8.5 * bell, 0.28);
+      springTo(pts.chest, px + reachDir * 12 * bell, py - 5 + 10 * bell, 0.34);
+      springTo(pts.neck, px + reachDir * 21 * bell, py - 11 + 15 * bell, 0.36);
+      springTo(pts.head, px + reachDir * 27 * bell, py - 15 + 17 * bell, 0.32);
+
+      const lKneeTarget = computeTwoBoneJoint(pts.pelvis.x, pts.pelvis.y, pts.lFoot.x, pts.lFoot.y, 18, 18, reachDir, 0);
+      const rKneeTarget = computeTwoBoneJoint(pts.pelvis.x, pts.pelvis.y, pts.rFoot.x, pts.rFoot.y, 18, 18, reachDir, 0);
+      springTo(pts.lKnee, lKneeTarget.x, lKneeTarget.y, 0.26);
+      springTo(pts.rKnee, rKneeTarget.x, rKneeTarget.y, 0.26);
+
+      const armIK = computeTwoBoneJoint(
+        pts.neck.x,
+        pts.neck.y,
+        reach.targetX,
+        reach.targetY,
+        13.5,
+        13.5,
+        -reachDir,
+        -0.3
+      );
+      springTo(elbow, armIK.x, armIK.y, 0.45 * bell);
+      springTo(hand, reach.targetX, reach.targetY, 0.68 * bell);
+
+      const offArmIK = computeTwoBoneJoint(
+        pts.neck.x,
+        pts.neck.y,
+        pts.neck.x - reachDir * 11,
+        pts.neck.y + 8,
+        13.5,
+        13.5,
+        reachDir,
+        0.3
+      );
+      springTo(offElbow, offArmIK.x, offArmIK.y, 0.25 * bell);
+      springTo(offHand, offArmIK.endX, offArmIK.endY, 0.25 * bell);
     }
 
     const idlePreSolveX = pts.pelvis.x;
@@ -1501,7 +1831,12 @@ export function stepStickmanPhysics(
     const postPelvisVx = pts.pelvis.x - pts.pelvis.prevX;
     const postPelvisVy = pts.pelvis.y - pts.pelvis.prevY;
     const maxRelStep =
-      (stickman.interactReach?.active || stickman.attackTimer > 0 ? 360 : 220) * subDt;
+      (stickman.interactReach?.active ||
+      stickman.swordPickupReach?.active ||
+      stickman.attackTimer > 0 ||
+      stickman.swordSwingTimer > 0
+        ? 360
+        : 220) * subDt;
     for (const k of allPointKeys) {
       if (k === 'pelvis') continue;
       const pt = pts[k];
@@ -1513,10 +1848,27 @@ export function stepStickmanPhysics(
       if (cRelY !== relY) pt.prevY = pt.y - (postPelvisVy + cRelY);
     }
 
+    // Cancel any backward recoil velocity on pelvis when delivering a strike
+    if (
+      (stickman.attackTimer > 0 || stickman.swordSwingTimer > 0) &&
+      stickman.hurtTimer <= 0 &&
+      !lastCollision.touchingLeftWall &&
+      !lastCollision.touchingRightWall
+    ) {
+      const pVx = pts.pelvis.x - pts.pelvis.prevX;
+      if (pVx * stickman.facing < -0.001) {
+        for (const k of allPointKeys) {
+          pts[k].prevX = pts[k].x;
+        }
+      }
+    }
+
     if (
       isIdleGrounded &&
       stickman.attackTimer <= 0 &&
+      stickman.swordSwingTimer <= 0 &&
       !stickman.interactReach?.active &&
+      !stickman.swordPickupReach?.active &&
       Math.abs((pts.pelvis.x - pts.pelvis.prevX) / subDt) < 16 &&
       Math.abs(pts.pelvis.x - idlePreSolveX) < 0.25
     ) {
@@ -1661,7 +2013,7 @@ export function stepStickmanPhysics(
   // Determine expressive pose state
   const finalVx = (pts.pelvis.x - pts.pelvis.prevX) / subDt;
   if (stickman.hurtTimer > 0) stickman.pose = 'hurt';
-  else if (stickman.attackTimer > 0) stickman.pose = 'attack';
+  else if (stickman.attackTimer > 0 || stickman.swordSwingTimer > 0) stickman.pose = 'attack';
   else if (stickman.dashTimer > 0) stickman.pose = 'dash';
   else if (stickman.wallClingSide !== 0) stickman.pose = 'wallCling';
   else if (stickman.pushingSide !== 0) stickman.pose = 'push';
