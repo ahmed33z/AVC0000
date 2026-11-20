@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { HudSnapshot } from '../game/types';
+import { PlayableCharacterId } from './TitleOverlay';
 
 export type TouchActionKey =
   | 'left'
@@ -67,6 +68,8 @@ interface GameHudProps {
   hud: HudSnapshot;
   muted: boolean;
   showTouchControls: boolean;
+  activeCharacter: PlayableCharacterId;
+  onSelectCharacter: (char: PlayableCharacterId) => void;
   onToggleMute: () => void;
   onPauseToggle: () => void;
   onRestart: () => void;
@@ -80,6 +83,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   hud,
   muted,
   showTouchControls,
+  activeCharacter,
+  onSelectCharacter,
   onToggleMute,
   onPauseToggle,
   onRestart,
@@ -246,11 +251,12 @@ export const GameHud: React.FC<GameHudProps> = ({
     <div className="fixed inset-0 z-10 pointer-events-none">
       {/* Top Perimeter HUD Bar (compact corner clusters, >=85% playfield clear) */}
       <div className="flex items-start justify-between p-3 sm:p-4 gap-3">
-        {/* Live OS State Cluster */}
-        <div
-          className="pointer-events-auto flex items-center gap-4 rounded-lg border border-slate-700/70 px-3.5 py-2 text-slate-100 shadow-lg"
-          style={{ backgroundColor: 'rgba(11, 19, 32, 0.86)' }}
-        >
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Live OS State Cluster */}
+          <div
+            className="pointer-events-auto flex items-center gap-4 rounded-lg border border-slate-700/70 px-3.5 py-2 text-slate-100 shadow-lg"
+            style={{ backgroundColor: 'rgba(11, 19, 32, 0.86)' }}
+          >
           <div className="flex items-baseline gap-1.5">
             <span className="text-[11px] font-semibold text-slate-400">نوافذ مفتوحة</span>
             <span
@@ -293,6 +299,47 @@ export const GameHud: React.FC<GameHudProps> = ({
             >
               {hud.hp}
             </span>
+          </div>
+          </div>
+
+          {/* Live 3-Character Control Switcher (1 / 2 / 3 or Tab) */}
+          <div
+            className="pointer-events-auto flex items-center gap-1 rounded-lg border border-slate-700/70 p-1 shadow-lg"
+            style={{ backgroundColor: 'rgba(11, 19, 32, 0.86)' }}
+            role="group"
+            aria-label="تبديل الشخصية"
+          >
+            {(
+              [
+                { id: 'orange', key: '1', label: 'البرتقالي', color: '#FF6B2B' },
+                { id: 'blue', key: '2', label: 'الأزرق', color: '#38BDF8' },
+                { id: 'fluid', key: '3', label: 'Fluid', color: '#10B981' },
+              ] as const
+            ).map((ch) => {
+              const isActive = activeCharacter === ch.id;
+              return (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => onSelectCharacter(ch.id)}
+                  aria-pressed={isActive}
+                  title={`${ch.label} (${ch.key})`}
+                  className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-slate-100 text-slate-950 shadow-sm'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  <span
+                    className="h-2.5 w-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: ch.color }}
+                    aria-hidden="true"
+                  />
+                  <span className="hidden sm:inline">{ch.label}</span>
+                  <span className="font-mono-nums opacity-60">{ch.key}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 

@@ -857,12 +857,29 @@ export function renderDrawnCreatures(
       const pA = creature.points[seg.a];
       const pB = creature.points[seg.b];
       if (!pA || !pB) continue;
+      let ax = pA.x;
+      let ay = pA.y;
+      let bx = pB.x;
+      let by = pB.y;
+      if (isSwordsman && (seg.a === creature.headPointIndex || seg.b === creature.headPointIndex)) {
+        const dx = bx - ax;
+        const dy = by - ay;
+        const dist = Math.hypot(dx, dy) || 1;
+        const headR = (creature.points[creature.headPointIndex]?.radius ?? 10) - 1.5;
+        if (seg.a === creature.headPointIndex && dist > headR) {
+          ax += (dx / dist) * headR;
+          ay += (dy / dist) * headR;
+        } else if (seg.b === creature.headPointIndex && dist > headR) {
+          bx -= (dx / dist) * headR;
+          by -= (dy / dist) * headR;
+        }
+      }
       const isSwordSeg = isSwordsman && (seg.a === 12 || seg.b === 12);
       ctx.strokeStyle = isSwordSeg ? (creature.hitFlash > 0.2 ? '#EF4444' : '#0B0F17') : col;
       ctx.lineWidth = isSwordSeg ? 4.4 : isSwordsman ? 4.8 : 4.0;
       ctx.beginPath();
-      ctx.moveTo(pA.x, pA.y);
-      ctx.lineTo(pB.x, pB.y);
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
       ctx.stroke();
 
       if (isSwordSeg) {

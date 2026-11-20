@@ -23,11 +23,12 @@ export const WALL_REGRAB_COOLDOWN = 0.28;
 const SCREEN_MARGIN = 6;
 
 const MAX_RUN_SPEED = 295;
+const MAX_AIR_SPEED = 210;
 const GROUND_ACCEL = 2600;
-const AIR_ACCEL = 1650;
-const JUMP_VY = -760;
-const WALL_JUMP_VX = 305;
-const WALL_JUMP_VY = -680;
+const AIR_ACCEL = 1050;
+const JUMP_VY = -595;
+const WALL_JUMP_VX = 205;
+const WALL_JUMP_VY = -540;
 const COOP_BOOST_VY = -1080;
 const DASH_SPEED = 425;
 const DASH_DURATION = 0.13;
@@ -170,7 +171,7 @@ export function computeTwoBoneJoint(
   const dy = by - ay;
   const rawDist = Math.hypot(dx, dy) || 0.001;
   const maxDist = len1 + len2 - 0.15;
-  const minDist = Math.abs(len1 - len2) + 0.2;
+  const minDist = Math.max(Math.abs(len1 - len2) + 0.2, (len1 + len2) * 0.34);
   const dist = clamp(rawDist, minDist, maxDist);
   const ux = dx / rawDist;
   const uy = dy / rawDist;
@@ -294,15 +295,16 @@ function solveConstraints(stickman: Stickman, reverse = false): void {
       stickman.swordPickupReach.active &&
       stickman.swordPickupReach.targetY > pts.pelvis.y - 12);
 
-  // Keep spine cleanly upright unless intentionally bending forward/downward to touch a button or pick up sword
-  if (!isBendingForHandReach && pts.chest.y > pts.pelvis.y - 10) {
+  // Keep spine cleanly upright unless intentionally bending forward/downward or dangling upside-down from Cursor grab
+  const allowInvertedSpine = isBendingForHandReach || stickman.cursorGrabbed;
+  if (!allowInvertedSpine && pts.chest.y > pts.pelvis.y - 10) {
     const corr = Math.min((pts.chest.y - (pts.pelvis.y - 10)) * 0.45, 3.0);
     pts.chest.y -= corr;
     pts.chest.prevY -= corr * 0.45;
     pts.pelvis.y += corr;
     pts.pelvis.prevY += corr * 0.45;
   }
-  if (!isBendingForHandReach && pts.head.y > pts.pelvis.y - 24) {
+  if (!allowInvertedSpine && pts.head.y > pts.pelvis.y - 24) {
     const corr = Math.min((pts.head.y - (pts.pelvis.y - 24)) * 0.45, 3.0);
     pts.head.y -= corr;
     pts.head.prevY -= corr * 0.45;
@@ -472,7 +474,33 @@ export function solveStickmanCollisions(
     hitCeiling: false,
   };
 
-  resolveSegmentMidpointsAgainstRects(stickman, solidRects);
+  // Detect if the stickman is currently standing on top of a window so overlapping windows don't eject them
+  const lFootPt = stickman.points.lFoot;
+  const rFootPt = stickman.points.rFoot;
+  let standingAppId: AppId | null = null;
+  for (const rect of solidRects) {
+    if (!rect.appId) continue;
+    const lOnTop =
+      lFootPt.x >= rect.x - 4 &&
+      lFootPt.x <= rect.x + rect.width + 4 &&
+      lFootPt.y >= rect.y - lFootPt.radius - 6 &&
+      lFootPt.y <= rect.y + 8;
+    const rOnTop =
+      rFootPt.x >= rect.x - 4 &&
+      rFootPt.x <= rect.x + rect.width + 4 &&
+      rFootPt.y >= rect.y - rFootPt.radius - 6 &&
+      rFootPt.y <= rect.y + 8;
+    if (lOnTop || rOnTop) {
+      standingAppId = rect.appId;
+      break;
+    }
+  }
+
+  const activeSolidRects = standingAppId
+    ? solidRects.filter((r) => !r.appId || r.appId === standingAppId)
+    : solidRects;
+
+  resolveSegmentMidpointsAgainstRects(stickman, activeSolidRects);
 
   const reach = stickman.interactReach;
   const footReachKey: StickPointKey | null =
@@ -504,6 +532,16 @@ export function solveStickmanCollisions(
 
     // 1. Solid desktop windows & rising Start Menu
     for (const rect of solidRects) {
+      // When standing on one window, allow visual overlap with other windows without ejecting the character
+      if (standingAppId && rect.appId && rect.appId !== standingAppId) {
+        const feetLandingOnHigher =
+          (key === 'lFoot' || key === 'rFoot') &&
+          pt.y <= rect.y + 6 &&
+          pt.y - pt.prevY >= -0.2;
+        if (!feetLandingOnHigher) {
+          continue;
+        }
+      }
       if (
         allowFootDip &&
         reach &&
@@ -1079,7 +1117,8 @@ export function stepStickmanPhysics(
     }
   }
 
-  // Unified Attack/Dash button: light forward lunge ONLY when grounded; zero lunge/hover in mid-air
+  // Unified Attack/Dash button: sword swings stay completely grounded/stable without unwanted lunge;
+  // unarmed ground attacks use varied hand strikes (no ground kick) with light forward lunge only on ground.
   const attackDashPressed = input.attackPressed || input.dashPressed;
   if (canAct && attackDashPressed) {
     const dashDir = moveDir !== 0 ? (moveDir as 1 | -1) : stickman.facing;
@@ -1092,20 +1131,6 @@ export function stepStickmanPhysics(
       stickman.swordSwingCooldown = 0.30;
       stickman.swordThrowAiming = false;
       events.attacked = true;
-      if (stickman.grounded && stickman.dashCooldown <= 0 && stickman.pushingSide === 0) {
-        stickman.dashTimer = DASH_DURATION;
-        stickman.dashCooldown = 0.32;
-        stickman.wallClingSide = 0;
-        stickman.wallClingTimer = 0;
-        stickman.wallClingHitchTimer = 0;
-        stickman.wallNearLedge = false;
-        events.dashed = true;
-        const keys = Object.keys(stickman.points) as StickPointKey[];
-        for (const k of keys) {
-          const pt = stickman.points[k];
-          pt.prevX = pt.x - dashDir * DASH_SPEED * subDt;
-        }
-      }
     } else if (!stickman.hasSword && stickman.attackCooldown <= 0) {
       const nextStep = stickman.attackComboWindow > 0 ? (stickman.attackComboStep + 1) % 3 : 0;
       stickman.attackComboStep = nextStep;
@@ -1115,11 +1140,9 @@ export function stepStickmanPhysics(
       stickman.attackCooldown = 0.28;
       stickman.attackType = !stickman.grounded
         ? 'kick'
-        : nextStep === 0
-          ? 'punch'
-          : nextStep === 1
-            ? 'uppercut'
-            : 'roundhouse';
+        : nextStep === 1
+          ? 'uppercut'
+          : 'punch';
       events.attacked = true;
       if (stickman.grounded && stickman.dashCooldown <= 0 && stickman.pushingSide === 0) {
         stickman.dashTimer = DASH_DURATION;
@@ -1173,8 +1196,7 @@ export function stepStickmanPhysics(
         stickman.jumpBufferTimer = 0;
       } else {
         const jumpAway = -side as -1 | 1;
-        const steeringOpposite = moveDir === jumpAway;
-        const wallJumpVx = jumpAway * (steeringOpposite ? WALL_JUMP_VX + 25 : WALL_JUMP_VX);
+        const wallJumpVx = jumpAway * WALL_JUMP_VX;
 
         const keys = Object.keys(pts) as StickPointKey[];
         for (const k of keys) {
@@ -1242,7 +1264,7 @@ export function stepStickmanPhysics(
 
     // 1. Controlled horizontal locomotion & immediate idle settling
     if (stickman.dashTimer <= 0 && stickman.wallClingSide === 0) {
-      const targetVx = moveDir * MAX_RUN_SPEED;
+      const targetVx = moveDir * (stickman.grounded ? MAX_RUN_SPEED : MAX_AIR_SPEED);
       const accel = stickman.grounded ? GROUND_ACCEL : AIR_ACCEL;
       const canSteer =
         moveDir !== 0 &&
@@ -1299,14 +1321,19 @@ export function stepStickmanPhysics(
         ? DASH_SPEED + 60
         : stickman.cursorGrabbed || stickman.launchGraceTimer > 0
           ? 960
-          : MAX_RUN_SPEED + 135) * subDt;
-    const maxPreVy =
-      (stickman.risingLaunchTimer > 0 || stickman.launchGraceTimer > 0 ? 2400 : 1450) * subDt;
+          : stickman.grounded
+            ? MAX_RUN_SPEED + 60
+            : MAX_AIR_SPEED + 35) * subDt;
+    const allowSuperUp =
+      stickman.risingLaunchTimer > 0 || stickman.launchGraceTimer > 0 || stickman.cursorGrabbed;
+    const maxUpVy = (allowSuperUp ? 2200 : Math.abs(JUMP_VY)) * subDt;
+    const maxDownVy = 760 * subDt;
 
     for (const key of allPointKeys) {
       const pt = pts[key];
       let vx = (pt.x - pt.prevX) * (dampIdle ? 0.52 : isWallCling ? 0.2 : 0.985);
-      let vy = (pt.y - pt.prevY) * (dampIdle ? 0.92 : 0.994);
+      // No artificial slow-motion vertical air drag when falling
+      let vy = (pt.y - pt.prevY) * (dampIdle ? 0.92 : 0.9995);
 
       // Damp relative limb velocity toward pelvis so internal constraints never whip or accumulate
       if (key !== 'pelvis' && stickman.hurtTimer <= 0 && !isWallCling) {
@@ -1334,7 +1361,7 @@ export function stepStickmanPhysics(
       }
 
       vx = clamp(vx, -maxPreVx, maxPreVx);
-      vy = clamp(vy, -maxPreVy, maxPreVy);
+      vy = clamp(vy, -maxUpVy, maxDownVy);
 
       pt.prevX = pt.x;
       pt.prevY = pt.y;
@@ -1346,7 +1373,7 @@ export function stepStickmanPhysics(
     const stepVx = (pts.pelvis.x - pts.pelvis.prevX) / subDt;
     if ((stickman.grounded || stickman.coyoteTimer > 0.05) && Math.abs(stepVx) > 25 && stickman.pushingSide === 0) {
       const clampedRunSpeed = Math.min(Math.abs(stepVx), MAX_RUN_SPEED);
-      stickman.stridePhase += clampedRunSpeed * subDt * 0.056;
+      stickman.stridePhase += clampedRunSpeed * subDt * 0.068;
       if (stickman.stridePhase > Math.PI * 200) {
         stickman.stridePhase -= Math.PI * 200;
       }
@@ -1361,7 +1388,19 @@ export function stepStickmanPhysics(
 
     const isPushing = stickman.pushingSide !== 0 && stickman.grounded && stickman.hurtTimer <= 0;
 
-    if (isWallCling) {
+    if (stickman.cursorGrabbed) {
+      // Grabbed by the foot by the Cursor: let gravity swing the body smoothly into an upside-down hang (no instant flip)
+      const sway = Math.sin(stickman.idlePhase * 4.6) * 3.2;
+      const isStillAbove = pts.head.y < py + 12;
+      const swingSide = isStillAbove ? f * 10 : sway;
+      springTo(pts.chest, px + swingSide * 0.45, py + 15, 0.022);
+      springTo(pts.neck, px + swingSide * 0.75, py + 28, 0.022);
+      springTo(pts.head, px + swingSide, py + 38.5, 0.024);
+      springTo(pts.lElbow, pts.neck.x - 9 + sway * 0.4, pts.neck.y + 11, 0.02);
+      springTo(pts.rElbow, pts.neck.x + 9 + sway * 0.4, pts.neck.y + 11, 0.02);
+      springTo(pts.lHand, pts.neck.x - 12 + sway * 0.7, pts.neck.y + 23, 0.02);
+      springTo(pts.rHand, pts.neck.x + 12 + sway * 0.7, pts.neck.y + 23, 0.02);
+    } else if (isWallCling) {
       // Fancy Pants wall-cling (used everywhere along the barrier, including near the top surface):
       // back hand holds the wall behind back, body leans outward, grip loosens as clingTimer winds down.
       const side = stickman.wallClingSide as -1 | 1;
@@ -1416,12 +1455,11 @@ export function stepStickmanPhysics(
         stickman.dashTimer <= 0 &&
         !isPushing &&
         (Math.abs(stepVx) > 20 || moveDir !== 0);
-      const isLandingShock =
-        stickman.grounded && stickman.landingTimer > 0 && !isRunningPose && !isPushing && stickman.hurtTimer <= 0;
-      const landDip = isLandingShock ? Math.sin((stickman.landingTimer / 0.18) * Math.PI) : 0;
+      const isLandingShock = false;
+      const landDip = 0;
 
       const runFlight = isRunningPose
-        ? Math.pow(Math.abs(Math.sin(stickman.stridePhase)), 1.5) * 1.9 * speedRatio
+        ? Math.abs(Math.sin(stickman.stridePhase)) * 3.0 * speedRatio
         : 0;
 
       const isSwingingSword = stickman.swordSwingTimer > 0 && stickman.hurtTimer <= 0;
@@ -1482,21 +1520,21 @@ export function stepStickmanPhysics(
       } else if (isPushing) {
         spineAngle = stickman.pushingSide * 0.32;
       } else if (isRunningPose) {
-        spineAngle = f * (0.20 + speedRatio * 0.28);
-      } else if (isLandingShock) {
-        spineAngle = f * (0.24 * landDip);
+        // Authentic Alan Becker athletic forward sprint lean
+        spineAngle = f * (0.13 + speedRatio * 0.14);
       }
 
       const sinT = Math.sin(spineAngle);
       const cosT = Math.cos(spineAngle);
 
       if (stickman.hurtTimer <= 0) {
+        const headLeadFactor = isRunningPose ? 0.82 : 1.02;
         const chestX = px + sinT * 15;
-        const chestY = py - cosT * 15 - runFlight * 0.4 + landDip * 2.0 + torsoDropY + breath * 0.3;
-        const neckX = chestX + Math.sin(spineAngle * 1.05) * 13;
-        const neckY = chestY - Math.cos(spineAngle * 1.05) * 13 + breath * 0.3;
-        const headX = neckX + Math.sin(spineAngle * 1.08) * 10.5;
-        const headY = neckY - Math.cos(spineAngle * 1.08) * 10.5 + breath * 0.2;
+        const chestY = py - cosT * 15 - runFlight * 0.4 + landDip * 3.5 + torsoDropY + breath * 0.3;
+        const neckX = chestX + Math.sin(spineAngle * 1.06) * 13;
+        const neckY = chestY - Math.cos(spineAngle * 1.06) * 13 + breath * 0.3;
+        const headX = neckX + Math.sin(spineAngle * headLeadFactor) * 10.5;
+        const headY = neckY - Math.cos(spineAngle * headLeadFactor) * 10.5 + breath * 0.2;
         springTo(pts.chest, chestX, chestY, 0.28);
         springTo(pts.neck, neckX, neckY, 0.28);
         springTo(pts.head, headX, headY, 0.27);
@@ -1862,39 +1900,39 @@ export function stepStickmanPhysics(
           springTo(pts.lElbow, backArm.x, backArm.y, 0.12);
           springTo(pts.lHand, backArm.endX, backArm.endY, 0.11);
         } else {
-          // Landing preparation: knees flexed ready to absorb floor impact, arms balanced out
-          const frontLeg = computeTwoBoneJoint(px, py, px + f * 7.5, py + 31.5, 18, 18, f, 0);
-          const backLeg = computeTwoBoneJoint(px, py, px - f * 6.5, py + 32.5, 18, 18, f, 0);
-          springTo(pts.rKnee, frontLeg.x, frontLeg.y, 0.14);
-          springTo(pts.rFoot, frontLeg.endX, frontLeg.endY, 0.13);
-          springTo(pts.lKnee, backLeg.x, backLeg.y, 0.14);
-          springTo(pts.lFoot, backLeg.endX, backLeg.endY, 0.13);
+          // Simple direct airborne descent pose
+          const frontLeg = computeTwoBoneJoint(px, py, px + f * 7.5, py + 32, 18, 18, f, 0);
+          const backLeg = computeTwoBoneJoint(px, py, px - f * 6.5, py + 33, 18, 18, f, 0);
+          springTo(pts.rKnee, frontLeg.x, frontLeg.y, 0.15);
+          springTo(pts.rFoot, frontLeg.endX, frontLeg.endY, 0.14);
+          springTo(pts.lKnee, backLeg.x, backLeg.y, 0.15);
+          springTo(pts.lFoot, backLeg.endX, backLeg.endY, 0.14);
 
-          const frontArm = computeTwoBoneJoint(neckX, neckY, neckX + f * 12, neckY - 4, 13.5, 13.5, -f, 0.5);
-          const backArm = computeTwoBoneJoint(neckX, neckY, neckX - f * 12, neckY - 4, 13.5, 13.5, f, 0.5);
-          springTo(pts.rElbow, frontArm.x, frontArm.y, 0.12);
-          springTo(pts.rHand, frontArm.endX, frontArm.endY, 0.11);
-          springTo(pts.lElbow, backArm.x, backArm.y, 0.12);
-          springTo(pts.lHand, backArm.endX, backArm.endY, 0.11);
+          const frontArm = computeTwoBoneJoint(neckX, neckY, neckX + f * 12, neckY + 6, 13.5, 13.5, -f, 0.5);
+          const backArm = computeTwoBoneJoint(neckX, neckY, neckX - f * 12, neckY + 6, 13.5, 13.5, f, 0.5);
+          springTo(pts.rElbow, frontArm.x, frontArm.y, 0.13);
+          springTo(pts.rHand, frontArm.endX, frontArm.endY, 0.12);
+          springTo(pts.lElbow, backArm.x, backArm.y, 0.13);
+          springTo(pts.lHand, backArm.endX, backArm.endY, 0.12);
         }
       } else if (isRunningPose && !(stickman.swordPickupReach && stickman.swordPickupReach.active)) {
-        // Alan Becker sprint: wide fast alternating strides, expressive opposite-phase arm pump
+        // Authentic Alan Becker stickman sprint cycle: clean athletic stride & smooth 90-deg bent-arm pump
         const sPhase = stickman.stridePhase;
         const sinP = Math.sin(sPhase);
         const cosP = Math.cos(sPhase);
-        const strideAmp = 10.5 + speedRatio * 9.5;
+        const strideAmp = 12.5 + speedRatio * 8.5;
 
         const lFootTargetX = px + f * (sinP * strideAmp);
         const rFootTargetX = px - f * (sinP * strideAmp);
 
-        // Swing foot lifts high & clearly as it drives forward; trailing heel curls back cleanly
-        const lSwingLift = cosP > 0 ? cosP * (8.5 + speedRatio * 5.5) : 0;
-        const rSwingLift = cosP < 0 ? -cosP * (8.5 + speedRatio * 5.5) : 0;
-        const lTrailCurl = sinP < -0.25 ? (-sinP - 0.25) * 6.0 * speedRatio : 0;
-        const rTrailCurl = sinP > 0.25 ? (sinP - 0.25) * 6.0 * speedRatio : 0;
+        // Smooth foot arc: planted foot sweeps along ground, swing foot lifts cleanly without jamming into pelvis
+        const lSwingLift = cosP > 0 ? cosP * (7.5 + speedRatio * 4.0) : 0;
+        const rSwingLift = cosP < 0 ? -cosP * (7.5 + speedRatio * 4.0) : 0;
+        const lTrailCurl = sinP < -0.35 ? (-sinP - 0.35) * 4.2 * speedRatio : 0;
+        const rTrailCurl = sinP > 0.35 ? (sinP - 0.35) * 4.2 * speedRatio : 0;
 
-        const lFootTargetY = py + 35.2 - lSwingLift - lTrailCurl;
-        const rFootTargetY = py + 35.2 - rSwingLift - rTrailCurl;
+        const lFootTargetY = py + 35.0 - lSwingLift - lTrailCurl;
+        const rFootTargetY = py + 35.0 - rSwingLift - rTrailCurl;
 
         const lLeg = computeTwoBoneJoint(px, py, lFootTargetX, lFootTargetY, 18, 18, f, 0);
         const rLeg = computeTwoBoneJoint(px, py, rFootTargetX, rFootTargetY, 18, 18, f, 0);
@@ -1904,46 +1942,46 @@ export function stepStickmanPhysics(
         springTo(pts.lFoot, lLeg.endX, lLeg.endY, 0.32);
         springTo(pts.rFoot, rLeg.endX, rLeg.endY, 0.32);
 
-        // Clear opposite-phase arm swing: when left leg drives forward (sinP > 0), right arm pumps forward/up
-        const armAmp = 12.5 + speedRatio * 8.5;
+        // Opposite-phase bent running arms pumping smoothly between hip and chest level
+        const armAmp = 10.5 + speedRatio * 5.0;
         let rHandX = neckX + f * (sinP * armAmp + 2.0);
         let lHandX = neckX - f * (sinP * armAmp - 2.0);
-        let rHandY = neckY + 11.5 - sinP * 7.5 * speedRatio - Math.abs(sinP) * 2.5;
-        let lHandY = neckY + 11.5 + sinP * 7.5 * speedRatio - Math.abs(sinP) * 2.5;
+        let rHandY = neckY + 15.0 - sinP * 3.8 * speedRatio;
+        let lHandY = neckY + 15.0 + sinP * 3.8 * speedRatio;
 
         if (stickman.hasSword) {
           if (f === 1) {
-            rHandX = neckX - 9;
-            rHandY = neckY + 13;
+            rHandX = neckX - 8;
+            rHandY = neckY + 17.5;
           } else {
-            lHandX = neckX + 9;
-            lHandY = neckY + 13;
+            lHandX = neckX + 8;
+            lHandY = neckY + 17.5;
           }
         }
 
-        const rArm = computeTwoBoneJoint(neckX, neckY, rHandX, rHandY, 13.5, 13.5, -f, 0.42);
-        const lArm = computeTwoBoneJoint(neckX, neckY, lHandX, lHandY, 13.5, 13.5, -f, 0.42);
+        const rArm = computeTwoBoneJoint(neckX, neckY, rHandX, rHandY, 13.5, 13.5, -f, 0.85);
+        const lArm = computeTwoBoneJoint(neckX, neckY, lHandX, lHandY, 13.5, 13.5, -f, 0.85);
 
-        springTo(pts.rElbow, rArm.x, rArm.y, 0.28);
-        springTo(pts.lElbow, lArm.x, lArm.y, 0.28);
-        springTo(pts.rHand, rArm.endX, rArm.endY, 0.30);
-        springTo(pts.lHand, lArm.endX, lArm.endY, 0.30);
+        springTo(pts.rElbow, rArm.x, rArm.y, 0.25);
+        springTo(pts.lElbow, lArm.x, lArm.y, 0.25);
+        springTo(pts.rHand, rArm.endX, rArm.endY, 0.27);
+        springTo(pts.lHand, lArm.endX, lArm.endY, 0.27);
       } else if (isLandingShock) {
-        // Soft landing shock-absorption crouch before smoothly returning upright
-        const footDrop = 35.8 - landDip * 4.5;
-        const lLeg = computeTwoBoneJoint(px, py, px - f * (4.5 + landDip * 2.5), py + footDrop, 18, 18, f, 0);
-        const rLeg = computeTwoBoneJoint(px, py, px + f * (4.5 + landDip * 2.5), py + footDrop, 18, 18, f, 0);
-        springTo(pts.lKnee, lLeg.x, lLeg.y, 0.26);
-        springTo(pts.rKnee, rLeg.x, rLeg.y, 0.26);
-        springTo(pts.lFoot, lLeg.endX, lLeg.endY, 0.26);
-        springTo(pts.rFoot, rLeg.endX, rLeg.endY, 0.26);
+        // Full crouch-on-impact -> push-up -> stand-up recovery animation
+        const footDrop = 35.8 - landDip * 9.5;
+        const lLeg = computeTwoBoneJoint(px, py, px - f * (4.5 + landDip * 4.5), py + footDrop, 18, 18, f, 0);
+        const rLeg = computeTwoBoneJoint(px, py, px + f * (4.5 + landDip * 4.5), py + footDrop, 18, 18, f, 0);
+        springTo(pts.lKnee, lLeg.x, lLeg.y, 0.30);
+        springTo(pts.rKnee, rLeg.x, rLeg.y, 0.30);
+        springTo(pts.lFoot, lLeg.endX, lLeg.endY, 0.30);
+        springTo(pts.rFoot, rLeg.endX, rLeg.endY, 0.30);
 
-        const lArm = computeTwoBoneJoint(neckX, neckY, neckX - f * (6 + landDip * 5), neckY + 18 - landDip * 2, 13.5, 13.5, -f, 0.3);
-        const rArm = computeTwoBoneJoint(neckX, neckY, neckX + f * (6 + landDip * 5), neckY + 18 - landDip * 2, 13.5, 13.5, f, 0.3);
-        springTo(pts.lElbow, lArm.x, lArm.y, 0.22);
-        springTo(pts.rElbow, rArm.x, rArm.y, 0.22);
-        springTo(pts.lHand, lArm.endX, lArm.endY, 0.22);
-        springTo(pts.rHand, rArm.endX, rArm.endY, 0.22);
+        const lArm = computeTwoBoneJoint(neckX, neckY, neckX - f * (5.5 + landDip * 5.5), neckY + 19.5 + landDip * 4.5, 13.5, 13.5, -f, 0.65);
+        const rArm = computeTwoBoneJoint(neckX, neckY, neckX + f * (6.0 + landDip * 6.5), neckY + 19.5 + landDip * 4.5, 13.5, 13.5, f, 0.65);
+        springTo(pts.lElbow, lArm.x, lArm.y, 0.24);
+        springTo(pts.rElbow, rArm.x, rArm.y, 0.24);
+        springTo(pts.lHand, lArm.endX, lArm.endY, 0.24);
+        springTo(pts.rHand, rArm.endX, rArm.endY, 0.24);
       } else {
         // Natural relaxed symmetric idle stance seated firmly on ground (zero horizontal creep)
         springTo(pts.lFoot, px - f * 4.5, py + 35.8, 0.22);
@@ -2169,7 +2207,7 @@ export function stepStickmanPhysics(
       }
     }
 
-    // Eliminate any unwanted body lunge/drift during weapon pickup, sword throw, or window close interact
+    // Eliminate any unwanted body lunge/drift during weapon pickup, sword throw, sword swing, or window close interact
     const isHandInteractingGrounded =
       stickman.grounded &&
       stickman.hurtTimer <= 0 &&
@@ -2180,7 +2218,9 @@ export function stepStickmanPhysics(
       (moveDir === 0 &&
         stickman.grounded &&
         stickman.hurtTimer <= 0 &&
-        (stickman.swordPickupReach?.active || stickman.swordThrowAnimTimer > 0))
+        (stickman.swordPickupReach?.active ||
+          stickman.swordThrowAnimTimer > 0 ||
+          stickman.swordSwingTimer > 0))
     ) {
       const dxDrift = pts.pelvis.x - idlePreSolveX;
       for (const k of allPointKeys) {
@@ -2255,11 +2295,11 @@ export function stepStickmanPhysics(
     if (pelvisVy >= -40) {
       stickman.risingLaunchTimer = 0;
     }
-    if (!wasGrounded && pelvisVy > 160) {
+    if (!wasGrounded && pelvisVy > 150) {
       events.landed = true;
-      stickman.landingTimer = 0.18;
-      stickman.squashX = 1.22;
-      stickman.squashY = 0.8;
+      stickman.landingTimer = pelvisVy > 420 ? 0.54 : 0.28;
+      stickman.squashX = pelvisVy > 420 ? 1.26 : 1.16;
+      stickman.squashY = pelvisVy > 420 ? 0.76 : 0.86;
     }
   } else if (stickman.hurtTimer <= 0) {
     const pelvisFloorClearance = world.height - TASKBAR_HEIGHT - pts.pelvis.y;

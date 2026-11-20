@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud, TouchActionKey } from './components/GameHud';
-import { TitleOverlay } from './components/TitleOverlay';
+import { PlayableCharacterId, TitleOverlay } from './components/TitleOverlay';
 import { soundEngine } from './game/audio';
 import { createCursorEnemy, stepCursorAndCreatures } from './game/cursorAi';
 import {
@@ -12,6 +12,12 @@ import {
   TASKBAR_HEIGHT,
   tryStartStickmanInteract,
 } from './game/desktopState';
+import {
+  createFluidStick,
+  FluidStickState,
+  renderFluidStick,
+  stepFluidStick,
+} from './game/fluidStick';
 import { createStickman, stepStickmanPhysics } from './game/physics';
 import {
   renderCursorEnemy,
@@ -94,12 +100,21 @@ export default function App() {
     maxHp: 100,
   });
 
+  const [activeCharacter, setActiveCharacter] = useState<PlayableCharacterId>('orange');
+  const activeCharacterRef = useRef<PlayableCharacterId>('orange');
+
+  const handleSelectCharacter = useCallback((char: PlayableCharacterId) => {
+    activeCharacterRef.current = char;
+    setActiveCharacter(char);
+  }, []);
+
   const phaseRef = useRef<GamePhase>(initialAutoStart ? 'playing' : 'title');
 
   const simRef = useRef<{
     world: DesktopWorld;
     player: Stickman;
     partner: Stickman;
+    fluidStick: FluidStickState;
     cursor: CursorEnemyState;
     creatures: DrawnCreatureState[];
     particles: Particle[];
@@ -282,6 +297,7 @@ export default function App() {
       world: createDesktopWorld(initW, initH),
       player: createStickman('player', Math.min(initW * 0.28, 300), floorY),
       partner: createStickman('partner', Math.min(initW * 0.62, 760), floorY),
+      fluidStick: createFluidStick(Math.min(initW * 0.45, 520), floorY),
       cursor: createCursorEnemy(initW, initH),
       creatures: [],
       particles: createParticlePool(),
@@ -337,19 +353,17 @@ export default function App() {
       canvas.width = Math.round(vw * dpr);
       canvas.height = Math.round(vh * dpr);
 
-      // Keep playfield balanced Landscape at all times so Cursor stays within reach
-      let simW = vw;
-      let simH = vh;
-      let scale = 1;
-      let offsetX = 0;
-      let offsetY = 0;
+      // Expand desktop playfield area (~1.28x larger) while keeping crisp uniform scaling
+      const targetScale = 0.78;
+      let simW = Math.max(1280, Math.round(vw / targetScale));
+      let simH = Math.max(760, Math.round(vh / targetScale));
       if (vw < vh * 1.32) {
-        simW = Math.max(960, vw);
+        simW = Math.max(1180, vw);
         simH = Math.round(simW / 1.56);
-        scale = Math.min(vw / simW, vh / simH);
-        offsetX = (vw - simW * scale) * 0.5;
-        offsetY = (vh - simH * scale) * 0.5;
       }
+      const scale = Math.min(vw / simW, vh / simH);
+      const offsetX = (vw - simW * scale) * 0.5;
+      const offsetY = (vh - simH * scale) * 0.5;
 
       sim.viewScale = scale;
       sim.viewOffsetX = offsetX;
@@ -406,6 +420,28 @@ export default function App() {
       if (e.code === 'KeyR' && !e.repeat && phaseRef.current === 'playing') {
         handleRestart();
         return;
+      }
+      // Live in-game 3-character control switching (Tab or 1 / 2 / 3)
+      if (!e.repeat && phaseRef.current === 'playing') {
+        if (e.code === 'Tab') {
+          e.preventDefault();
+          const order: PlayableCharacterId[] = ['orange', 'blue', 'fluid'];
+          const next = order[(order.indexOf(activeCharacterRef.current) + 1) % order.length];
+          handleSelectCharacter(next);
+          return;
+        }
+        if (e.code === 'Digit1') {
+          handleSelectCharacter('orange');
+          return;
+        }
+        if (e.code === 'Digit2') {
+          handleSelectCharacter('blue');
+          return;
+        }
+        if (e.code === 'Digit3') {
+          handleSelectCharacter('fluid');
+          return;
+        }
       }
 
       if (!sim.keysHeld.has(e.code)) {
@@ -558,22 +594,46 @@ export default function App() {
         // Step world animations (Windows + Start Menu auto-close)
         stepDesktopWorld(sim.world, dt);
 
+        const activeChar = activeCharacterRef.current;
+
         // Interact is strictly for desktop UI elements (X, -, taskbar, Start menu) — never combat
         if (playerInput.interactPressed) {
-          tryStartStickmanInteract(sim.world, sim.player);
+          if (activeChar === 'orange') {
+            tryStartStickmanInteract(sim.world, sim.player);
+          } else if (activeChar === 'blue') {
+            tryStartStickmanInteract(sim.world, sim.partner);
+          }
         }
 
-        // Step Player physics (with solid stickman-vs-stickman separation)
+        // Route playerInput ONLY to the active character; inactive characters remain safely in the scene
         const pEvents = stepStickmanPhysics(
           sim.player,
           sim.world,
-          playerInput,
+          activeChar === 'orange' ? playerInput : IDLE_INPUT,
           dt,
           sim.partner
         );
 
-        // Partner remains stationary (no autonomous chasing or following)
-        stepStickmanPhysics(sim.partner, sim.world, IDLE_INPUT, dt, sim.player);
+        stepStickmanPhysics(
+          sim.partner,
+          sim.world,
+          activeChar === 'blue' ? playerInput : IDLE_INPUT,
+          dt,
+          sim.player
+        );
+
+        const fEvents = stepFluidStick(
+          sim.fluidStick,
+          sim.world,
+          activeChar === 'fluid' ? playerInput : IDLE_INPUT,
+          dt
+        );
+        if (fEvents.jumped) soundEngine.play('jump');
+        if (fEvents.wallJumped) soundEngine.play('wallJump');
+        if (fEvents.landed) soundEngine.play('land');
+        if (fEvents.openedAppId) soundEngine.play('windowOpen');
+        if (fEvents.closedAppId) soundEngine.play('windowClose');
+        if (fEvents.minimizedAppId || fEvents.toggledStartMenu) soundEngine.play('startToggle');
 
         // Step Cursor AI enemy & step-by-step Drawn Creatures
         const cEvents = stepCursorAndCreatures(
@@ -703,7 +763,7 @@ export default function App() {
           closedAppId: null,
           toggledStartMenu: false,
         };
-        const reach = sim.player.interactReach;
+        const reach = activeChar === 'blue' ? sim.partner.interactReach : sim.player.interactReach;
         if (reach && reach.active && !reach.triggered && reach.elapsed >= reach.duration * 0.42) {
           reach.triggered = true;
           interactRes = executeInteractTarget(sim.world, reach);
@@ -748,6 +808,7 @@ export default function App() {
         stepDesktopWorld(sim.world, dt);
         stepStickmanPhysics(sim.player, sim.world, IDLE_INPUT, dt, sim.partner);
         stepStickmanPhysics(sim.partner, sim.world, IDLE_INPUT, dt, sim.player);
+        stepFluidStick(sim.fluidStick, sim.world, IDLE_INPUT, dt);
       }
 
       const shouldRender = phaseRef.current !== 'paused' || !sim.pausedRendered || sim.trauma > 0;
@@ -775,6 +836,7 @@ export default function App() {
         renderStartMenu(ctx, sim.world);
         renderTaskbar(ctx, sim.world, sim.player);
         renderStickman(ctx, sim.partner, sim.elapsed);
+        renderFluidStick(ctx, sim.fluidStick, sim.elapsed);
         renderStickman(ctx, sim.player, sim.elapsed);
         renderCursorEnemy(ctx, sim.cursor, sim.player);
         renderParticles(ctx, sim.particles);
@@ -820,6 +882,8 @@ export default function App() {
       {hud.phase === 'title' && (
         <TitleOverlay
           showTouchControls={showTouchControls}
+          selectedCharacter={activeCharacter}
+          onSelectCharacter={handleSelectCharacter}
           onToggleTouchControls={setShowTouchControls}
           onStart={startGame}
         />
@@ -829,6 +893,8 @@ export default function App() {
         hud={hud}
         muted={muted}
         showTouchControls={showTouchControls}
+        activeCharacter={activeCharacter}
+        onSelectCharacter={handleSelectCharacter}
         onToggleMute={handleToggleMute}
         onPauseToggle={togglePause}
         onRestart={handleRestart}

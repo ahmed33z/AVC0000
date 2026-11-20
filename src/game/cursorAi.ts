@@ -1,4 +1,5 @@
 import {
+  closeAppFromStickman,
   getActiveSolidRects,
   moveWindowByCursor,
   openAppFromStickman,
@@ -484,7 +485,7 @@ export function finalizeCreatureStep(creature: DrawnCreatureState, stepIdx: numb
 
 export function awakenDrawnCreature(creature: DrawnCreatureState, player: Stickman): void {
   if (creature.status === 'active') return;
-  // Guarantee at least step 0 so even an immediate interruption leaves a visible ink entity
+  // Guarantee at least step 0 (head) so an immediate interruption still releases a weak partial enemy
   if (creature.completedSteps === 0) {
     finalizeCreatureStep(creature, 0);
     creature.completedSteps = 1;
@@ -493,33 +494,30 @@ export function awakenDrawnCreature(creature: DrawnCreatureState, player: Stickm
   creature.isComplete = creature.completedSteps >= creature.steps.length;
   const mask = creature.drawnPointMask;
 
-  // Black Swordsman structural cross-braces ONLY between actually drawn parts
-  if (mask[3] && mask[0]) addCreatureConstraint(creature, 3, 0, 0.88);
-  if (mask[3] && mask[1]) addCreatureConstraint(creature, 3, 1, 0.85);
-  if (mask[9] && mask[11]) addCreatureConstraint(creature, 9, 11, 0.55);
-  if (mask[6] && mask[12] && creature.hasSword) addCreatureConstraint(creature, 6, 12, 0.78);
-
-  // Scale strength down proportionally if interrupted before completion
-  const ratio = clamp(creature.completedSteps / Math.max(1, creature.steps.length), 0.2, 1);
+  // Scale HP down proportionally when drawing was interrupted before completion
+  const ratio = clamp(creature.completedSteps / Math.max(1, creature.steps.length), 0.22, 1);
   if (!creature.isComplete) {
-    creature.hp = Math.max(18, Math.round(creature.maxHp * ratio * 0.85));
+    creature.hp = Math.max(18, Math.round(creature.maxHp * ratio * 0.78));
     creature.maxHp = creature.hp;
   }
 
+  // Anchor pelvis at the drawn body center and start falling cleanly under gravity (vy = 0)
   const coreIdx = mask[0] ? 0 : mask.findIndex(Boolean);
   const corePt = creature.points[coreIdx >= 0 ? coreIdx : 0];
-  const dir: -1 | 1 = player.points.pelvis.x >= corePt.x ? 1 : -1;
-  const dtStep = (1 / 60) / 3;
+  if (!mask[0]) {
+    creature.points[0].x = corePt.x;
+    creature.points[0].y = corePt.y;
+  }
+  const dir: -1 | 1 = player.points.pelvis.x >= creature.points[0].x ? 1 : -1;
   for (let i = 0; i < creature.points.length; i++) {
-    if (!mask[i]) continue;
-    const pt = creature.points[i];
-    pt.prevX = pt.x - dir * 150 * dtStep;
-    pt.prevY = pt.y - 60 * dtStep;
+    creature.points[i].prevX = creature.points[i].x;
+    creature.points[i].prevY = creature.points[i].y;
   }
   creature.facing = dir;
+  creature.grounded = false;
   creature.status = 'active';
   creature.stepProgress = 0;
-  creature.hopCooldown = 0.3;
+  creature.hopCooldown = 0.45;
 }
 
 function isPlayerNearStartTrapZone(world: DesktopWorld, player: Stickman): boolean {
@@ -633,254 +631,283 @@ function stepActiveDrawnCreature(
   dt: number,
   events: CursorAndCreaturesEvents
 ): boolean {
-  const clampedDt = Math.min(dt, 0.05);
-  const substeps = 3;
-  const subDt = clampedDt / substeps;
+  const clampedDt = Math.min(dt, 1 / 30);
+  const subDt = clampedDt / 3;
   const allSolids = getActiveSolidRects(world, clampedDt);
   const solidRects =
     creature.activeTime < 0.42 ? allSolids.filter((r) => r.appId !== 'paint') : allSolids;
   const mask = creature.drawnPointMask;
-  const core = getCreatureCorePoint(creature);
+  const pts = creature.points;
+  const core = pts[0];
 
   creature.activeTime += clampedDt;
   if (creature.hopCooldown > 0) creature.hopCooldown = Math.max(0, creature.hopCooldown - clampedDt);
   if (creature.attackCooldown > 0) creature.attackCooldown = Math.max(0, creature.attackCooldown - clampedDt);
   if (creature.swordSwingTimer > 0) creature.swordSwingTimer = Math.max(0, creature.swordSwingTimer - clampedDt);
   if (creature.lungeTimer > 0) creature.lungeTimer = Math.max(0, creature.lungeTimer - clampedDt);
-  if (creature.hitFlash > 0) creature.hitFlash = Math.max(0, creature.hitFlash - clampedDt * 3);
+  if (creature.hitFlash > 0) creature.hitFlash = Math.max(0, creature.hitFlash - clampedDt * 4.5);
 
   const px = player.points.pelvis.x;
-  const py = player.points.pelvis.y;
   const dxToPlayer = px - core.x;
-  const dyToPlayer = py - core.y;
   const chaseDir: -1 | 1 = dxToPlayer >= 0 ? 1 : -1;
   creature.facing = chaseDir;
-  creature.inkPhase += clampedDt * 11;
 
-  const baseSpeed = creature.isComplete ? 190 : 145;
-  const targetSpeed = (creature.lungeTimer > 0 ? baseSpeed + 70 : baseSpeed) * chaseDir;
+  // Speed scales cleanly with drawn parts: incomplete / legless enemies move slower & limp
+  const hasBothLegs = mask[9] && mask[11];
+  const hasOneLeg = mask[9] || mask[11];
+  const moveSpeed = creature.isComplete
+    ? 205
+    : hasBothLegs
+      ? 165
+      : hasOneLeg
+        ? 118
+        : 82;
 
-  // Hop upward if player is higher or blocked horizontally
-  if (
-    creature.grounded &&
-    creature.hopCooldown <= 0 &&
-    (dyToPlayer < -52 || Math.abs(core.x - core.prevX) / subDt < 35)
-  ) {
-    creature.hopCooldown = 0.76;
-    for (let i = 0; i < creature.points.length; i++) {
-      if (!mask[i]) continue;
-      creature.points[i].prevY = creature.points[i].y + 455 * subDt;
+  // Recover current rigid-body velocity from pelvis delta
+  let vx = clamp((core.x - core.prevX) / Math.max(0.001, clampedDt), -420, 420);
+  let vy = clamp((core.y - core.prevY) / Math.max(0.001, clampedDt), -760, 760);
+
+  // 1. Horizontal acceleration toward player
+  const stopRange = creature.hasSword ? 36 : 26;
+  const desiredVx = Math.abs(dxToPlayer) > stopRange ? chaseDir * moveSpeed : 0;
+  const accel = creature.grounded ? 1900 : 900;
+  const diffVx = desiredVx - vx;
+  vx += Math.sign(diffVx) * Math.min(Math.abs(diffVx), accel * clampedDt);
+
+  // 2. Strict natural gravity (falls straight down until feet touch floor or a window top)
+  vy = Math.min(vy + GRAVITY * clampedDt, 760);
+
+  const halfW = 13;
+  // Ground contact height is based strictly on the lowest actually drawn part (so head-only rests on the floor)
+  const footOffset = hasOneLeg ? 35.5 : mask[0] ? 6 : -24;
+  const headOffset = 38.5;
+  const floorY = world.height - TASKBAR_HEIGHT;
+
+  // Detect if the enemy is currently standing on top of a window so overlapping windows don't eject it
+  let standingAppId: AppId | null = null;
+  for (const rect of solidRects) {
+    if (!rect.appId) continue;
+    if (
+      core.x + halfW > rect.x &&
+      core.x - halfW < rect.x + rect.width &&
+      Math.abs(core.y + footOffset - rect.y) <= 8
+    ) {
+      standingAppId = rect.appId;
+      break;
     }
-    creature.grounded = false;
   }
 
-  for (let s = 0; s < substeps; s++) {
-    const coreVx = (core.x - core.prevX) / subDt;
-    const accel = creature.grounded ? 2200 : 1350;
-    const diff = targetSpeed - coreVx;
-    const stepVx = Math.sign(diff) * Math.min(Math.abs(diff), accel * subDt);
-    const dvx = stepVx * subDt;
+  // 3. Integrate X & check horizontal obstacle collisions (windows & screen bounds)
+  const prevX = core.x;
+  let nextX = core.x + vx * clampedDt;
+  let blockedAhead = false;
 
-    for (let i = 0; i < creature.points.length; i++) {
-      if (!mask[i]) continue;
-      const pt = creature.points[i];
-      let vx = (pt.x - pt.prevX) * (creature.grounded ? 0.985 : 0.994);
-      let vy = (pt.y - pt.prevY) * 0.996;
-      vx += dvx;
+  if (nextX < 10 + halfW) {
+    nextX = 10 + halfW;
+    vx = 0;
+  } else if (nextX > world.width - 10 - halfW) {
+    nextX = world.width - 10 - halfW;
+    vx = 0;
+  }
 
-      if (creature.grounded && (i === 9 || i === 11)) {
-        const legPhase = creature.inkPhase + (i === 9 ? 0 : Math.PI);
-        vx += Math.cos(legPhase) * 0.95;
-        vy -= Math.max(0, Math.sin(legPhase)) * 1.1;
-      }
-
-      pt.prevX = pt.x;
-      pt.prevY = pt.y;
-      pt.x += clamp(vx, -420 * subDt, 420 * subDt);
-      pt.y += clamp(vy, -760 * subDt, 820 * subDt) + GRAVITY * subDt * subDt;
-    }
-
-    // Keep Black Swordsman upright & weapon posed cleanly
-    if (creature.kind === 'blackSwordsman') {
-      if (mask[0] && mask[1]) {
-        const p0 = creature.points[0];
-        const p1 = creature.points[1];
-        if (p1.y > p0.y - 11) {
-          const corr = Math.min((p1.y - (p0.y - 11)) * 0.4, 2.5);
-          p1.y -= corr;
-          p1.prevY -= corr * 0.5;
-          p0.y += corr * 0.4;
-        }
-      }
-      if (mask[0] && mask[3]) {
-        const p0 = creature.points[0];
-        const p3 = creature.points[3];
-        if (p3.y > p0.y - 28) {
-          const corr = Math.min((p3.y - (p0.y - 28)) * 0.4, 3.0);
-          p3.y -= corr;
-          p3.prevY -= corr * 0.5;
-          p0.y += corr * 0.4;
-        }
-        const leanX = p0.x + chaseDir * 5;
-        p3.x += (leanX - p3.x) * 0.08;
-      }
-      // Keep pelvis elevated above feet when running on legs
-      if (mask[0] && (mask[9] || mask[11])) {
-        const p0 = creature.points[0];
-        const footY =
-          mask[9] && mask[11]
-            ? Math.max(creature.points[9].y, creature.points[11].y)
-            : mask[9]
-              ? creature.points[9].y
-              : creature.points[11].y;
-        const desiredPelvisY = footY - 26;
-        if (p0.y > desiredPelvisY) {
-          const lift = Math.min((p0.y - desiredPelvisY) * 0.36, 2.4);
-          p0.y -= lift;
-          p0.prevY -= lift * 0.45;
-        }
-      }
-      // Smooth alternating leg stride when chasing on ground
-      if (creature.grounded && mask[0] && mask[8] && mask[9] && mask[10] && mask[11]) {
-        const stride = Math.sin(creature.inkPhase * 7.5);
-        const p0 = creature.points[0];
-        const lFoot = creature.points[9];
-        const rFoot = creature.points[11];
-        const lKnee = creature.points[8];
-        const rKnee = creature.points[10];
-        const lTargetX = p0.x + chaseDir * (stride * 13);
-        const rTargetX = p0.x - chaseDir * (stride * 13);
-        lFoot.x += (lTargetX - lFoot.x) * 0.16;
-        rFoot.x += (rTargetX - rFoot.x) * 0.16;
-        lKnee.x += ((p0.x + lFoot.x) * 0.5 + chaseDir * 4 - lKnee.x) * 0.16;
-        rKnee.x += ((p0.x + rFoot.x) * 0.5 + chaseDir * 4 - rKnee.x) * 0.16;
-      }
-      if (creature.hasSword && mask[7] && mask[12]) {
-        const hand = creature.points[7];
-        const tip = creature.points[12];
-        const swingAngle =
-          creature.swordSwingTimer > 0
-            ? (1 - creature.swordSwingTimer / 0.25) * 1.9 - 0.8
-            : -0.75;
-        const tx = hand.x + chaseDir * Math.cos(swingAngle) * 29;
-        const ty = hand.y + Math.sin(swingAngle) * 29;
-        tip.x += (tx - tip.x) * 0.38;
-        tip.y += (ty - tip.y) * 0.38;
-        tip.prevX = tip.x;
-        tip.prevY = tip.y;
-      }
-    } else if (creature.kind === 'inkHound') {
-      // Maintain sleek horizontal quadruped posture, galloping paws, and wagging tail
-      const p0 = creature.points[0]; // rearHip
-      const p1 = creature.points[1]; // midSpine
-      const p2 = creature.points[2]; // chest
-      const p3 = creature.points[3]; // head
-
-      if (mask[0] && mask[1] && mask[2]) {
-        const midX = p1.x;
-        const midY = p1.y;
-        p0.x += (midX - chaseDir * 16 - p0.x) * 0.18;
-        p0.y += (midY + 1 - p0.y) * 0.18;
-        p2.x += (midX + chaseDir * 16 - p2.x) * 0.18;
-        p2.y += (midY - 1 - p2.y) * 0.18;
-      }
-      if (mask[2] && mask[3]) {
-        p3.x += (p2.x + chaseDir * 11 - p3.x) * 0.2;
-        p3.y += (p2.y - 9 - p3.y) * 0.2;
-      }
-      if (mask[3] && mask[4]) {
-        creature.points[4].x += (p3.x + chaseDir * 12 - creature.points[4].x) * 0.28;
-        creature.points[4].y += (p3.y + 2 - creature.points[4].y) * 0.28;
-      }
-      if (mask[3] && mask[5]) {
-        creature.points[5].x += (p3.x - chaseDir * 3 - creature.points[5].x) * 0.28;
-        creature.points[5].y += (p3.y - 11 - creature.points[5].y) * 0.28;
-      }
-      if (mask[0] && mask[6] && mask[7]) {
-        const wag = Math.sin(creature.inkPhase * 11) * 5;
-        creature.points[6].x += (p0.x - chaseDir * 12 - creature.points[6].x) * 0.22;
-        creature.points[6].y += (p0.y - 7 + wag * 0.5 - creature.points[6].y) * 0.22;
-        creature.points[7].x += (p0.x - chaseDir * 22 - creature.points[7].x) * 0.22;
-        creature.points[7].y += (p0.y - 14 + wag - creature.points[7].y) * 0.22;
-      }
-      // Galloping 4-legged stride & pounce leap toward player
-      const gallop = Math.sin(creature.inkPhase * 9.5);
-      if (mask[0] && mask[8] && mask[9]) {
-        creature.points[8].x += (p0.x + chaseDir * (gallop * 10 - 4) - creature.points[8].x) * 0.18;
-        creature.points[9].x += (p0.x - chaseDir * (gallop * 10 - 4) - creature.points[9].x) * 0.18;
-      }
-      if (mask[2] && mask[10] && mask[11]) {
-        creature.points[10].x += (p2.x - chaseDir * (gallop * 11 - 4) - creature.points[10].x) * 0.18;
-        creature.points[11].x += (p2.x + chaseDir * (gallop * 11 - 4) - creature.points[11].x) * 0.18;
-      }
-      // Distinct pounce attack when in mid-range
-      const distX = Math.abs(player.points.pelvis.x - p1.x);
-      if (creature.grounded && distX > 55 && distX < 155 && creature.hopCooldown <= 0) {
-        creature.hopCooldown = 1.35;
-        creature.lungeTimer = 0.28;
-        for (let i = 0; i < creature.points.length; i++) {
-          if (!mask[i]) continue;
-          creature.points[i].prevX = creature.points[i].x - chaseDir * 370 * subDt;
-          creature.points[i].prevY = creature.points[i].y - -330 * subDt;
-        }
+  for (const rect of solidRects) {
+    // Allow visual overlap with other windows while standing solidly on one window
+    if (standingAppId && rect.appId && rect.appId !== standingAppId) continue;
+    const overlapY = core.y + footOffset - 4 > rect.y && core.y - headOffset + 4 < rect.y + rect.height;
+    if (!overlapY) continue;
+    if (nextX + halfW > rect.x && nextX - halfW < rect.x + rect.width) {
+      if (prevX <= rect.x) {
+        nextX = rect.x - halfW;
+        if (chaseDir === 1) blockedAhead = true;
+        vx = 0;
+      } else if (prevX >= rect.x + rect.width) {
+        nextX = rect.x + rect.width + halfW;
+        if (chaseDir === -1) blockedAhead = true;
+        vx = 0;
       }
     }
+  }
 
-    let anyGrounded = false;
-    const floorY = world.height - TASKBAR_HEIGHT;
-    for (let iter = 0; iter < 4; iter++) {
-      for (const c of creature.constraints) {
-        if (!mask[c.a] || !mask[c.b]) continue;
-        const pA = creature.points[c.a];
-        const pB = creature.points[c.b];
-        const dx = pB.x - pA.x;
-        const dy = pB.y - pA.y;
-        const dist = Math.hypot(dx, dy) || 0.001;
-        const diffC = ((dist - c.length) / dist) * c.stiffness;
-        const ox = clamp(dx * 0.5 * diffC, -4, 4);
-        const oy = clamp(dy * 0.5 * diffC, -4, 4);
-        pA.x += ox;
-        pA.y += oy;
-        pA.prevX += ox * 0.85;
-        pA.prevY += oy * 0.85;
-        pB.x -= ox;
-        pB.y -= oy;
-        pB.prevX -= ox * 0.85;
-        pB.prevY -= oy * 0.85;
-      }
+  // 4. Integrate Y & check floor, window top landing, and window bottom ceiling collision
+  const prevY = core.y;
+  let nextY = core.y + vy * clampedDt;
+  let groundedNow = false;
 
-      for (let i = 0; i < creature.points.length; i++) {
-        if (!mask[i]) continue;
-        const pt = creature.points[i];
-        const r = pt.radius;
-        for (const rect of solidRects) {
-          const res = resolvePointAgainstRect(pt, rect, 0.992);
-          if (res.hitTop) anyGrounded = true;
-        }
-        if (pt.x < 6 + r) {
-          pt.x = 6 + r;
-          if (pt.prevX < pt.x) pt.prevX = pt.x;
-        }
-        if (pt.x > world.width - 6 - r) {
-          pt.x = world.width - 6 - r;
-          if (pt.prevX > pt.x) pt.prevX = pt.x;
-        }
-        if (pt.y < 6 + r) {
-          pt.y = 6 + r;
-          if (pt.prevY < pt.y) pt.prevY = pt.y;
-        }
-        if (pt.y >= floorY - r - 1.5) {
-          if (pt.y > floorY - r) {
-            const vx = pt.x - pt.prevX;
-            pt.y = floorY - r;
-            pt.prevX = pt.x - vx * 0.992;
-            if (pt.y - pt.prevY > 0) pt.prevY = pt.y;
-          }
-          anyGrounded = true;
-        }
-      }
+  if (nextY - headOffset < 8) {
+    nextY = 8 + headOffset;
+    if (vy < 0) vy = 0;
+  }
+
+  for (const rect of solidRects) {
+    const overlapX = nextX + halfW - 2 > rect.x && nextX - halfW + 2 < rect.x + rect.width;
+    if (!overlapX) continue;
+    // Land on top of window when descending
+    if (vy >= 0 && prevY + footOffset <= rect.y + 12 && nextY + footOffset >= rect.y) {
+      nextY = rect.y - footOffset;
+      vy = 0;
+      groundedNow = true;
+    } else if (
+      // Bump head on bottom edge of window when jumping upward from below (skip if standing on another overlapping window)
+      (!standingAppId || !rect.appId || rect.appId === standingAppId) &&
+      vy < 0 &&
+      prevY - headOffset >= rect.y + rect.height - 12 &&
+      nextY - headOffset <= rect.y + rect.height
+    ) {
+      nextY = rect.y + rect.height + headOffset;
+      vy = 0;
     }
-    creature.grounded = anyGrounded;
+  }
+
+  if (nextY + footOffset >= floorY) {
+    nextY = floorY - footOffset;
+    vy = 0;
+    groundedNow = true;
+  }
+
+  creature.grounded = groundedNow;
+
+  // 5. Player-matched grounded jump: jump smoothly onto windows when blocked ahead OR player is higher (never in empty air)
+  const playerHigher = player.points.pelvis.y < core.y - 52;
+  if (creature.grounded && (blockedAhead || playerHigher) && creature.hopCooldown <= 0) {
+    vy = -740;
+    creature.grounded = false;
+    creature.hopCooldown = 0.68;
+  }
+
+  // Store updated pelvis position & velocity
+  core.x = nextX;
+  core.y = nextY;
+  core.prevX = nextX - vx * clampedDt;
+  core.prevY = nextY - vy * clampedDt;
+
+  // 6. Player-grade Alan Becker 2-bone IK animation for all 13 stickman points
+  const solveTwoBone = (
+    rx: number,
+    ry: number,
+    tx: number,
+    ty: number,
+    len1: number,
+    len2: number,
+    bendX: number,
+    bendY: number
+  ) => {
+    const dx = tx - rx;
+    const dy = ty - ry;
+    const rawDist = Math.hypot(dx, dy) || 0.001;
+    const maxDist = len1 + len2 - 0.15;
+    const minDist = Math.max(Math.abs(len1 - len2) + 0.2, (len1 + len2) * 0.34);
+    const dist = clamp(rawDist, minDist, maxDist);
+    const ex = rx + (dx / rawDist) * dist;
+    const ey = ry + (dy / rawDist) * dist;
+    const a = (len1 * len1 - len2 * len2 + dist * dist) / (2 * dist);
+    const h = Math.sqrt(Math.max(0, len1 * len1 - a * a));
+    const mx = rx + (dx / rawDist) * a;
+    const my = ry + (dy / rawDist) * a;
+    const px1 = -dy / rawDist;
+    const py1 = dx / rawDist;
+    const j1x = mx + px1 * h;
+    const j1y = my + py1 * h;
+    const j2x = mx - px1 * h;
+    const j2y = my - py1 * h;
+    const dot1 = (j1x - mx) * bendX + (j1y - my) * bendY;
+    const dot2 = (j2x - mx) * bendX + (j2y - my) * bendY;
+    return dot1 >= dot2 ? { x: j1x, y: j1y, endX: ex, endY: ey } : { x: j2x, y: j2y, endX: ex, endY: ey };
+  };
+
+  const f = creature.facing;
+  const speedRatio = clamp(Math.abs(vx) / Math.max(1, moveSpeed), 0, 1);
+  const isMoving = creature.grounded && Math.abs(vx) > 20;
+  if (isMoving) {
+    creature.inkPhase += Math.abs(vx) * clampedDt * 0.058;
+  }
+  const s = Math.sin(creature.inkPhase);
+  const c = Math.cos(creature.inkPhase);
+  const limpBob = !creature.isComplete && isMoving ? Math.abs(s) * 3.2 : 0;
+  const runFlight = isMoving ? Math.pow(Math.abs(s), 1.35) * 4.5 * speedRatio : 0;
+
+  let spineAngle = f * 0.02;
+  if (creature.swordSwingTimer > 0) {
+    const sp = 1 - clamp(creature.swordSwingTimer / 0.26, 0, 1);
+    spineAngle = sp < 0.28 ? -f * 0.14 * (sp / 0.28) : f * 0.34 * Math.sin(((sp - 0.28) / 0.72) * Math.PI);
+  } else if (isMoving) {
+    spineAngle = f * (0.09 + speedRatio * 0.11);
+  }
+
+  const setPt = (idx: number, x: number, y: number) => {
+    pts[idx].x = x;
+    pts[idx].y = y;
+    pts[idx].prevX = x;
+    pts[idx].prevY = y;
+  };
+
+  // Articulated Spine & Head (matching player proportions & natural forward lean)
+  const pelvisX = core.x;
+  const pelvisY = core.y - runFlight + limpBob;
+  const chestX = pelvisX + Math.sin(spineAngle) * 15;
+  const chestY = pelvisY - Math.cos(spineAngle) * 15;
+  const neckX = chestX + Math.sin(spineAngle * 1.05) * 13;
+  const neckY = chestY - Math.cos(spineAngle * 1.05) * 13;
+  const headX = neckX + Math.sin(spineAngle * 0.82) * 10.5;
+  const headY = neckY - Math.cos(spineAngle * 0.82) * 10.5;
+  setPt(1, chestX, chestY);
+  setPt(2, neckX, neckY);
+  setPt(3, headX, headY);
+
+  // Legs (Alan Becker 2-bone IK run stride / idle / airborne)
+  if (creature.grounded) {
+    if (isMoving) {
+      const strideAmp = 13.0 + speedRatio * 11.0;
+      const lLift = c > 0 ? c * (10 + speedRatio * 6) : 0;
+      const rLift = c < 0 ? -c * (10 + speedRatio * 6) : 0;
+      const lCurl = s < -0.2 ? (-s - 0.2) * 7 * speedRatio : 0;
+      const rCurl = s > 0.2 ? (s - 0.2) * 7 * speedRatio : 0;
+      const lLeg = solveTwoBone(pelvisX, pelvisY, pelvisX + f * (s * strideAmp), pelvisY + 35 - lLift - lCurl, 18, 18, f, 0);
+      const rLeg = solveTwoBone(pelvisX, pelvisY, pelvisX - f * (s * strideAmp), pelvisY + 35 - rLift - rCurl, 18, 18, f, 0);
+      setPt(8, lLeg.x, lLeg.y);
+      setPt(9, lLeg.endX, lLeg.endY);
+      setPt(10, rLeg.x, rLeg.y);
+      setPt(11, rLeg.endX, rLeg.endY);
+    } else {
+      const lLeg = solveTwoBone(pelvisX, pelvisY, pelvisX - f * 4.5, pelvisY + 35.5, 18, 18, f, 0);
+      const rLeg = solveTwoBone(pelvisX, pelvisY, pelvisX + f * 4.5, pelvisY + 35.5, 18, 18, f, 0);
+      setPt(8, lLeg.x, lLeg.y);
+      setPt(9, lLeg.endX, lLeg.endY);
+      setPt(10, rLeg.x, rLeg.y);
+      setPt(11, rLeg.endX, rLeg.endY);
+    }
+  } else {
+    const lLeg = solveTwoBone(pelvisX, pelvisY, pelvisX + f * 7.5, pelvisY + 31.5, 18, 18, f, 0);
+    const rLeg = solveTwoBone(pelvisX, pelvisY, pelvisX - f * 6.5, pelvisY + 32.5, 18, 18, f, 0);
+    setPt(8, lLeg.x, lLeg.y);
+    setPt(9, lLeg.endX, lLeg.endY);
+    setPt(10, rLeg.x, rLeg.y);
+    setPt(11, rLeg.endX, rLeg.endY);
+  }
+
+  // Arms & Sword (2-bone IK matching player's fluid arm swing & slash arc)
+  const armAmp = isMoving ? 12 + speedRatio * 7 : 0;
+  const offHandX = neckX - f * (isMoving ? s * armAmp + 1.5 : 5.5);
+  const offHandY = neckY + (isMoving ? 15.5 + s * 4.8 * speedRatio : 19.5);
+  const offArm = solveTwoBone(neckX, neckY, offHandX, offHandY, 13.5, 13.5, -f, 0.72);
+  setPt(4, offArm.x, offArm.y);
+  setPt(5, offArm.endX, offArm.endY);
+
+  if (creature.swordSwingTimer > 0) {
+    const sp = 1 - clamp(creature.swordSwingTimer / 0.26, 0, 1);
+    const swingAngle = -1.35 + sp * 2.55;
+    const handX = neckX + f * (9 + Math.cos(swingAngle) * 14);
+    const handY = neckY + 5 + Math.sin(swingAngle) * 14;
+    const swArm = solveTwoBone(neckX, neckY, handX, handY, 13.5, 13.5, -f, 0.45);
+    setPt(6, swArm.x, swArm.y);
+    setPt(7, swArm.endX, swArm.endY);
+    setPt(12, swArm.endX + f * Math.cos(swingAngle) * 31, swArm.endY + Math.sin(swingAngle) * 31);
+  } else {
+    const swHandX = neckX + f * (isMoving ? s * armAmp + 2.5 : 8.5);
+    const swHandY = neckY + (isMoving ? 15.5 - s * 4.8 * speedRatio : 17.5);
+    const swArm = solveTwoBone(neckX, neckY, swHandX, swHandY, 13.5, 13.5, -f, 0.72);
+    setPt(6, swArm.x, swArm.y);
+    setPt(7, swArm.endX, swArm.endY);
+    setPt(12, swArm.endX + f * 22, swArm.endY - 19);
   }
 
   // Player melee / sword / dash attacks hitting the creature
@@ -1211,15 +1238,26 @@ export function stepCursorAndCreatures(
     cursor.grabHoldTime += clampedDt;
     player.cursorGrabbed = true;
 
-    const liftY = clamp(cursor.throwTargetY, 70, world.height - TASKBAR_HEIGHT - 120);
-    steerCursorToward(cursor, cursor.throwTargetX, liftY, world, clampedDt, 690, 3200);
+    const liftY = clamp(world.height * 0.22, 65, world.height - TASKBAR_HEIGHT - 220);
+    // First lift straight up swiftly so the player clears the floor immediately and dangles upside-down cleanly
+    const isInitialLift = cursor.grabHoldTime < 0.28;
+    const targetX = isInitialLift ? cursor.x : cursor.throwTargetX;
+    steerCursorToward(
+      cursor,
+      targetX,
+      liftY,
+      world,
+      clampedDt,
+      isInitialLift ? 1280 : 780,
+      isInitialLift ? 6800 : 3600
+    );
 
     const grabbedPt = player.points[cursor.grabbedLimb];
-    const pullDx = clamp(cursor.x - grabbedPt.x, -26, 26);
-    const pullDy = clamp(cursor.y - grabbedPt.y, -26, 26);
+    const pullDx = clamp(cursor.x - grabbedPt.x, -44, 44);
+    const pullDy = clamp(cursor.y - grabbedPt.y, -48, 48);
     const allKeys = Object.keys(player.points) as Array<keyof typeof player.points>;
     for (const k of allKeys) {
-      const weight = k === cursor.grabbedLimb ? 0.92 : 0.72;
+      const weight = k === cursor.grabbedLimb ? 0.94 : 0.78;
       player.points[k].x += pullDx * weight;
       player.points[k].y += pullDy * weight;
       player.points[k].prevX = player.points[k].x;
@@ -1227,11 +1265,14 @@ export function stepCursorAndCreatures(
     }
     resolveStickmanWorldNow(player, world, clampedDt);
 
-    if (cursor.grabHoldTime >= 0.44) {
+    if (cursor.grabHoldTime >= 0.62) {
       const throwDir = cursor.throwTargetX >= pPelvis.x ? 1 : -1;
-      const throwVx = throwDir * 720;
-      const throwVy = -420;
-      launchStickmanWithVelocity(player, throwVx, throwVy, clampedDt, true);
+      const throwVx = throwDir * 420;
+      // Zero vertical velocity on release so the player does not inherit cursor speed and falls naturally
+      launchStickmanWithVelocity(player, throwVx, 0, clampedDt, false);
+      for (const k of allKeys) {
+        player.points[k].prevY = player.points[k].y;
+      }
       player.cursorGrabbed = false;
       addClickRipple(cursor, cursor.x, cursor.y, '#EF4444');
       events.threwPlayer = true;
@@ -1482,10 +1523,7 @@ export function stepCursorAndCreatures(
         const { cx, cy } = getPaintCanvasCenter(paint);
         const dist = steerCursorToward(cursor, cx, cy, world, clampedDt, 900, 4000);
         if (dist < 22) {
-          const nextKind: DrawnCreatureKind =
-            cursor.preferredDrawKind === 'blackSwordsman' ? 'inkHound' : 'blackSwordsman';
-          const drawKind: DrawnCreatureKind =
-            creatures.length === 0 && Math.random() < 0.55 ? 'blackSwordsman' : nextKind;
+          const drawKind: DrawnCreatureKind = 'blackSwordsman';
           const creature = createSketchCreatureInPaint(paint, drawKind);
           creatures.push(creature);
           cursor.activeCreatureId = creature.id;
@@ -1632,34 +1670,59 @@ export function stepCursorAndCreatures(
   if (canUseSwordCtrl) {
     if (!player.hasSword) {
       player.swordThrowAiming = false;
-      if (swordCtrl.pressed && !(player.swordPickupReach && player.swordPickupReach.active)) {
-        let bestIdx = -1;
-        let bestDist = 64;
-        const footMidX = (player.points.lFoot.x + player.points.rFoot.x) * 0.5;
-        const footMidY = Math.max(player.points.lFoot.y, player.points.rFoot.y);
+      if (!player.swordPickupReach || !player.swordPickupReach.active) {
+        // 1. Mid-air catch: if a rebounding/falling sword passes right through the player's reach in mid-air, catch it immediately
+        const pChest = player.points.chest;
+        let caughtAirIdx = -1;
         for (let i = 0; i < cursor.droppedSwords.length; i++) {
           const sw = cursor.droppedSwords[i];
-          const dPelvis = Math.hypot(sw.x - pPelvis.x, sw.y - (pPelvis.y + 8));
-          const dFoot = Math.hypot(sw.x - footMidX, sw.y - footMidY);
-          const d = Math.min(dPelvis, dFoot);
-          if (d < bestDist) {
-            bestDist = d;
-            bestIdx = i;
+          if (sw.grounded || sw.thrownByPlayer) continue;
+          const dChest = Math.hypot(sw.x - pChest.x, sw.y - pChest.y);
+          const dPelvis = Math.hypot(sw.x - pPelvis.x, sw.y - pPelvis.y);
+          const minD = Math.min(dChest, dPelvis);
+          if (minD < 44 || (swordCtrl.pressed && minD < 92)) {
+            caughtAirIdx = i;
+            break;
           }
         }
-        if (bestIdx >= 0) {
-          const picked = cursor.droppedSwords[bestIdx];
-          player.facing = picked.x >= pPelvis.x ? 1 : -1;
-          player.swordPickupReach = {
-            active: true,
-            swordId: picked.id,
-            side: picked.x >= pPelvis.x ? 'right' : 'left',
-            targetX: picked.x,
-            targetY: picked.y,
-            elapsed: 0,
-            duration: 0.22,
-            picked: false,
-          };
+        if (caughtAirIdx >= 0) {
+          const caught = cursor.droppedSwords[caughtAirIdx];
+          player.facing = caught.x >= pPelvis.x ? 1 : -1;
+          player.hasSword = true;
+          events.pickedUpSword = true;
+          events.impactX = caught.x;
+          events.impactY = caught.y;
+          cursor.droppedSwords.splice(caughtAirIdx, 1);
+        } else if (swordCtrl.pressed) {
+          // 2. Grounded sword pickup with bend-and-reach animation
+          let bestIdx = -1;
+          let bestDist = 64;
+          const footMidX = (player.points.lFoot.x + player.points.rFoot.x) * 0.5;
+          const footMidY = Math.max(player.points.lFoot.y, player.points.rFoot.y);
+          for (let i = 0; i < cursor.droppedSwords.length; i++) {
+            const sw = cursor.droppedSwords[i];
+            const dPelvis = Math.hypot(sw.x - pPelvis.x, sw.y - (pPelvis.y + 8));
+            const dFoot = Math.hypot(sw.x - footMidX, sw.y - footMidY);
+            const d = Math.min(dPelvis, dFoot);
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = i;
+            }
+          }
+          if (bestIdx >= 0) {
+            const picked = cursor.droppedSwords[bestIdx];
+            player.facing = picked.x >= pPelvis.x ? 1 : -1;
+            player.swordPickupReach = {
+              active: true,
+              swordId: picked.id,
+              side: picked.x >= pPelvis.x ? 'right' : 'left',
+              targetX: picked.x,
+              targetY: picked.y,
+              elapsed: 0,
+              duration: 0.22,
+              picked: false,
+            };
+          }
         }
       }
     } else {
@@ -1777,7 +1840,47 @@ export function stepCursorAndCreatures(
       }
       sw.angle += (sw.vx >= 0 ? 1 : -1) * (isThrown ? 18 : 4) * clampedDt;
 
-      // Thrown sword hits active creatures
+      // Thrown sword hitting ANY open/opening window's Close (X) button closes it identically to the player pressing X
+      if (sw.thrownByPlayer) {
+        let closedWindow = false;
+        for (const app of world.apps) {
+          if (app.status !== 'open' && app.status !== 'opening') continue;
+          const cb = app.closeButtonRect;
+          const closeX = cb.width > 0 ? cb.x + cb.width * 0.5 : app.currentRect.x + app.currentRect.width - 15;
+          const closeY = cb.height > 0 ? cb.y + cb.height * 0.5 : app.currentRect.y + 13;
+          if (Math.hypot(sw.x - closeX, sw.y - closeY) <= 30) {
+            if (closeAppFromStickman(world, app.id)) {
+              addClickRipple(cursor, closeX, closeY, '#EF4444');
+              events.impactX = closeX;
+              events.impactY = closeY;
+              // If Paint window was closed while drawing an enemy, immediately interrupt & release partial enemy
+              if (app.id === 'paint' && (cursor.mode === 'drawing' || cursor.mode === 'drawMoveToPaint')) {
+                const activeDrawing = creatures.find(
+                  (c) => c.id === cursor.activeCreatureId && c.status === 'drawing'
+                );
+                if (activeDrawing) {
+                  awakenDrawnCreature(activeDrawing, player);
+                }
+                cursor.activeCreatureId = null;
+                cursor.mode = 'stalk';
+                cursor.visual = 'pointer';
+                cursor.decisionCooldown = 0.6;
+              }
+              closedWindow = true;
+              break;
+            }
+          }
+        }
+        if (closedWindow) {
+          // Keep the sword in the world so it drops naturally under gravity and remains pickable
+          sw.vx = -sw.vx * 0.22;
+          sw.vy = -110;
+          sw.thrownByPlayer = false;
+          sw.hitCooldown = 0.25;
+        }
+      }
+
+      // Thrown sword hits active creatures -> deals damage & consumes the sword
       if (sw.thrownByPlayer && (sw.hitCooldown ?? 0) <= 0) {
         let hitSomething = false;
         for (let ci = creatures.length - 1; ci >= 0; ci--) {
@@ -1819,13 +1922,13 @@ export function stepCursorAndCreatures(
               }
               creatures.splice(ci, 1);
             }
-            sw.vx = -sw.vx * 0.35;
-            sw.vy = -200;
-            sw.thrownByPlayer = false;
-            sw.hitCooldown = 0.25;
             hitSomething = true;
             break;
           }
+        }
+        if (hitSomething) {
+          cursor.droppedSwords.splice(i, 1);
+          continue;
         }
 
         // Thrown sword hitting Cursor directly (does NOT interrupt drawing inside Paint)

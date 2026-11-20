@@ -1,14 +1,31 @@
 import React from 'react';
 import { Monitor, Smartphone, Play } from 'lucide-react';
 
+export type PlayableCharacterId = 'orange' | 'blue' | 'fluid';
+
 interface TitleOverlayProps {
   showTouchControls: boolean;
+  selectedCharacter: PlayableCharacterId;
+  onSelectCharacter: (char: PlayableCharacterId) => void;
   onToggleTouchControls: (enabled: boolean) => void;
   onStart: () => void;
 }
 
+const CHARACTER_OPTIONS: Array<{
+  id: PlayableCharacterId;
+  label: string;
+  color: string;
+  ring: string;
+}> = [
+  { id: 'orange', label: 'البرتقالي', color: '#FF6B2B', ring: 'border-orange-400 bg-orange-500/20 text-orange-100' },
+  { id: 'blue', label: 'الأزرق', color: '#38BDF8', ring: 'border-sky-400 bg-sky-500/20 text-sky-100' },
+  { id: 'fluid', label: 'Fluid Stick', color: '#10B981', ring: 'border-emerald-400 bg-emerald-500/20 text-emerald-100' },
+];
+
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   showTouchControls,
+  selectedCharacter,
+  onSelectCharacter,
   onToggleTouchControls,
   onStart,
 }) => {
@@ -22,14 +39,14 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
       {/* Center Negative-Space Title Lockup */}
       <div
-        className="pointer-events-auto w-full max-w-lg rounded-xl border border-slate-700/80 px-7 py-7 text-center shadow-2xl"
+        className="pointer-events-auto w-full max-w-lg rounded-xl border border-slate-700/80 px-7 py-6 text-center shadow-2xl"
         style={{ backgroundColor: 'rgba(13, 22, 38, 0.92)' }}
       >
         {/* Custom SVG Emblem: Stickman leaping across OS Window frame */}
-        <div className="mx-auto mb-4 flex justify-center">
+        <div className="mx-auto mb-3 flex justify-center">
           <svg
             viewBox="0 0 120 68"
-            className="h-16 w-28"
+            className="h-14 w-24"
             aria-hidden="true"
           >
             {/* Mini OS window frame */}
@@ -70,12 +87,49 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-50">
           StickOS
         </h1>
-        <p className="mt-2 text-sm sm:text-base text-slate-300 leading-relaxed">
+        <p className="mt-1.5 text-sm text-slate-300 leading-relaxed">
           نموذج أولي تفاعلي بفيزياء النقاط المترابطة داخل سطح مكتب نظام التشغيل
         </p>
 
+        {/* Character Selection Before Starting */}
+        <div className="mt-5">
+          <p className="mb-2 text-xs font-semibold text-slate-400 text-center">
+            اختر الشخصية التي تتحكم بها
+          </p>
+          <div
+            className="grid grid-cols-3 gap-2"
+            role="radiogroup"
+            aria-label="اختيار الشخصية"
+          >
+            {CHARACTER_OPTIONS.map((opt) => {
+              const active = selectedCharacter === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => onSelectCharacter(opt.id)}
+                  className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2.5 text-xs font-bold transition-all cursor-pointer ${
+                    active
+                      ? opt.ring
+                      : 'border-slate-700/80 bg-slate-900/70 text-slate-300 hover:border-slate-500 hover:text-white'
+                  }`}
+                >
+                  <span
+                    className="h-3.5 w-3.5 rounded-full border-2 border-slate-950 shadow-sm"
+                    style={{ backgroundColor: opt.color }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Touch Controls Preference Before Starting */}
-        <div className="mt-6 text-right">
+        <div className="mt-4 text-right">
           <p className="mb-2 text-xs font-semibold text-slate-400 text-center">
             وضع أزرار التحكم على الشاشة
           </p>
@@ -89,7 +143,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               type="button"
               onClick={() => onToggleTouchControls(false)}
               aria-pressed={!showTouchControls}
-              className={`flex items-center justify-center gap-2 rounded-md px-3 py-2.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              className={`flex items-center justify-center gap-2 rounded-md px-3 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                 !showTouchControls
                   ? 'bg-slate-100 text-slate-900 shadow-sm'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
@@ -102,7 +156,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               type="button"
               onClick={() => onToggleTouchControls(true)}
               aria-pressed={showTouchControls}
-              className={`flex items-center justify-center gap-2 rounded-md px-3 py-2.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              className={`flex items-center justify-center gap-2 rounded-md px-3 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                 showTouchControls
                   ? 'bg-sky-500 text-slate-950 shadow-sm'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
@@ -115,12 +169,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         </div>
 
         {/* Primary Start Action */}
-        <div className="mt-6">
+        <div className="mt-5">
           <button
             type="button"
             data-start="true"
             onClick={onStart}
-            className="inline-flex w-full items-center justify-center gap-2.5 rounded-lg bg-[#FF6B2B] px-6 py-3.5 text-base font-bold text-slate-950 shadow-lg transition-transform hover:bg-[#ff7e47] active:scale-[0.98] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-400"
+            className="inline-flex w-full items-center justify-center gap-2.5 rounded-lg bg-[#FF6B2B] px-6 py-3 text-base font-bold text-slate-950 shadow-lg transition-transform hover:bg-[#ff7e47] active:scale-[0.98] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-400"
           >
             <Play className="h-5 w-5 fill-current" />
             <span>بدء اللعب</span>
