@@ -169,9 +169,142 @@ export function getCursorStrokePosition(
 
 export function createSketchCreatureInPaint(
   paintApp: TaskbarApp,
-  _kind: DrawnCreatureKind = 'blackSwordsman'
+  kind: DrawnCreatureKind = 'blackSwordsman'
 ): DrawnCreatureState {
   const { cx, cy, scale } = getPaintCanvasCenter(paintApp);
+
+  if (kind === 'inkHound') {
+    // Sketched Ink Hound (4-legged animal enemy, takes longer to draw than Black Swordsman)
+    const rawOffsets: Array<{ dx: number; dy: number; r: number }> = [
+      { dx: -16, dy: 4, r: 5.0 }, // 0: rearHip
+      { dx: 0, dy: 2, r: 5.2 }, // 1: midSpine
+      { dx: 16, dy: 1, r: 5.2 }, // 2: chest
+      { dx: 27, dy: -8, r: 7.5 }, // 3: head
+      { dx: 39, dy: -6, r: 4.0 }, // 4: snout
+      { dx: 24, dy: -20, r: 3.5 }, // 5: ear
+      { dx: -28, dy: -4, r: 3.8 }, // 6: tailMid
+      { dx: -38, dy: -12, r: 3.2 }, // 7: tailTip
+      { dx: -21, dy: 24, r: 4.2 }, // 8: backPawL
+      { dx: -11, dy: 24, r: 4.2 }, // 9: backPawR
+      { dx: 12, dy: 24, r: 4.2 }, // 10: frontPawL
+      { dx: 22, dy: 24, r: 4.2 }, // 11: frontPawR
+    ];
+
+    const localOffsets = rawOffsets.map((o) => ({ dx: o.dx * scale, dy: o.dy * scale }));
+    const points = rawOffsets.map((o, idx) =>
+      makeCreaturePoint(cx + localOffsets[idx].dx, cy + localOffsets[idx].dy, o.r)
+    );
+
+    const steps: DrawnCreatureStep[] = [
+      {
+        kind: 'circle',
+        label: 'head',
+        addPoints: [3],
+        segments: [],
+        circlePointIndex: 3,
+        circleRadius: 7.5 * scale,
+        strokeDuration: 0.48,
+      },
+      {
+        kind: 'polyline',
+        label: 'ear',
+        addPoints: [5, 4],
+        tracePoints: [3, 5, 3, 4],
+        segments: [
+          { a: 3, b: 5 },
+          { a: 3, b: 4 },
+        ],
+        strokeDuration: 0.48,
+      },
+      {
+        kind: 'polyline',
+        label: 'spine',
+        addPoints: [2, 1, 0],
+        tracePoints: [3, 2, 1, 0],
+        segments: [
+          { a: 3, b: 2 },
+          { a: 2, b: 1 },
+          { a: 1, b: 0 },
+        ],
+        strokeDuration: 0.56,
+      },
+      {
+        kind: 'polyline',
+        label: 'tail',
+        addPoints: [6, 7],
+        tracePoints: [0, 6, 7],
+        segments: [
+          { a: 0, b: 6 },
+          { a: 6, b: 7 },
+        ],
+        strokeDuration: 0.52,
+      },
+      {
+        kind: 'polyline',
+        label: 'legL',
+        addPoints: [8],
+        tracePoints: [0, 8],
+        segments: [{ a: 0, b: 8 }],
+        strokeDuration: 0.46,
+      },
+      {
+        kind: 'polyline',
+        label: 'legR',
+        addPoints: [9],
+        tracePoints: [0, 9],
+        segments: [{ a: 0, b: 9 }],
+        strokeDuration: 0.46,
+      },
+      {
+        kind: 'polyline',
+        label: 'armL',
+        addPoints: [10],
+        tracePoints: [2, 10],
+        segments: [{ a: 2, b: 10 }],
+        strokeDuration: 0.46,
+      },
+      {
+        kind: 'polyline',
+        label: 'armR',
+        addPoints: [11],
+        tracePoints: [2, 11],
+        segments: [{ a: 2, b: 11 }],
+        strokeDuration: 0.48,
+      },
+    ];
+
+    const mask = new Array<boolean>(points.length).fill(false);
+    return {
+      id: nextCreatureId++,
+      kind: 'inkHound',
+      status: 'drawing',
+      points,
+      localOffsets,
+      constraints: [],
+      steps,
+      completedSteps: 0,
+      stepProgress: 0,
+      drawnPointCount: 0,
+      drawnPointMask: mask,
+      drawnSegments: [],
+      headPointIndex: 3,
+      headProgress: 0,
+      hasSword: false,
+      isComplete: false,
+      color: '#1E293B',
+      facing: 1,
+      grounded: false,
+      hopCooldown: 0.5,
+      attackCooldown: 0.45,
+      swordSwingTimer: 0,
+      lungeTimer: 0,
+      hitFlash: 0,
+      hp: 130,
+      maxHp: 130,
+      activeTime: 0,
+      inkPhase: 0,
+    };
+  }
 
   // Black Swordsman Stickman (12-point human structure + Black Sword = 13 points)
   const rawOffsets: Array<{ dx: number; dy: number; r: number }> = [
@@ -607,6 +740,21 @@ function stepActiveDrawnCreature(
           p0.prevY -= lift * 0.45;
         }
       }
+      // Smooth alternating leg stride when chasing on ground
+      if (creature.grounded && mask[0] && mask[8] && mask[9] && mask[10] && mask[11]) {
+        const stride = Math.sin(creature.inkPhase * 7.5);
+        const p0 = creature.points[0];
+        const lFoot = creature.points[9];
+        const rFoot = creature.points[11];
+        const lKnee = creature.points[8];
+        const rKnee = creature.points[10];
+        const lTargetX = p0.x + chaseDir * (stride * 13);
+        const rTargetX = p0.x - chaseDir * (stride * 13);
+        lFoot.x += (lTargetX - lFoot.x) * 0.16;
+        rFoot.x += (rTargetX - rFoot.x) * 0.16;
+        lKnee.x += ((p0.x + lFoot.x) * 0.5 + chaseDir * 4 - lKnee.x) * 0.16;
+        rKnee.x += ((p0.x + rFoot.x) * 0.5 + chaseDir * 4 - rKnee.x) * 0.16;
+      }
       if (creature.hasSword && mask[7] && mask[12]) {
         const hand = creature.points[7];
         const tip = creature.points[12];
@@ -620,6 +768,61 @@ function stepActiveDrawnCreature(
         tip.y += (ty - tip.y) * 0.38;
         tip.prevX = tip.x;
         tip.prevY = tip.y;
+      }
+    } else if (creature.kind === 'inkHound') {
+      // Maintain sleek horizontal quadruped posture, galloping paws, and wagging tail
+      const p0 = creature.points[0]; // rearHip
+      const p1 = creature.points[1]; // midSpine
+      const p2 = creature.points[2]; // chest
+      const p3 = creature.points[3]; // head
+
+      if (mask[0] && mask[1] && mask[2]) {
+        const midX = p1.x;
+        const midY = p1.y;
+        p0.x += (midX - chaseDir * 16 - p0.x) * 0.18;
+        p0.y += (midY + 1 - p0.y) * 0.18;
+        p2.x += (midX + chaseDir * 16 - p2.x) * 0.18;
+        p2.y += (midY - 1 - p2.y) * 0.18;
+      }
+      if (mask[2] && mask[3]) {
+        p3.x += (p2.x + chaseDir * 11 - p3.x) * 0.2;
+        p3.y += (p2.y - 9 - p3.y) * 0.2;
+      }
+      if (mask[3] && mask[4]) {
+        creature.points[4].x += (p3.x + chaseDir * 12 - creature.points[4].x) * 0.28;
+        creature.points[4].y += (p3.y + 2 - creature.points[4].y) * 0.28;
+      }
+      if (mask[3] && mask[5]) {
+        creature.points[5].x += (p3.x - chaseDir * 3 - creature.points[5].x) * 0.28;
+        creature.points[5].y += (p3.y - 11 - creature.points[5].y) * 0.28;
+      }
+      if (mask[0] && mask[6] && mask[7]) {
+        const wag = Math.sin(creature.inkPhase * 11) * 5;
+        creature.points[6].x += (p0.x - chaseDir * 12 - creature.points[6].x) * 0.22;
+        creature.points[6].y += (p0.y - 7 + wag * 0.5 - creature.points[6].y) * 0.22;
+        creature.points[7].x += (p0.x - chaseDir * 22 - creature.points[7].x) * 0.22;
+        creature.points[7].y += (p0.y - 14 + wag - creature.points[7].y) * 0.22;
+      }
+      // Galloping 4-legged stride & pounce leap toward player
+      const gallop = Math.sin(creature.inkPhase * 9.5);
+      if (mask[0] && mask[8] && mask[9]) {
+        creature.points[8].x += (p0.x + chaseDir * (gallop * 10 - 4) - creature.points[8].x) * 0.18;
+        creature.points[9].x += (p0.x - chaseDir * (gallop * 10 - 4) - creature.points[9].x) * 0.18;
+      }
+      if (mask[2] && mask[10] && mask[11]) {
+        creature.points[10].x += (p2.x - chaseDir * (gallop * 11 - 4) - creature.points[10].x) * 0.18;
+        creature.points[11].x += (p2.x + chaseDir * (gallop * 11 - 4) - creature.points[11].x) * 0.18;
+      }
+      // Distinct pounce attack when in mid-range
+      const distX = Math.abs(player.points.pelvis.x - p1.x);
+      if (creature.grounded && distX > 55 && distX < 155 && creature.hopCooldown <= 0) {
+        creature.hopCooldown = 1.35;
+        creature.lungeTimer = 0.28;
+        for (let i = 0; i < creature.points.length; i++) {
+          if (!mask[i]) continue;
+          creature.points[i].prevX = creature.points[i].x - chaseDir * 370 * subDt;
+          creature.points[i].prevY = creature.points[i].y - -330 * subDt;
+        }
       }
     }
 
@@ -901,8 +1104,8 @@ export function stepCursorAndCreatures(
       if (isPlayerNearStartTrapZone(world, player) && cursor.startTrapCooldown <= 0) {
         cursor.mode = 'openStartTrap';
         cursor.modeTimer = 0;
-      } else if (edgeCheck.nearEdge && smashWindow && cursor.windowCooldown <= 0) {
-        // 2. Prioritize smashing & crushing player against screen edge with an open window
+      } else if (edgeCheck.nearEdge && smashWindow && cursor.windowCooldown <= 0 && Math.random() < 0.48) {
+        // 2. With a controlled chance, grab an open window to crush player near screen edge
         cursor.mode = 'windowGrab';
         cursor.targetAppId = smashWindow.id;
         cursor.modeTimer = 0;
@@ -914,11 +1117,6 @@ export function stepCursorAndCreatures(
         // 3. Draw a live Black Swordsman step-by-step inside Paint
         cursor.mode = 'drawMoveToPaint';
         cursor.targetAppId = 'paint';
-        cursor.modeTimer = 0;
-      } else if (smashWindow && cursor.windowCooldown <= 0 && Math.random() < 0.45) {
-        // 4. Grab open window's titlebar and swing it at player
-        cursor.mode = 'windowGrab';
-        cursor.targetAppId = smashWindow.id;
         cursor.modeTimer = 0;
       } else if (cursor.grabCooldown <= 0 && !player.cursorGrabbed) {
         // 5. Swoop down to grab player's legs and throw them
@@ -1058,19 +1256,19 @@ export function stepCursorAndCreatures(
       const dist = steerCursorToward(cursor, gripX, gripY, world, clampedDt, 780, 3600);
       if (dist < 24) {
         const edgeCheck = isPlayerNearWindowEdgeTrap(world, player);
-        const winCx = app.currentRect.x + app.currentRect.width * 0.5;
-        cursor.smashDirection = edgeCheck.nearEdge
-          ? edgeCheck.edgeSide
-          : pPelvis.x < winCx
-            ? -1
-            : 1;
-        cursor.smashCount = 0;
-        cursor.smashMaxRepeats = edgeCheck.nearEdge ? 4 : 2;
-        cursor.smashCooldown = 0;
-        cursor.mode = 'windowSmash';
-        cursor.visual = 'grab';
-        cursor.modeTimer = 0;
-        addClickRipple(cursor, gripX, gripY, app.accent);
+        if (!edgeCheck.nearEdge) {
+          cursor.mode = 'stalk';
+          cursor.decisionCooldown = 0.5;
+        } else {
+          cursor.smashDirection = edgeCheck.edgeSide;
+          cursor.smashCount = 0;
+          cursor.smashMaxRepeats = 3;
+          cursor.smashCooldown = 0;
+          cursor.mode = 'windowSmash';
+          cursor.visual = 'grab';
+          cursor.modeTimer = 0;
+          addClickRipple(cursor, gripX, gripY, app.accent);
+        }
       } else if (cursor.modeTimer > 2.2) {
         cursor.mode = 'stalk';
         cursor.decisionCooldown = 0.5;
@@ -1127,46 +1325,23 @@ export function stepCursorAndCreatures(
       const isPinnedAtEdge =
         (dir === -1 && touchingLeftScreenEdge) || (dir === 1 && touchingRightScreenEdge);
 
-      if (vertAligned && attackFaceDist < 24 && cursor.smashCooldown <= 0) {
+      if (vertAligned && attackFaceDist < 24 && cursor.smashCooldown <= 0 && isPinnedAtEdge) {
         cursor.smashCooldown = 0.25;
         cursor.smashCount += 1;
-
-        if (isPinnedAtEdge) {
-          player.squashX = 0.62;
-          player.squashY = 1.36;
-          if (player.invulnTimer <= 0) {
-            player.hp = Math.max(0, player.hp - 12);
-            player.hurtTimer = 0.22;
-            player.hurtFlash = 1.0;
-            player.invulnTimer = 0.42;
-          }
-          events.crushedAtEdge = true;
-          events.impactX = pPelvis.x;
-          events.impactY = pPelvis.y;
-          addClickRipple(cursor, pPelvis.x, pPelvis.y, '#EF4444');
-          cursor.mode = 'windowWindup';
-          cursor.modeTimer = 0;
-        } else if (Math.abs(moveRes.dx) > 1.2) {
-          launchStickmanWithVelocity(player, dir * 420, -220, clampedDt, false);
-          if (player.invulnTimer <= 0) {
-            player.hp = Math.max(0, player.hp - 6);
-            player.hurtTimer = 0.16;
-            player.hurtFlash = 0.85;
-            player.invulnTimer = 0.35;
-          }
-          events.smashedPlayer = true;
-          events.impactX = pPelvis.x;
-          events.impactY = pPelvis.y;
-          if (cursor.smashCount >= cursor.smashMaxRepeats) {
-            cursor.mode = 'stalk';
-            cursor.visual = 'pointer';
-            cursor.windowCooldown = 3.5;
-            cursor.decisionCooldown = 0.9;
-          } else {
-            cursor.mode = 'windowWindup';
-            cursor.modeTimer = 0;
-          }
+        player.squashX = 0.62;
+        player.squashY = 1.36;
+        if (player.invulnTimer <= 0) {
+          player.hp = Math.max(0, player.hp - 12);
+          player.hurtTimer = 0.22;
+          player.hurtFlash = 1.0;
+          player.invulnTimer = 0.42;
         }
+        events.crushedAtEdge = true;
+        events.impactX = pPelvis.x;
+        events.impactY = pPelvis.y;
+        addClickRipple(cursor, pPelvis.x, pPelvis.y, '#EF4444');
+        cursor.mode = 'windowWindup';
+        cursor.modeTimer = 0;
       } else if (
         cursor.modeTimer > 1.35 ||
         (Math.abs(moveRes.dx) < 0.2 && cursor.modeTimer > 0.32)
@@ -1216,6 +1391,53 @@ export function stepCursorAndCreatures(
         }
       }
     }
+  } else if (cursor.mode === 'clearPaintBlocker') {
+    const paint = world.apps.find((a) => a.id === 'paint');
+    const blocker = world.apps.find((a) => a.id === cursor.targetAppId);
+    if (!paint || paint.status !== 'open' || !blocker || blocker.status !== 'open') {
+      cursor.mode = 'drawMoveToPaint';
+      cursor.targetAppId = 'paint';
+      cursor.modeTimer = 0;
+    } else {
+      const pr = paint.currentRect;
+      const br = blocker.currentRect;
+      const stillOverlaps =
+        br.x < pr.x + pr.width + 12 &&
+        br.x + br.width > pr.x - 12 &&
+        br.y < pr.y + pr.height + 12 &&
+        br.y + br.height > pr.y - 12;
+
+      if (!stillOverlaps || cursor.modeTimer > 1.6) {
+        cursor.visual = 'pointer';
+        cursor.mode = 'drawMoveToPaint';
+        cursor.targetAppId = 'paint';
+        cursor.modeTimer = 0;
+      } else {
+        const gripX = br.x + br.width * 0.5;
+        const gripY = br.y + WINDOW_TITLEBAR_HEIGHT * 0.5;
+        const distToGrip = Math.hypot(cursor.x - gripX, cursor.y - gripY);
+        if (cursor.visual !== 'grab' && distToGrip > 26) {
+          cursor.visual = 'pointer';
+          steerCursorToward(cursor, gripX, gripY, world, clampedDt, 880, 3800);
+        } else {
+          if (cursor.visual !== 'grab') {
+            cursor.visual = 'grab';
+            addClickRipple(cursor, gripX, gripY, blocker.accent);
+          }
+          // Drag blocker to whichever side of Paint has more free space
+          const spaceLeft = pr.x;
+          const spaceRight = world.width - (pr.x + pr.width);
+          const targetX =
+            spaceLeft >= spaceRight
+              ? Math.max(12, pr.x - br.width - 24)
+              : Math.min(world.width - br.width - 12, pr.x + pr.width + 24);
+          moveWindowByCursor(world, blocker.id, targetX, br.y, clampedDt, 760);
+          cursor.x = blocker.currentRect.x + blocker.currentRect.width * 0.5;
+          cursor.y = blocker.currentRect.y + WINDOW_TITLEBAR_HEIGHT * 0.5;
+          resolveStickmanWorldNow(player, world, clampedDt);
+        }
+      }
+    }
   } else if (cursor.mode === 'drawMoveToPaint') {
     const paint = world.apps.find((a) => a.id === 'paint')!;
     if (paint.status === 'closed' || paint.status === 'minimized') {
@@ -1239,20 +1461,42 @@ export function stepCursorAndCreatures(
       steerCursorToward(cursor, cx, cy, world, clampedDt, 880, 3800);
       cursor.modeTimer = 0;
     } else if (paint.status === 'open') {
-      cursor.visual = 'pen';
-      const { cx, cy } = getPaintCanvasCenter(paint);
-      const dist = steerCursorToward(cursor, cx, cy, world, clampedDt, 900, 4000);
-      if (dist < 22) {
-        const creature = createSketchCreatureInPaint(paint, 'blackSwordsman');
-        creatures.push(creature);
-        cursor.activeCreatureId = creature.id;
-        cursor.preferredDrawKind = 'blackSwordsman';
-        cursor.mode = 'drawing';
+      const pr = paint.currentRect;
+      const blocker = world.apps.find((other) => {
+        if (other.id === 'paint' || other.status !== 'open') return false;
+        const br = other.currentRect;
+        return (
+          br.x < pr.x + pr.width + 8 &&
+          br.x + br.width > pr.x - 8 &&
+          br.y < pr.y + pr.height + 8 &&
+          br.y + br.height > pr.y - 8
+        );
+      });
+      if (blocker) {
+        cursor.mode = 'clearPaintBlocker';
+        cursor.targetAppId = blocker.id;
+        cursor.visual = 'pointer';
         cursor.modeTimer = 0;
-        events.startedDrawing = true;
-      } else if (cursor.modeTimer > 2.4) {
-        cursor.mode = 'stalk';
-        cursor.decisionCooldown = 0.5;
+      } else {
+        cursor.visual = 'pen';
+        const { cx, cy } = getPaintCanvasCenter(paint);
+        const dist = steerCursorToward(cursor, cx, cy, world, clampedDt, 900, 4000);
+        if (dist < 22) {
+          const nextKind: DrawnCreatureKind =
+            cursor.preferredDrawKind === 'blackSwordsman' ? 'inkHound' : 'blackSwordsman';
+          const drawKind: DrawnCreatureKind =
+            creatures.length === 0 && Math.random() < 0.55 ? 'blackSwordsman' : nextKind;
+          const creature = createSketchCreatureInPaint(paint, drawKind);
+          creatures.push(creature);
+          cursor.activeCreatureId = creature.id;
+          cursor.preferredDrawKind = drawKind;
+          cursor.mode = 'drawing';
+          cursor.modeTimer = 0;
+          events.startedDrawing = true;
+        } else if (cursor.modeTimer > 2.4) {
+          cursor.mode = 'stalk';
+          cursor.decisionCooldown = 0.5;
+        }
       }
     } else {
       cursor.mode = 'stalk';
@@ -1282,7 +1526,8 @@ export function stepCursorAndCreatures(
       const closedPaint = paint.status === 'closing' || paint.status === 'closed';
       const minimizedPaint = paint.status === 'minimizing' || paint.status === 'minimized';
 
-      if (closedPaint) {
+      if (closedPaint || minimizedPaint) {
+        // Never make enemies disappear when drawing is interrupted or stopped: awaken whatever was drawn
         awakenDrawnCreature(creature, player);
         events.interruptedDrawing = true;
         events.awakenedCreature = true;
@@ -1294,17 +1539,8 @@ export function stepCursorAndCreatures(
         cursor.mode = 'stalk';
         cursor.visual = 'pointer';
         cursor.activeCreatureId = null;
-        cursor.drawCooldown = 6.0;
-        cursor.decisionCooldown = 0.85;
-        cursor.modeTimer = 0;
-      } else if (minimizedPaint) {
-        const idx = creatures.indexOf(creature);
-        if (idx >= 0) creatures.splice(idx, 1);
-        cursor.mode = 'stalk';
-        cursor.visual = 'pointer';
-        cursor.activeCreatureId = null;
-        cursor.drawCooldown = 3.5;
-        cursor.decisionCooldown = 0.6;
+        cursor.drawCooldown = closedPaint ? 6.0 : 4.2;
+        cursor.decisionCooldown = 0.8;
         cursor.modeTimer = 0;
       } else {
         const step = creature.steps[creature.completedSteps];
@@ -1439,8 +1675,8 @@ export function stepCursorAndCreatures(
           const mag = Math.hypot(rawAimX, rawAimY);
           player.swordThrowAimX = rawAimX / mag;
           player.swordThrowAimY = rawAimY / mag;
-          if (Math.abs(rawAimX) > 0.15) {
-            player.facing = rawAimX > 0 ? 1 : -1;
+          if (Math.abs(player.swordThrowAimX) > 0.15) {
+            player.facing = player.swordThrowAimX > 0 ? 1 : -1;
           }
         } else {
           player.swordThrowAimX = player.facing;
@@ -1450,56 +1686,29 @@ export function stepCursorAndCreatures(
         player.swordThrowAiming = false;
       }
 
+      // Hold-only throw: quick tap does not throw the sword
       const shouldThrow =
         typeof pickThrowInput === 'boolean'
-          ? Boolean(swordCtrl.pressed)
-          : Boolean(swordCtrl.released);
+          ? false
+          : Boolean(swordCtrl.released) && holdTime >= HOLD_AIM_THRESHOLD;
 
       if (shouldThrow) {
         player.swordThrowAiming = false;
         const handPt = player.facing === 1 ? player.points.rHand : player.points.lHand;
         const spawnX = handPt.x + player.facing * 10;
         const spawnY = handPt.y - 2;
-        const throwSpeed = 860;
+        const throwSpeed = 960;
 
-        let dirX: number = player.facing;
-        let dirY = -0.08;
-
-        const isDirectedHoldThrow =
-          typeof pickThrowInput !== 'boolean' && holdTime >= HOLD_AIM_THRESHOLD && hasExplicitAim;
-
-        if (isDirectedHoldThrow) {
-          const mag = Math.hypot(rawAimX, rawAimY);
-          const aimUx = rawAimX / mag;
-          const aimUy = rawAimY / mag;
-          const directedTarget = findEnemyTargetForThrow(
-            creatures,
-            cursor,
-            spawnX,
-            spawnY,
-            aimUx,
-            aimUy
-          );
-          if (directedTarget) {
-            const dx = directedTarget.x - spawnX;
-            const dy = directedTarget.y - spawnY;
-            const d = Math.hypot(dx, dy) || 1;
-            dirX = dx / d;
-            dirY = dy / d;
-          } else {
-            dirX = aimUx;
-            dirY = aimUy;
-          }
+        // Match exact aimed direction from hold-aim without arbitrary upward drift
+        let dirX: number = player.swordThrowAimX;
+        let dirY: number = player.swordThrowAimY;
+        const aimMag = Math.hypot(dirX, dirY);
+        if (aimMag > 0.05) {
+          dirX /= aimMag;
+          dirY /= aimMag;
         } else {
-          // Quick tap (no hold & aim): auto-target nearest enemy
-          const nearestTarget = findEnemyTargetForThrow(creatures, cursor, spawnX, spawnY);
-          if (nearestTarget) {
-            const dx = nearestTarget.x - spawnX;
-            const dy = nearestTarget.y - spawnY;
-            const d = Math.hypot(dx, dy) || 1;
-            dirX = dx / d;
-            dirY = dy / d;
-          }
+          dirX = player.facing;
+          dirY = 0;
         }
 
         if (Math.abs(dirX) > 0.12) {
@@ -1513,7 +1722,7 @@ export function stepCursorAndCreatures(
         player.swordThrowAnimTimer = 0.18;
 
         const vx = dirX * throwSpeed;
-        const vy = dirY * throwSpeed - 35;
+        const vy = dirY * throwSpeed;
         spawnDroppedSword(cursor, spawnX, spawnY, vx, vy, Math.atan2(vy, vx), true);
         events.threwSword = true;
         events.impactX = spawnX;
@@ -1547,7 +1756,7 @@ export function stepCursorAndCreatures(
 
     if (!sw.grounded) {
       const isThrown = Boolean(sw.thrownByPlayer);
-      sw.vy += GRAVITY * (isThrown ? 0.16 : 0.72) * clampedDt;
+      sw.vy += GRAVITY * (isThrown ? 0.04 : 0.72) * clampedDt;
       const nextX = sw.x + sw.vx * clampedDt;
       if (nextX <= 18) {
         sw.x = 18;

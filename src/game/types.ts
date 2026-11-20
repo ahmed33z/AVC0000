@@ -118,7 +118,9 @@ export interface Stickman {
   dashCooldown: number;
   attackTimer: number;
   attackCooldown: number;
-  attackType: 'punch' | 'kick';
+  attackType: 'punch' | 'uppercut' | 'roundhouse' | 'kick';
+  attackComboStep: number;
+  attackComboWindow: number;
   hasSword: boolean;
   swordSwingTimer: number;
   swordSwingCooldown: number;
@@ -244,6 +246,7 @@ export type CursorActionMode =
   | 'windowGrab'
   | 'windowSmash'
   | 'windowWindup'
+  | 'clearPaintBlocker'
   | 'drawMoveToPaint'
   | 'drawing';
 
@@ -302,7 +305,7 @@ export interface CursorEnemyState {
   droppedSwords: DroppedSword[];
 }
 
-export type DrawnCreatureKind = 'blackSwordsman';
+export type DrawnCreatureKind = 'blackSwordsman' | 'inkHound';
 
 export type DrawnPartLabel =
   | 'head'
@@ -311,7 +314,9 @@ export type DrawnPartLabel =
   | 'armR'
   | 'legL'
   | 'legR'
-  | 'sword';
+  | 'sword'
+  | 'tail'
+  | 'ear';
 
 export interface DrawnCreatureStep {
   kind: 'circle' | 'polyline';

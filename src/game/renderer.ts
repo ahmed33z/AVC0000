@@ -692,17 +692,47 @@ export function renderStickman(
       swordAngle = Math.atan2(stickman.swordThrowAimY, stickman.swordThrowAimX);
     } else if (stickman.swordSwingTimer > 0) {
       const swingP = 1 - Math.min(1, stickman.swordSwingTimer / 0.28);
+      const combo = stickman.attackComboStep % 3;
       let localA = 0.32;
-      if (swingP < 0.24) {
-        const w = swingP / 0.24;
-        localA = -0.35 - 2.0 * w;
-      } else if (swingP < 0.68) {
-        const s = (swingP - 0.24) / 0.44;
-        const ease = 1 - Math.pow(1 - s, 2.2);
-        localA = -2.35 + 3.3 * ease;
+      if (combo === 1) {
+        // Rising low-to-high reverse slash
+        if (swingP < 0.24) {
+          const w = swingP / 0.24;
+          localA = 0.5 + 0.9 * w;
+        } else if (swingP < 0.68) {
+          const s = (swingP - 0.24) / 0.44;
+          const ease = 1 - Math.pow(1 - s, 2.2);
+          localA = 1.4 - 2.9 * ease;
+        } else {
+          const r = (swingP - 0.68) / 0.32;
+          localA = -1.5 + 1.3 * r;
+        }
+      } else if (combo === 2) {
+        // Forward thrust / horizontal cleave
+        if (swingP < 0.22) {
+          const w = swingP / 0.22;
+          localA = 0.2 - 0.3 * w;
+        } else if (swingP < 0.68) {
+          const s = (swingP - 0.22) / 0.46;
+          const ease = 1 - Math.pow(1 - s, 2.4);
+          localA = -0.1 + 0.14 * ease;
+        } else {
+          const r = (swingP - 0.68) / 0.32;
+          localA = 0.04 + 0.26 * r;
+        }
       } else {
-        const r = (swingP - 0.68) / 0.32;
-        localA = 0.95 - 0.55 * r;
+        // Overhead downward diagonal slash
+        if (swingP < 0.24) {
+          const w = swingP / 0.24;
+          localA = -0.35 - 2.0 * w;
+        } else if (swingP < 0.68) {
+          const s = (swingP - 0.24) / 0.44;
+          const ease = 1 - Math.pow(1 - s, 2.2);
+          localA = -2.35 + 3.3 * ease;
+        } else {
+          const r = (swingP - 0.68) / 0.32;
+          localA = 0.95 - 0.55 * r;
+        }
       }
       swordAngle = f === 1 ? localA : Math.PI - localA;
     } else if (stickman.pose === 'run') {
@@ -898,27 +928,22 @@ export function renderDrawnCreatures(
     const head = creature.points[creature.headPointIndex];
     if (head && mask[creature.headPointIndex]) {
       if (isSwordsman) {
-        // Hollow black stickman ring head (mirroring player silhouette in pure black)
+        // Hollow black stickman ring head (clean silhouette, no dot)
         ctx.strokeStyle = col;
         ctx.lineWidth = 4.4;
         ctx.beginPath();
         ctx.arc(head.x, head.y, head.radius - 1.5, 0, Math.PI * 2);
         ctx.stroke();
-
-        // Sharp crimson eye glint
-        ctx.fillStyle = isActive ? '#EF4444' : '#FB923C';
-        ctx.beginPath();
-        ctx.arc(head.x + creature.facing * 3.0, head.y - 1, 2.2, 0, Math.PI * 2);
-        ctx.fill();
       } else {
+        // Ink Hound sketched animal head
         ctx.fillStyle = col;
         ctx.beginPath();
         ctx.arc(head.x, head.y, head.radius, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.fillStyle = isActive ? '#F59E0B' : '#FB923C';
+        ctx.fillStyle = '#F8FAFC';
         ctx.beginPath();
-        ctx.arc(head.x + creature.facing * 2.2, head.y - 1, 2.0, 0, Math.PI * 2);
+        ctx.arc(head.x + creature.facing * 2.4, head.y - 1.2, 1.7, 0, Math.PI * 2);
         ctx.fill();
       }
     }
