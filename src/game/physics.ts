@@ -26,9 +26,9 @@ const MAX_RUN_SPEED = 295;
 const MAX_AIR_SPEED = 210;
 const GROUND_ACCEL = 2600;
 const AIR_ACCEL = 1050;
-const JUMP_VY = -595;
-const WALL_JUMP_VX = 205;
-const WALL_JUMP_VY = -540;
+const JUMP_VY = -760;
+const WALL_JUMP_VX = 485;
+const WALL_JUMP_VY = -610;
 const COOP_BOOST_VY = -1080;
 const DASH_SPEED = 425;
 const DASH_DURATION = 0.13;
@@ -106,6 +106,7 @@ export function createStickman(
     wallNearLedge: false,
     wallRegrabCooldown: 0,
     lastWallClingSide: 0,
+    wallExhaustedSide: 0,
     wallJumpLockTimer: 0,
     ledgeClimbTimer: 0,
     ledgeClimbDuration: 0.24,
@@ -225,13 +226,13 @@ function enforceMinSeparation(
 
   pA.x -= px;
   pA.y -= py;
-  pA.prevX -= px * 0.9;
-  pA.prevY -= py * 0.9;
+  pA.prevX -= px;
+  pA.prevY -= py;
 
   pB.x += px;
   pB.y += py;
-  pB.prevX += px * 0.9;
-  pB.prevY += py * 0.9;
+  pB.prevX += px;
+  pB.prevY += py;
 }
 
 function solveConstraints(stickman: Stickman, reverse = false): void {
@@ -258,13 +259,13 @@ function solveConstraints(stickman: Stickman, reverse = false): void {
 
     pA.x += offX;
     pA.y += offY;
-    pA.prevX += offX * 0.9;
-    pA.prevY += offY * 0.9;
+    pA.prevX += offX;
+    pA.prevY += offY;
 
     pB.x -= offX;
     pB.y -= offY;
-    pB.prevX -= offX * 0.9;
-    pB.prevY -= offY * 0.9;
+    pB.prevX -= offX;
+    pB.prevY -= offY;
   }
 
   // Self-collision / anti-overlap constraints across spine and limb pairs
@@ -299,22 +300,33 @@ function solveConstraints(stickman: Stickman, reverse = false): void {
   const allowInvertedSpine = isBendingForHandReach || stickman.cursorGrabbed;
   if (!allowInvertedSpine && pts.chest.y > pts.pelvis.y - 10) {
     const corr = Math.min((pts.chest.y - (pts.pelvis.y - 10)) * 0.45, 3.0);
-    pts.chest.y -= corr;
-    pts.chest.prevY -= corr * 0.45;
-    pts.pelvis.y += corr;
-    pts.pelvis.prevY += corr * 0.45;
+    if (stickman.grounded) {
+      pts.chest.y -= corr * 1.4;
+      pts.chest.prevY -= corr * 1.3;
+    } else {
+      pts.chest.y -= corr;
+      pts.chest.prevY -= corr * 0.9;
+      pts.pelvis.y += corr;
+      pts.pelvis.prevY += corr * 0.9;
+    }
   }
   if (!allowInvertedSpine && pts.head.y > pts.pelvis.y - 24) {
     const corr = Math.min((pts.head.y - (pts.pelvis.y - 24)) * 0.45, 3.0);
-    pts.head.y -= corr;
-    pts.head.prevY -= corr * 0.45;
-    pts.pelvis.y += corr;
-    pts.pelvis.prevY += corr * 0.45;
+    if (stickman.grounded) {
+      pts.head.y -= corr * 1.4;
+      pts.head.prevY -= corr * 1.3;
+    } else {
+      pts.head.y -= corr;
+      pts.head.prevY -= corr * 0.9;
+      pts.pelvis.y += corr;
+      pts.pelvis.prevY += corr * 0.9;
+    }
   }
 }
 
 export interface CollisionInfo {
   grounded: boolean;
+  groundSurfaceY: number;
   touchingLeftWall: boolean;
   touchingRightWall: boolean;
   leftWallX: number;
@@ -343,8 +355,56 @@ export function resolvePointAgainstRect(
   const minY = rect.y - r;
   const maxY = rect.y + rect.height + r;
 
+  const vx = pt.x - pt.prevX;
+  const vy = pt.y - pt.prevY;
+
+  // Apply surface friction when resting cleanly atop the rect even without active penetration
+  if (
+    pt.x >= rect.x - 1.5 &&
+    pt.x <= rect.x + rect.width + 1.5 &&
+    pt.y >= minY - 1.2 &&
+    pt.y <= minY &&
+    vy >= -0.05
+  ) {
+    pt.prevX = pt.x - vx * friction;
+  }
+
   if (pt.x <= minX || pt.x >= maxX || pt.y <= minY || pt.y >= maxY) {
     return { hitTop: false, hitBottom: false, hitLeft: false, hitRight: false };
+  }
+
+  // Voronoi corner circle-vs-rect test prevents circles (especially head) from snagging on square overhangs
+  const inCornerX = pt.x < rect.x || pt.x > rect.x + rect.width;
+  const inCornerY = pt.y < rect.y || pt.y > rect.y + rect.height;
+  if (inCornerX && inCornerY) {
+    const cx = pt.x < rect.x ? rect.x : rect.x + rect.width;
+    const cy = pt.y < rect.y ? rect.y : rect.y + rect.height;
+    const dx = pt.x - cx;
+    const dy = pt.y - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist >= r) {
+      return { hitTop: false, hitBottom: false, hitLeft: false, hitRight: false };
+    }
+    if (dist > 0.001) {
+      const nx = dx / dist;
+      const ny = dy / dist;
+      pt.x = cx + nx * r;
+      pt.y = cy + ny * r;
+      const vn = vx * nx + vy * ny;
+      if (vn < 0) {
+        pt.prevX += nx * vn;
+        pt.prevY += ny * vn;
+      }
+      if (ny < -0.5) {
+        pt.prevX = pt.x - (pt.x - pt.prevX) * friction;
+      }
+      return {
+        hitTop: ny < -0.5,
+        hitBottom: ny > 0.5,
+        hitLeft: nx < -0.5,
+        hitRight: nx > 0.5,
+      };
+    }
   }
 
   const penTop = pt.y - minY;
@@ -353,8 +413,6 @@ export function resolvePointAgainstRect(
   const penRight = maxX - pt.x;
 
   const minPen = Math.min(penTop, penBottom, penLeft, penRight);
-  const vx = pt.x - pt.prevX;
-  const vy = pt.y - pt.prevY;
 
   if (minPen === penTop) {
     pt.y = minY;
@@ -458,6 +516,7 @@ export function solveStickmanCollisions(
   const floorY = worldHeight - TASKBAR_HEIGHT;
   const info: CollisionInfo = {
     grounded: false,
+    groundSurfaceY: floorY,
     touchingLeftWall: false,
     touchingRightWall: false,
     leftWallX: SCREEN_MARGIN,
@@ -570,6 +629,7 @@ export function solveStickmanCollisions(
       if ((res.hitTop || onTopBand) && (key === 'lFoot' || key === 'rFoot' || key === 'pelvis')) {
         info.grounded = true;
         info.standingOnWindow = true;
+        info.groundSurfaceY = Math.min(info.groundSurfaceY, rect.y);
         if (rect.appId) {
           info.standingWindowId = rect.appId;
         }
@@ -649,14 +709,17 @@ export function solveStickmanCollisions(
         ? Math.max(floorY, reach.targetY + r + 2)
         : floorY;
     if (pt.y >= effectiveFloorY - r - 2.0) {
-      if (pt.y > effectiveFloorY - r) {
+      if (pt.y >= effectiveFloorY - r - 0.8) {
         const vx = pt.x - pt.prevX;
-        pt.y = effectiveFloorY - r;
+        if (pt.y > effectiveFloorY - r) {
+          pt.y = effectiveFloorY - r;
+          if (pt.y - pt.prevY > 0) pt.prevY = pt.y;
+        }
         pt.prevX = pt.x - vx * groundFriction;
-        if (pt.y - pt.prevY > 0) pt.prevY = pt.y;
       }
       if (key === 'lFoot' || key === 'rFoot' || key === 'pelvis') {
         info.grounded = true;
+        info.groundSurfaceY = Math.min(info.groundSurfaceY, floorY);
       }
     }
   }
@@ -796,6 +859,7 @@ export function resolveStickmanWorldNow(
   const solidRects = getActiveSolidRects(world, dt);
   let info: CollisionInfo = {
     grounded: false,
+    groundSurfaceY: world.height - TASKBAR_HEIGHT,
     touchingLeftWall: false,
     touchingRightWall: false,
     leftWallX: SCREEN_MARGIN,
@@ -880,10 +944,13 @@ function getWallTopYBeside(
   return bestTopY;
 }
 
-function detachFromWall(stickman: Stickman, cooldown: number): void {
+function detachFromWall(stickman: Stickman, cooldown: number, exhausted = false): void {
   if (stickman.wallClingSide === 0) return;
   const away = -stickman.wallClingSide;
   stickman.lastWallClingSide = stickman.wallClingSide;
+  if (exhausted) {
+    stickman.wallExhaustedSide = stickman.wallClingSide;
+  }
   stickman.wallRegrabCooldown = cooldown;
   stickman.wallClingSide = 0;
   stickman.wallClingTimer = 0;
@@ -1090,7 +1157,7 @@ export function stepStickmanPhysics(
     } else {
       stickman.wallClingTimer = Math.max(0, stickman.wallClingTimer - clampedDt);
       if (stickman.wallClingTimer <= 0.001) {
-        detachFromWall(stickman, 0.45);
+        detachFromWall(stickman, 0.45, true);
       }
     }
   }
@@ -1175,6 +1242,9 @@ export function stepStickmanPhysics(
       if (moveDir !== 0) {
         stickman.facing = moveDir as 1 | -1;
       }
+      if (stickman.interactReach && stickman.interactReach.limb === 'foot') {
+        stickman.interactReach = null;
+      }
       stickman.jumpBufferTimer = 0;
       events.jumped = true;
     } else if (stickman.wallClingSide !== 0) {
@@ -1193,6 +1263,7 @@ export function stepStickmanPhysics(
         stickman.wallClingTimer = 0;
         stickman.wallClingHitchTimer = 0;
         stickman.wallNearLedge = false;
+        stickman.wallExhaustedSide = 0;
         stickman.jumpBufferTimer = 0;
       } else {
         const jumpAway = -side as -1 | 1;
@@ -1206,12 +1277,13 @@ export function stepStickmanPhysics(
         }
         stickman.facing = jumpAway;
         stickman.lastWallClingSide = side;
+        stickman.wallExhaustedSide = 0;
         stickman.wallRegrabCooldown = WALL_REGRAB_COOLDOWN;
         stickman.wallClingSide = 0;
         stickman.wallClingTimer = 0;
         stickman.wallClingHitchTimer = 0;
         stickman.wallNearLedge = false;
-        stickman.wallJumpLockTimer = 0.16;
+        stickman.wallJumpLockTimer = 0.28;
         stickman.jumpBufferTimer = 0;
         stickman.squashX = 0.85;
         stickman.squashY = 1.18;
@@ -1223,7 +1295,7 @@ export function stepStickmanPhysics(
   // Smooth variable jump height cut on early release
   if (
     !input.jumpHeld &&
-    pelvisVy < -220 &&
+    pelvisVy < -260 &&
     stickman.dashTimer <= 0 &&
     stickman.launchGraceTimer <= 0 &&
     !events.coopLaunched
@@ -1232,13 +1304,14 @@ export function stepStickmanPhysics(
     for (const k of keys) {
       const vy = pts[k].y - pts[k].prevY;
       if (vy < 0) {
-        pts[k].prevY = pts[k].y - vy * 0.82;
+        pts[k].prevY = pts[k].y - vy * 0.87;
       }
     }
   }
 
   let lastCollision: CollisionInfo = {
     grounded: false,
+    groundSurfaceY: world.height - TASKBAR_HEIGHT,
     touchingLeftWall: false,
     touchingRightWall: false,
     leftWallX: SCREEN_MARGIN,
@@ -1272,9 +1345,17 @@ export function stepStickmanPhysics(
 
       let nextVx = pelvisVx;
       if (canSteer) {
-        const diff = targetVx - pelvisVx;
-        const step = Math.sign(diff) * Math.min(Math.abs(diff), accel * subDt);
-        nextVx = pelvisVx + step;
+        if (
+          stickman.wallJumpLockTimer > 0 &&
+          Math.sign(pelvisVx) === moveDir &&
+          Math.abs(pelvisVx) > Math.abs(targetVx)
+        ) {
+          nextVx = pelvisVx;
+        } else {
+          const diff = targetVx - pelvisVx;
+          const step = Math.sign(diff) * Math.min(Math.abs(diff), accel * subDt);
+          nextVx = pelvisVx + step;
+        }
       } else if (stickman.grounded && moveDir === 0) {
         nextVx = Math.abs(pelvisVx) < 12 ? 0 : pelvisVx * Math.pow(0.000005, subDt);
       } else if (!stickman.grounded && moveDir === 0 && stickman.wallJumpLockTimer <= 0) {
@@ -1325,7 +1406,9 @@ export function stepStickmanPhysics(
           ? 960
           : stickman.grounded
             ? MAX_RUN_SPEED + 60
-            : MAX_AIR_SPEED + 35) * subDt;
+            : stickman.wallJumpLockTimer > 0
+              ? WALL_JUMP_VX + 35
+              : MAX_AIR_SPEED + 35) * subDt;
     const allowSuperUp =
       stickman.risingLaunchTimer > 0 || stickman.launchGraceTimer > 0 || stickman.cursorGrabbed;
     const maxUpVy = (allowSuperUp ? 2200 : Math.abs(JUMP_VY)) * subDt;
@@ -1381,8 +1464,36 @@ export function stepStickmanPhysics(
       }
     }
 
+    const standSurfaceY =
+      stickman.groundY > 0 ? stickman.groundY : world.height - TASKBAR_HEIGHT;
+    const isBendingForReach =
+      (stickman.interactReach !== null &&
+        stickman.interactReach.active &&
+        stickman.interactReach.limb === 'hand' &&
+        stickman.interactReach.targetY > pts.pelvis.y - 6) ||
+      (stickman.swordPickupReach !== null && stickman.swordPickupReach.active);
+
     // 4. Expressive Alan Becker / Fancy Pants posture springs
     const f = stickman.facing;
+    // Ensure grounded stickman stands upright on feet (never sagged onto knees)
+    if (
+      stickman.grounded &&
+      stickman.hurtTimer <= 0 &&
+      !stickman.cursorGrabbed &&
+      !isBendingForReach &&
+      !isWallCling &&
+      pelvisVy >= -40
+    ) {
+      const crouchDip =
+        stickman.landingTimer > 0
+          ? Math.sin(clamp(stickman.landingTimer / 0.35, 0, 1) * Math.PI) * 5.0
+          : 0;
+      const desiredPelvisY = standSurfaceY - (40.2 - crouchDip);
+      if (pts.pelvis.y > desiredPelvisY + 0.15) {
+        springTo(pts.pelvis, pts.pelvis.x, desiredPelvisY, 0.45);
+      }
+    }
+
     const px = pts.pelvis.x;
     const py = pts.pelvis.y;
     const speedRatio = clamp(Math.abs(stepVx) / MAX_RUN_SPEED, 0, 1);
@@ -1452,10 +1563,17 @@ export function stepStickmanPhysics(
       springTo(frontKnee, curPx + out * (14 + hitchRatio * 3), py + 11 - hitchRatio * 9, 0.24);
       springTo(frontFoot, curPx + out * 5, py + 27 - hitchRatio * 10, 0.24);
     } else {
+      const blockedAtScreenEdge =
+        stickman.grounded &&
+        moveDir !== 0 &&
+        Math.abs(stepVx) < 45 &&
+        ((moveDir === -1 && pts.pelvis.x <= SCREEN_MARGIN + 28) ||
+          (moveDir === 1 && pts.pelvis.x >= world.width - SCREEN_MARGIN - 28));
       const isRunningPose =
         (stickman.grounded || stickman.coyoteTimer > 0.05) &&
         stickman.dashTimer <= 0 &&
         !isPushing &&
+        !blockedAtScreenEdge &&
         (Math.abs(stepVx) > 20 || moveDir !== 0);
       const isLandingShock = false;
       const landDip = 0;
@@ -1469,8 +1587,8 @@ export function stepStickmanPhysics(
       const isAimingThrow = stickman.swordThrowAiming && stickman.hasSword && stickman.hurtTimer <= 0;
       const isThrowFollowThrough = stickman.swordThrowAnimTimer > 0 && stickman.hurtTimer <= 0;
 
-      // Alan Becker dynamic torso angle across combat, dash, sprint, and landing
-      let spineAngle = f * 0.012;
+      // Alan Becker dynamic torso angle across combat, dash, sprint, and landing (0 when idle for zero drift)
+      let spineAngle = 0;
       let torsoDropY = 0;
 
       if (isSwingingSword) {
@@ -1651,11 +1769,12 @@ export function stepStickmanPhysics(
 
         if (stickman.grounded) {
           const stride = sp < 0.24 ? 6 : 12.5;
-          const frontLeg = computeTwoBoneJoint(px, py, px + f * stride, py + 34.5, 18, 18, f, 0);
-          const backLeg = computeTwoBoneJoint(px, py, px - f * (stride * 0.9), py + 35.2, 18, 18, f, 0);
-          springTo(pts.rKnee, f === 1 ? frontLeg.x : backLeg.x, f === 1 ? frontLeg.y : backLeg.y, 0.26, 0.5);
+          const footY = standSurfaceY - 4.5;
+          const frontLeg = computeTwoBoneJoint(px, py, px + f * stride, footY, 18, 18, f, 0);
+          const backLeg = computeTwoBoneJoint(px, py, px - f * (stride * 0.9), footY, 18, 18, f, 0);
+          springTo(pts.rKnee, f === 1 ? frontLeg.x : backLeg.x, Math.min(f === 1 ? frontLeg.y : backLeg.y, standSurfaceY - 12), 0.26, 0.5);
           springTo(pts.rFoot, f === 1 ? frontLeg.endX : backLeg.endX, f === 1 ? frontLeg.endY : backLeg.endY, 0.28, 0.5);
-          springTo(pts.lKnee, f === 1 ? backLeg.x : frontLeg.x, f === 1 ? backLeg.y : frontLeg.y, 0.26, 0.5);
+          springTo(pts.lKnee, f === 1 ? backLeg.x : frontLeg.x, Math.min(f === 1 ? backLeg.y : frontLeg.y, standSurfaceY - 12), 0.26, 0.5);
           springTo(pts.lFoot, f === 1 ? backLeg.endX : frontLeg.endX, f === 1 ? backLeg.endY : frontLeg.endY, 0.28, 0.5);
         } else {
           const frontLeg = computeTwoBoneJoint(px, py, px + f * 9, py + 25, 18, 18, f, 0);
@@ -1732,11 +1851,12 @@ export function stepStickmanPhysics(
           springTo(offHand, offArm.endX, offArm.endY, 0.32);
 
           const stride = ap < 0.22 ? 5.5 : 12;
-          const frontLeg = computeTwoBoneJoint(px, py, px + f * stride, py + 34.5, 18, 18, f, 0);
-          const backLeg = computeTwoBoneJoint(px, py, px - f * stride, py + 35.2, 18, 18, f, 0);
-          springTo(pts.rKnee, f === 1 ? frontLeg.x : backLeg.x, f === 1 ? frontLeg.y : backLeg.y, 0.25, 0.5);
+          const footY = stickman.grounded ? standSurfaceY - 4.5 : py + 34.5;
+          const frontLeg = computeTwoBoneJoint(px, py, px + f * stride, footY, 18, 18, f, 0);
+          const backLeg = computeTwoBoneJoint(px, py, px - f * stride, footY, 18, 18, f, 0);
+          springTo(pts.rKnee, f === 1 ? frontLeg.x : backLeg.x, stickman.grounded ? Math.min(f === 1 ? frontLeg.y : backLeg.y, standSurfaceY - 12) : (f === 1 ? frontLeg.y : backLeg.y), 0.25, 0.5);
           springTo(pts.rFoot, f === 1 ? frontLeg.endX : backLeg.endX, f === 1 ? frontLeg.endY : backLeg.endY, 0.27, 0.5);
-          springTo(pts.lKnee, f === 1 ? backLeg.x : frontLeg.x, f === 1 ? backLeg.y : frontLeg.y, 0.25, 0.5);
+          springTo(pts.lKnee, f === 1 ? backLeg.x : frontLeg.x, stickman.grounded ? Math.min(f === 1 ? backLeg.y : frontLeg.y, standSurfaceY - 12) : (f === 1 ? backLeg.y : frontLeg.y), 0.25, 0.5);
           springTo(pts.lFoot, f === 1 ? backLeg.endX : frontLeg.endX, f === 1 ? backLeg.endY : frontLeg.endY, 0.27, 0.5);
         } else if (stickman.attackType === 'roundhouse') {
           // Grounded high snap / roundhouse kick (3rd hit of unarmed combo)
@@ -1933,14 +2053,14 @@ export function stepStickmanPhysics(
         const lTrailCurl = sinP < -0.35 ? (-sinP - 0.35) * 4.2 * speedRatio : 0;
         const rTrailCurl = sinP > 0.35 ? (sinP - 0.35) * 4.2 * speedRatio : 0;
 
-        const lFootTargetY = py + 35.0 - lSwingLift - lTrailCurl;
-        const rFootTargetY = py + 35.0 - rSwingLift - rTrailCurl;
+        const lFootTargetY = (stickman.grounded ? standSurfaceY - 4.5 : py + 35.0) - lSwingLift - lTrailCurl;
+        const rFootTargetY = (stickman.grounded ? standSurfaceY - 4.5 : py + 35.0) - rSwingLift - rTrailCurl;
 
         const lLeg = computeTwoBoneJoint(px, py, lFootTargetX, lFootTargetY, 18, 18, f, 0);
         const rLeg = computeTwoBoneJoint(px, py, rFootTargetX, rFootTargetY, 18, 18, f, 0);
 
-        springTo(pts.lKnee, lLeg.x, lLeg.y, 0.30);
-        springTo(pts.rKnee, rLeg.x, rLeg.y, 0.30);
+        springTo(pts.lKnee, lLeg.x, stickman.grounded ? Math.min(lLeg.y, standSurfaceY - 12) : lLeg.y, 0.30);
+        springTo(pts.rKnee, rLeg.x, stickman.grounded ? Math.min(rLeg.y, standSurfaceY - 12) : rLeg.y, 0.30);
         springTo(pts.lFoot, lLeg.endX, lLeg.endY, 0.32);
         springTo(pts.rFoot, rLeg.endX, rLeg.endY, 0.32);
 
@@ -1985,15 +2105,18 @@ export function stepStickmanPhysics(
         springTo(pts.lHand, lArm.endX, lArm.endY, 0.24);
         springTo(pts.rHand, rArm.endX, rArm.endY, 0.24);
       } else {
-        // Natural relaxed symmetric idle stance with clean limb separation (zero clipping/creep)
-        springTo(pts.lFoot, px - f * 7.2, py + 35.8, 0.22);
-        springTo(pts.rFoot, px + f * 7.2, py + 35.8, 0.22);
-        springTo(pts.lKnee, px - f * 4.4, py + 17.9, 0.24);
-        springTo(pts.rKnee, px + f * 4.4, py + 17.9, 0.24);
-        springTo(pts.lElbow, px - f * 8.2, py - 12.5 + breath * 0.4, 0.2);
-        springTo(pts.rElbow, px + f * 8.2, py - 12.0 + breath * 0.4, 0.2);
-        springTo(pts.lHand, px - f * 10.2, py + 3.5 + breath * 0.6, 0.22);
-        springTo(pts.rHand, px + f * 10.4, py + 3.0 + breath * 0.6, 0.22);
+        // Upright symmetric standing stance firmly on feet (never kneeling or sliding)
+        const idleFootY = stickman.grounded ? standSurfaceY - 4.5 : py + 35.8;
+        const lLeg = computeTwoBoneJoint(px, py, px - f * 6.2, idleFootY, 18, 18, f, 0);
+        const rLeg = computeTwoBoneJoint(px, py, px + f * 6.2, idleFootY, 18, 18, f, 0);
+        springTo(pts.lFoot, lLeg.endX, lLeg.endY, 0.30);
+        springTo(pts.rFoot, rLeg.endX, rLeg.endY, 0.30);
+        springTo(pts.lKnee, lLeg.x, stickman.grounded ? Math.min(lLeg.y, standSurfaceY - 14) : lLeg.y, 0.30);
+        springTo(pts.rKnee, rLeg.x, stickman.grounded ? Math.min(rLeg.y, standSurfaceY - 14) : rLeg.y, 0.30);
+        springTo(pts.lElbow, px - f * 7.8, py - 12.2 + breath * 0.4, 0.22);
+        springTo(pts.rElbow, px + f * 7.8, py - 12.2 + breath * 0.4, 0.22);
+        springTo(pts.lHand, px - f * 8.4, py + 3.2 + breath * 0.6, 0.24);
+        springTo(pts.rHand, px + f * 8.4, py + 3.2 + breath * 0.6, 0.24);
       }
     }
 
@@ -2111,7 +2234,7 @@ export function stepStickmanPhysics(
     const idlePreSolveX = pts.pelvis.x;
 
     // 5. Alternating Constraint & Solid Collision Loop
-    const floorFriction = isIdleGrounded ? 0.55 : wasGrounded ? 0.996 : 0.78;
+    const floorFriction = isIdleGrounded ? 0.04 : wasGrounded ? 0.996 : 0.78;
     for (let iter = 0; iter < CONSTRAINT_ITERS; iter++) {
       solveConstraints(stickman, iter % 2 === 1);
       if (otherStickman) {
@@ -2124,7 +2247,13 @@ export function stepStickmanPhysics(
         solidRects,
         floorFriction
       );
-      if (iterCol.grounded) lastCollision.grounded = true;
+      if (iterCol.grounded) {
+        lastCollision.grounded = true;
+        lastCollision.groundSurfaceY = Math.min(
+          lastCollision.groundSurfaceY,
+          iterCol.groundSurfaceY
+        );
+      }
       if (iterCol.standingOnWindow) {
         lastCollision.standingOnWindow = true;
         if (iterCol.standingWindowId) lastCollision.standingWindowId = iterCol.standingWindowId;
@@ -2157,7 +2286,9 @@ export function stepStickmanPhysics(
         ? DASH_SPEED + 40
         : stickman.risingLaunchTimer > 0 || stickman.launchGraceTimer > 0
           ? 480
-          : MAX_RUN_SPEED + 35) * subDt;
+          : stickman.wallJumpLockTimer > 0
+            ? WALL_JUMP_VX + 40
+            : MAX_RUN_SPEED + 35) * subDt;
     const maxPostDownVy =
       (stickman.risingLaunchTimer > 0 || stickman.launchGraceTimer > 0 ? 2400 : 1050) * subDt;
     // Strictly cap normal upward velocity so no ground/running/wall jump can randomly spike too high
@@ -2231,19 +2362,54 @@ export function stepStickmanPhysics(
       }
     }
 
+    const touchedSolidWall = lastCollision.touchingLeftWall || lastCollision.touchingRightWall;
+    const overlappingOther = otherStickman
+      ? Math.hypot(
+          pts.pelvis.x - otherStickman.points.pelvis.x,
+          pts.pelvis.y - otherStickman.points.pelvis.y
+        ) < 42
+      : false;
     if (
       isIdleGrounded &&
+      wasGrounded &&
       stickman.attackTimer <= 0 &&
       stickman.swordSwingTimer <= 0 &&
+      stickman.wallJumpLockTimer <= 0 &&
       !stickman.interactReach?.active &&
       !stickman.swordPickupReach?.active &&
-      Math.abs((pts.pelvis.x - pts.pelvis.prevX) / subDt) < 16 &&
-      Math.abs(pts.pelvis.x - idlePreSolveX) < 0.25
+      !stickman.cursorGrabbed &&
+      !touchedSolidWall &&
+      !overlappingOther &&
+      Math.abs((pts.pelvis.x - pts.pelvis.prevX) / subDt) < 35
     ) {
-      const dxCreep = pts.pelvis.x - idlePreSolveX;
       for (const k of allPointKeys) {
-        pts[k].x -= dxCreep;
         pts[k].prevX = pts[k].x;
+      }
+      const dxCreep = pts.pelvis.x - idlePreSolveX;
+      if (Math.abs(dxCreep) < 2.5) {
+        for (const k of allPointKeys) {
+          pts[k].x -= dxCreep;
+          pts[k].prevX = pts[k].x;
+        }
+      }
+    }
+
+    // Prevent knee collapse onto ground/window surface when standing normally
+    if (
+      stickman.grounded &&
+      stickman.hurtTimer <= 0 &&
+      !stickman.cursorGrabbed &&
+      !isBendingForReach
+    ) {
+      const surfY = lastCollision.grounded ? lastCollision.groundSurfaceY : standSurfaceY;
+      const minKneeCeiling = surfY - 12.5;
+      if (pts.lKnee.y > minKneeCeiling) {
+        pts.lKnee.y = minKneeCeiling;
+        if (pts.lKnee.prevY > minKneeCeiling) pts.lKnee.prevY = minKneeCeiling;
+      }
+      if (pts.rKnee.y > minKneeCeiling) {
+        pts.rKnee.y = minKneeCeiling;
+        if (pts.rKnee.prevY > minKneeCeiling) pts.rKnee.prevY = minKneeCeiling;
       }
     }
   }
@@ -2291,12 +2457,14 @@ export function stepStickmanPhysics(
   stickman.pushingSide = 0;
 
   if (stickman.grounded) {
+    stickman.groundY = lastCollision.groundSurfaceY;
     stickman.coyoteTimer = 0.11;
     stickman.wallClingSide = 0;
     stickman.wallClingTimer = 0;
     stickman.wallClingHitchTimer = 0;
     stickman.wallNearLedge = false;
     stickman.wallTopY = 0;
+    stickman.wallExhaustedSide = 0;
     if (moveDir !== 0 && stickman.wallJumpLockTimer <= 0) {
       stickman.facing = moveDir as 1 | -1;
     }
@@ -2312,18 +2480,22 @@ export function stepStickmanPhysics(
   } else if (stickman.hurtTimer <= 0) {
     const pelvisFloorClearance = world.height - TASKBAR_HEIGHT - pts.pelvis.y;
     const canStartCling = pelvisFloorClearance > 58 && stickman.wallJumpLockTimer <= 0;
-    const blockLeft = stickman.wallRegrabCooldown > 0 && stickman.lastWallClingSide === -1;
-    const blockRight = stickman.wallRegrabCooldown > 0 && stickman.lastWallClingSide === 1;
+    const blockLeft =
+      (stickman.wallRegrabCooldown > 0 && stickman.lastWallClingSide === -1) ||
+      stickman.wallExhaustedSide === -1;
+    const blockRight =
+      (stickman.wallRegrabCooldown > 0 && stickman.lastWallClingSide === 1) ||
+      stickman.wallExhaustedSide === 1;
 
-    // Cling starts ONLY when pressing toward the touched barrier; on initial grab perform a short
-    // controlled upward hitch (Fancy Pants style) before the cling timer begins counting down.
+    // Cling starts ONLY when pressing toward the touched barrier and never climbs upward on grab.
     if (canStartCling && !blockLeft && lastCollision.touchingLeftWall && moveDir === -1) {
       const isFreshGrab = stickman.wallClingSide !== -1;
       if (isFreshGrab) {
         stickman.wallClingTimer = WALL_CLING_MAX_DURATION;
-        stickman.wallClingHitchTimer = 0.14;
+        stickman.wallClingHitchTimer = 0;
+        stickman.wallExhaustedSide = 0;
         for (const k of allPointKeys) {
-          pts[k].prevY = pts[k].y - -190 * subDt;
+          pts[k].prevY = pts[k].y;
         }
       }
       stickman.wallClingSide = -1;
@@ -2337,9 +2509,10 @@ export function stepStickmanPhysics(
       const isFreshGrab = stickman.wallClingSide !== 1;
       if (isFreshGrab) {
         stickman.wallClingTimer = WALL_CLING_MAX_DURATION;
-        stickman.wallClingHitchTimer = 0.14;
+        stickman.wallClingHitchTimer = 0;
+        stickman.wallExhaustedSide = 0;
         for (const k of allPointKeys) {
-          pts[k].prevY = pts[k].y - -190 * subDt;
+          pts[k].prevY = pts[k].y;
         }
       }
       stickman.wallClingSide = 1;
@@ -2379,7 +2552,7 @@ export function stepStickmanPhysics(
       // Keep standard Fancy Pants outward facing during wall-cling
       stickman.facing = (-side) as 1 | -1;
 
-      if (nearTop && moveDir === side && stickman.wallClingHitchTimer <= 0.04) {
+      if (nearTop && moveDir === side && stickman.wallClingTimer <= WALL_CLING_MAX_DURATION - 0.18) {
         stickman.ledgeClimbTimer = 0.58;
         stickman.ledgeClimbDuration = 0.58;
         stickman.ledgeClimbSide = side;
@@ -2392,6 +2565,7 @@ export function stepStickmanPhysics(
         stickman.wallClingTimer = 0;
         stickman.wallClingHitchTimer = 0;
         stickman.wallNearLedge = false;
+        stickman.wallExhaustedSide = 0;
       }
     }
   }

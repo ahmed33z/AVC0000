@@ -123,6 +123,23 @@ export const GameHud: React.FC<GameHudProps> = ({
     }
   }, [hud.phase, isCustomizingLayout]);
 
+  useEffect(() => {
+    const releaseAllTouch = () => {
+      pickThrowOriginRef.current.active = false;
+      (['left', 'right', 'jump', 'interact', 'pickThrow', 'attack', 'coop'] as TouchActionKey[]).forEach(
+        (k) => onTouchInput(k, false)
+      );
+      onTouchAim?.(0, 0);
+    };
+    if (hud.phase !== 'playing' || isCustomizingLayout) {
+      releaseAllTouch();
+    }
+    window.addEventListener('blur', releaseAllTouch);
+    return () => {
+      window.removeEventListener('blur', releaseAllTouch);
+    };
+  }, [hud.phase, isCustomizingLayout, onTouchInput, onTouchAim]);
+
   if (hud.phase === 'title') {
     return null;
   }
@@ -197,8 +214,13 @@ export const GameHud: React.FC<GameHudProps> = ({
     }
 
     return {
+      tabIndex: -1,
+      onContextMenu: (e: React.MouseEvent<HTMLButtonElement>) => {
+        e.preventDefault();
+      },
       onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
         e.preventDefault();
+        e.currentTarget.blur();
         e.currentTarget.setPointerCapture?.(e.pointerId);
         if (key === 'pickThrow') {
           pickThrowOriginRef.current = { x: e.clientX, y: e.clientY, active: true };
@@ -228,6 +250,13 @@ export const GameHud: React.FC<GameHudProps> = ({
         }
       },
       onPointerCancel: () => {
+        if (key === 'pickThrow') {
+          pickThrowOriginRef.current.active = false;
+          onTouchAim?.(0, 0);
+        }
+        onTouchInput(key, false);
+      },
+      onLostPointerCapture: () => {
         if (key === 'pickThrow') {
           pickThrowOriginRef.current.active = false;
           onTouchAim?.(0, 0);
@@ -321,7 +350,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <button
                   key={ch.id}
                   type="button"
-                  onClick={() => onSelectCharacter(ch.id)}
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onSelectCharacter(ch.id);
+                  }}
                   aria-pressed={isActive}
                   title={`${ch.label} (${ch.key})`}
                   className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-bold transition-colors cursor-pointer ${

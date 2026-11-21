@@ -101,6 +101,7 @@ export interface Stickman {
   wallNearLedge: boolean;
   wallRegrabCooldown: number;
   lastWallClingSide: -1 | 0 | 1;
+  wallExhaustedSide: -1 | 0 | 1;
   wallJumpLockTimer: number;
   ledgeClimbTimer: number;
   ledgeClimbDuration: number;

@@ -109,6 +109,7 @@ export interface FluidStickState {
   wallReleaseTimer: number;
   wallRegrabCooldown: number;
   lastWallClingSide: -1 | 0 | 1;
+  wallExhaustedSide: -1 | 0 | 1;
   wallJumpLockTimer: number;
   hangSwingPhase: number;
   hangSwingAmp: number;
@@ -240,6 +241,7 @@ export function createFluidStick(spawnX: number, floorY: number): FluidStickStat
     wallReleaseTimer: 0,
     wallRegrabCooldown: 0,
     lastWallClingSide: 0,
+    wallExhaustedSide: 0,
     wallJumpLockTimer: 0,
     hangSwingPhase: 0,
     hangSwingAmp: 0,
@@ -561,6 +563,7 @@ export function stepFluidStick(
       stick.grounded = true;
       stick.wallClingSide = 0;
       stick.wallNearLedge = false;
+      stick.wallExhaustedSide = 0;
     }
     updateFluidSprings(stick, clampedDt, 0);
     return events;
@@ -590,6 +593,7 @@ export function stepFluidStick(
         stick.vy = cfg.wallJumpVy;
         stick.facing = awayDir;
         stick.lastWallClingSide = wallSide;
+        stick.wallExhaustedSide = 0;
         stick.wallClingSide = 0;
         stick.wallReleaseTimer = 0;
         stick.wallClingTimer = 0;
@@ -603,6 +607,7 @@ export function stepFluidStick(
         stick.vx = awayDir * 48;
         stick.vy = 65;
         stick.lastWallClingSide = wallSide;
+        stick.wallExhaustedSide = wallSide;
         stick.wallClingSide = 0;
         stick.wallClingTimer = 0;
         stick.wallNearLedge = false;
@@ -619,6 +624,7 @@ export function stepFluidStick(
       stick.vy = cfg.wallJumpVy;
       stick.facing = awayDir;
       stick.lastWallClingSide = wallSide;
+      stick.wallExhaustedSide = 0;
       stick.wallClingSide = 0;
       stick.wallClingTimer = 0;
       stick.wallNearLedge = false;
@@ -707,8 +713,8 @@ export function stepFluidStick(
   }
 
   // Variable jump height cut on early release
-  if (!input.jumpHeld && stick.vy < -220) {
-    stick.vy *= 0.85;
+  if (!input.jumpHeld && stick.vy < -240) {
+    stick.vy *= 0.87;
   }
 
   // 5. Gravity
@@ -835,6 +841,7 @@ export function stepFluidStick(
     stick.coyoteTimer = 0.11;
     stick.wallClingSide = 0;
     stick.wallRegrabCooldown = 0;
+    stick.wallExhaustedSide = 0;
     if (!wasGrounded && impactVy > 160) {
       const squashAmt = clamp(impactVy / 650, 0.25, 1.0) * 0.18 * cfg.squashStretchFactor;
       stick.squashX = 1 + squashAmt;
@@ -844,6 +851,7 @@ export function stepFluidStick(
   } else if (
     touchedWallSide !== 0 &&
     moveDir === touchedWallSide &&
+    touchedWallSide !== stick.wallExhaustedSide &&
     (stick.wallRegrabCooldown <= 0 || touchedWallSide !== stick.lastWallClingSide)
   ) {
     // Match Orange's Cling Condition: attach when touching wall WHILE holding toward it

@@ -384,6 +384,9 @@ export default function App() {
             });
           }
         });
+        if (sim.fluidStick.grounded) {
+          sim.fluidStick.y += deltaY;
+        }
       }
     };
 
@@ -402,9 +405,10 @@ export default function App() {
       }
 
       if (phaseRef.current === 'title') {
-        if (e.code === 'Enter' || e.code === 'Space') {
+        if ((e.code === 'Enter' || e.code === 'Space') && !e.repeat) {
           e.preventDefault();
           startGame();
+          sim.keysHeld.add(e.code);
         }
         return;
       }
@@ -444,6 +448,9 @@ export default function App() {
         }
       }
 
+      if (e.repeat) {
+        return;
+      }
       if (!sim.keysHeld.has(e.code)) {
         sim.keysJustPressed.add(e.code);
       }
@@ -539,7 +546,7 @@ export default function App() {
 
         const moveLeft = held.has('ArrowLeft') || held.has('KeyA') || th.left;
         const moveRight = held.has('ArrowRight') || held.has('KeyD') || th.right;
-        const moveUp = held.has('ArrowUp') || held.has('KeyW') || th.jump;
+        const moveUp = held.has('ArrowUp') || held.has('KeyW');
         const moveDown = held.has('ArrowDown') || held.has('KeyS');
 
         let aimX = sim.touchAimX;
@@ -614,7 +621,7 @@ export default function App() {
           sim.partner
         );
 
-        stepStickmanPhysics(
+        const bEvents = stepStickmanPhysics(
           sim.partner,
           sim.world,
           activeChar === 'blue' ? playerInput : IDLE_INPUT,
@@ -733,44 +740,53 @@ export default function App() {
           spawnBurst(cEvents.impactX, cEvents.impactY, 6, '#94A3B8', 140, 'spark');
         }
 
-        const pFootX = (sim.player.points.lFoot.x + sim.player.points.rFoot.x) * 0.5;
-        const pFootY = Math.max(sim.player.points.lFoot.y, sim.player.points.rFoot.y);
+        const emitStickmanFeedback = (
+          st: Stickman,
+          ev: ReturnType<typeof stepStickmanPhysics>,
+          sparkColor: string
+        ) => {
+          const footX = (st.points.lFoot.x + st.points.rFoot.x) * 0.5;
+          const footY = Math.max(st.points.lFoot.y, st.points.rFoot.y);
 
-        if (pEvents.attacked) {
-          soundEngine.play(sim.player.hasSword ? 'swordSwing' : 'attack');
-        }
-        if (pEvents.coopLaunched) {
-          soundEngine.play('coopLaunch');
-          spawnBurst(sim.player.points.pelvis.x, sim.player.points.pelvis.y + 20, 1, '#38BDF8', 0, 'ring');
-          spawnBurst(sim.player.points.pelvis.x, sim.player.points.pelvis.y + 20, 10, '#E0F2FE', 180, 'spark');
-        }
-        if (pEvents.risingLaunched) {
-          soundEngine.play('coopLaunch');
-          spawnBurst(pFootX, pFootY, 10, '#FBBF24', 190, 'spark');
-        }
-        if (pEvents.ceilingHurt) {
-          soundEngine.play('hurt');
-          sim.hitstop = 0.05;
-          sim.trauma = Math.min(1, sim.trauma + 0.45);
-          spawnBurst(sim.player.points.head.x, sim.player.points.head.y, 1, '#EF4444', 0, 'ring');
-          spawnBurst(sim.player.points.head.x, sim.player.points.head.y, 12, '#FCA5A5', 220, 'spark');
-        }
-        if (pEvents.jumped) {
-          soundEngine.play('jump');
-          spawnBurst(pFootX, pFootY, 5, '#CBD5E1', 90, 'dust');
-        }
-        if (pEvents.wallJumped) {
-          soundEngine.play('wallJump');
-          spawnBurst(sim.player.points.chest.x, sim.player.points.chest.y, 6, '#FB923C', 130, 'spark');
-        }
-        if (pEvents.dashed) {
-          soundEngine.play('dash');
-          spawnBurst(sim.player.points.pelvis.x, sim.player.points.pelvis.y, 7, '#FF6B2B', 150, 'spark');
-        }
-        if (pEvents.landed) {
-          soundEngine.play('land');
-          spawnBurst(pFootX, pFootY, 5, '#94A3B8', 85, 'dust');
-        }
+          if (ev.attacked) {
+            soundEngine.play(st.hasSword ? 'swordSwing' : 'attack');
+          }
+          if (ev.coopLaunched) {
+            soundEngine.play('coopLaunch');
+            spawnBurst(st.points.pelvis.x, st.points.pelvis.y + 20, 1, '#38BDF8', 0, 'ring');
+            spawnBurst(st.points.pelvis.x, st.points.pelvis.y + 20, 10, '#E0F2FE', 180, 'spark');
+          }
+          if (ev.risingLaunched) {
+            soundEngine.play('coopLaunch');
+            spawnBurst(footX, footY, 10, '#FBBF24', 190, 'spark');
+          }
+          if (ev.ceilingHurt) {
+            soundEngine.play('hurt');
+            sim.hitstop = 0.05;
+            sim.trauma = Math.min(1, sim.trauma + 0.45);
+            spawnBurst(st.points.head.x, st.points.head.y, 1, '#EF4444', 0, 'ring');
+            spawnBurst(st.points.head.x, st.points.head.y, 12, '#FCA5A5', 220, 'spark');
+          }
+          if (ev.jumped) {
+            soundEngine.play('jump');
+            spawnBurst(footX, footY, 5, '#CBD5E1', 90, 'dust');
+          }
+          if (ev.wallJumped) {
+            soundEngine.play('wallJump');
+            spawnBurst(st.points.chest.x, st.points.chest.y, 6, sparkColor, 130, 'spark');
+          }
+          if (ev.dashed) {
+            soundEngine.play('dash');
+            spawnBurst(st.points.pelvis.x, st.points.pelvis.y, 7, sparkColor, 150, 'spark');
+          }
+          if (ev.landed) {
+            soundEngine.play('land');
+            spawnBurst(footX, footY, 5, '#94A3B8', 85, 'dust');
+          }
+        };
+
+        emitStickmanFeedback(sim.player, pEvents, '#FF6B2B');
+        emitStickmanFeedback(sim.partner, bEvents, '#38BDF8');
 
         // Complete interaction right as hand/foot enters the target button
         let interactRes: StickmanWorldFeedback = {
@@ -779,10 +795,13 @@ export default function App() {
           closedAppId: null,
           toggledStartMenu: false,
         };
-        const reach = activeChar === 'blue' ? sim.partner.interactReach : sim.player.interactReach;
-        if (reach && reach.active && !reach.triggered && reach.elapsed >= reach.duration * 0.42) {
-          reach.triggered = true;
-          interactRes = executeInteractTarget(sim.world, reach);
+        for (const st of [sim.player, sim.partner]) {
+          const reach = st.interactReach;
+          if (reach && reach.active && !reach.triggered && reach.elapsed >= reach.duration * 0.42) {
+            reach.triggered = true;
+            interactRes = executeInteractTarget(sim.world, reach);
+            break;
+          }
         }
 
         if (interactRes.openedAppId) {
