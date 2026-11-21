@@ -1170,7 +1170,7 @@ export function stepStickmanPhysics(
 
   // Handle direct Jump or controlled Fancy-Pants Wall Jump between barriers
   if (stickman.jumpBufferTimer > 0 && canAct) {
-    if (stickman.coyoteTimer > 0) {
+    if (stickman.coyoteTimer > 0 && pelvisVy >= -140) {
       launchStickmanUpward(stickman, JUMP_VY, subDt, false);
       if (moveDir !== 0) {
         stickman.facing = moveDir as 1 | -1;
@@ -1294,17 +1294,19 @@ export function stepStickmanPhysics(
     const clingRelease = rawRelease * rawRelease * (3 - 2 * rawRelease);
 
     const isIdleGrounded =
-      stickman.grounded && moveDir === 0 && stickman.dashTimer <= 0 && stickman.hurtTimer <= 0;
+      stickman.grounded && pelvisVy >= -50 && moveDir === 0 && stickman.dashTimer <= 0 && stickman.hurtTimer <= 0;
     const gravityScale =
       stickman.cursorGrabbed
         ? 0.04
         : stickman.dashTimer > 0
           ? 0.05
-          : isWallCling
-            ? 0.08 + clingRelease * 0.48
-            : isIdleGrounded
-              ? 0.5
-              : 1.0;
+          : pelvisVy < -50
+            ? 1.0
+            : isWallCling
+              ? 0.08 + clingRelease * 0.48
+              : isIdleGrounded
+                ? 0.5
+                : 1.0;
 
     const dampIdle =
       stickman.grounded &&
@@ -1983,15 +1985,15 @@ export function stepStickmanPhysics(
         springTo(pts.lHand, lArm.endX, lArm.endY, 0.24);
         springTo(pts.rHand, rArm.endX, rArm.endY, 0.24);
       } else {
-        // Natural relaxed symmetric idle stance seated firmly on ground (zero horizontal creep)
-        springTo(pts.lFoot, px - f * 4.5, py + 35.8, 0.22);
-        springTo(pts.rFoot, px + f * 4.5, py + 35.8, 0.22);
-        springTo(pts.lKnee, px - f * 2.5, py + 17.9, 0.24);
-        springTo(pts.rKnee, px + f * 2.5, py + 17.9, 0.24);
-        springTo(pts.lElbow, px - f * 4.5, py - 13 + breath * 0.4, 0.2);
-        springTo(pts.rElbow, px + f * 4.5, py - 12.5 + breath * 0.4, 0.2);
-        springTo(pts.lHand, px - f * 5.8, py + 0.5 + breath * 0.6, 0.22);
-        springTo(pts.rHand, px + f * 6.2, py - 0.5 + breath * 0.6, 0.22);
+        // Natural relaxed symmetric idle stance with clean limb separation (zero clipping/creep)
+        springTo(pts.lFoot, px - f * 7.2, py + 35.8, 0.22);
+        springTo(pts.rFoot, px + f * 7.2, py + 35.8, 0.22);
+        springTo(pts.lKnee, px - f * 4.4, py + 17.9, 0.24);
+        springTo(pts.rKnee, px + f * 4.4, py + 17.9, 0.24);
+        springTo(pts.lElbow, px - f * 8.2, py - 12.5 + breath * 0.4, 0.2);
+        springTo(pts.rElbow, px + f * 8.2, py - 12.0 + breath * 0.4, 0.2);
+        springTo(pts.lHand, px - f * 10.2, py + 3.5 + breath * 0.6, 0.22);
+        springTo(pts.rHand, px + f * 10.4, py + 3.0 + breath * 0.6, 0.22);
       }
     }
 
@@ -2279,7 +2281,13 @@ export function stepStickmanPhysics(
   }
 
   // Update grounded, coyote, landing squash, window pushing, and Fancy-Pants wall-cling state
-  stickman.grounded = lastCollision.grounded && !events.risingLaunched && !events.coopLaunched;
+  stickman.grounded =
+    lastCollision.grounded &&
+    !events.risingLaunched &&
+    !events.coopLaunched &&
+    !events.jumped &&
+    !events.wallJumped &&
+    pelvisVy >= -80;
   stickman.pushingSide = 0;
 
   if (stickman.grounded) {

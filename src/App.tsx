@@ -626,11 +626,27 @@ export default function App() {
           sim.fluidStick,
           sim.world,
           activeChar === 'fluid' ? playerInput : IDLE_INPUT,
-          dt
+          dt,
+          sim.cursor,
+          sim.creatures
         );
         if (fEvents.jumped) soundEngine.play('jump');
         if (fEvents.wallJumped) soundEngine.play('wallJump');
         if (fEvents.landed) soundEngine.play('land');
+        if (fEvents.attacked) soundEngine.play(sim.fluidStick.hasSword ? 'swordSwing' : 'attack');
+        if (fEvents.pickedUpSword) {
+          soundEngine.play('swordPickup');
+          spawnBurst(sim.fluidStick.x, sim.fluidStick.y - 10, 8, '#10B981', 150, 'spark');
+        }
+        if (fEvents.threwSword) {
+          soundEngine.play('swordSwing');
+          spawnBurst(sim.fluidStick.x + sim.fluidStick.facing * 16, sim.fluidStick.y - 18, 6, '#94A3B8', 140, 'spark');
+        }
+        if (fEvents.hitCreature) {
+          sim.hitstop = 0.03;
+          sim.trauma = Math.min(1, sim.trauma + 0.16);
+          spawnBurst(sim.fluidStick.x + sim.fluidStick.facing * 26, sim.fluidStick.y - 16, 8, '#F8FAFC', 170, 'spark');
+        }
         if (fEvents.openedAppId) soundEngine.play('windowOpen');
         if (fEvents.closedAppId) soundEngine.play('windowClose');
         if (fEvents.minimizedAppId || fEvents.toggledStartMenu) soundEngine.play('startToggle');
@@ -643,9 +659,9 @@ export default function App() {
           sim.player,
           dt,
           {
-            pressed: pickThrowPressed,
-            held: pickThrowHeld && sim.pickThrowStartedWithSword,
-            released: pickThrowReleased,
+            pressed: activeChar === 'orange' ? pickThrowPressed : false,
+            held: activeChar === 'orange' ? pickThrowHeld && sim.pickThrowStartedWithSword : false,
+            released: activeChar === 'orange' ? pickThrowReleased : false,
             aimX,
             aimY,
             chargeTime,
