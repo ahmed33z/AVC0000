@@ -79,6 +79,7 @@ export interface HangState {
   shimmyActiveBlend?: number;
   swayAngle?: number;
   swayVel?: number;
+  gripHand?: 'left' | 'right';
 }
 
 export interface InteractReachState {
@@ -130,6 +131,7 @@ export interface Stickman {
   dropThroughAppId: AppId | null;
   dropThroughKind: WindowSurfaceKind | null;
   dropThroughTimer: number;
+  hangClimbCooldown?: number;
   prevDownHeld: boolean;
   coyoteTimer: number;
   jumpBufferTimer: number;
@@ -164,6 +166,7 @@ export interface Stickman {
   attackComboWindow: number;
   hangKickTimer: number;
   hasSword: boolean;
+  activeSwordHand?: 'left' | 'right';
   swordSwingTimer: number;
   swordSwingCooldown: number;
   swordThrowAiming: boolean;
@@ -319,6 +322,9 @@ export interface DroppedSword {
   glowPhase: number;
   thrownByPlayer?: boolean;
   hitCooldown?: number;
+  originWindowId?: AppId | null;
+  hasBounced?: boolean;
+  canAutoCatch?: boolean;
 }
 
 export interface CursorEnemyState {

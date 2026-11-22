@@ -67,9 +67,9 @@ export const FLUID_STICK_CONFIG = {
   attackDuration: 0.34,
   attackCooldown: 0.24,
   grabDuration: 0.24,
-  throwDuration: 0.36,
-  throwSpeedX: 680,
-  throwSpeedY: -140,
+  throwDuration: 0.24,
+  throwSpeedX: 780,
+  throwSpeedY: -95,
   // Anatomy proportions
   upperArmLen: 13.5,
   lowerArmLen: 13.5,
@@ -154,6 +154,7 @@ export interface FluidStickState {
   interactReach: FluidInteractReach | null;
   // Real world sword / combat state
   hasSword: boolean;
+  activeSwordHand?: 'left' | 'right';
   swordPickupReach: FluidSwordPickupReach | null;
   attackTimer: number;
   attackCooldown: number;
@@ -179,6 +180,7 @@ export interface FluidStickState {
   dropThroughAppId: AppId | null;
   dropThroughKind: WindowSurfaceKind | null;
   dropThroughTimer: number;
+  hangClimbCooldown?: number;
   prevDownHeld: boolean;
   hp: number;
   maxHp: number;
@@ -305,6 +307,7 @@ export function createFluidStick(spawnX: number, floorY: number): FluidStickStat
     squashY: 1,
     interactReach: null,
     hasSword: false,
+    activeSwordHand: 'right',
     swordPickupReach: null,
     attackTimer: 0,
     attackCooldown: 0,
@@ -318,7 +321,7 @@ export function createFluidStick(spawnX: number, floorY: number): FluidStickStat
     insideWindowId: null,
     hangState: null,
     hangPullUpTimer: 0,
-    hangPullUpDuration: 0.36,
+    hangPullUpDuration: 0.68,
     hangPullUpStartX: spawnX,
     hangPullUpStartY: floorY - footOffset,
     hangPullUpTargetX: spawnX,
@@ -329,6 +332,7 @@ export function createFluidStick(spawnX: number, floorY: number): FluidStickStat
     dropThroughAppId: null,
     dropThroughKind: null,
     dropThroughTimer: 0,
+    hangClimbCooldown: 0,
     prevDownHeld: false,
     hp: 100,
     maxHp: 100,
@@ -446,6 +450,9 @@ export function stepFluidStick(
   if (stick.hangDropAnimTimer > 0) {
     stick.hangDropAnimTimer = Math.max(0, stick.hangDropAnimTimer - clampedDt);
   }
+  if (stick.hangClimbCooldown && stick.hangClimbCooldown > 0) {
+    stick.hangClimbCooldown = Math.max(0, stick.hangClimbCooldown - clampedDt);
+  }
 
   const downJustPressed = Boolean(input.downPressed) || (input.down && !stick.prevDownHeld);
   stick.prevDownHeld = input.down;
@@ -506,10 +513,21 @@ export function stepFluidStick(
         stick.hasSword = false;
         const speedX = stick.facing * cfg.throwSpeedX + stick.vx * 0.25;
         const speedY = cfg.throwSpeedY;
+        const spawnX = stick.x + stick.facing * 20;
+        const spawnY = stick.y - 20;
+        const containingApp =
+          world.apps.find(
+            (a) =>
+              (a.status === 'open' || a.status === 'opening') &&
+              spawnX >= a.currentRect.x &&
+              spawnX <= a.currentRect.x + a.currentRect.width &&
+              spawnY >= a.currentRect.y &&
+              spawnY <= a.currentRect.y + a.currentRect.height
+          )?.id ?? null;
         const thrownSword: DroppedSword = {
           id: nextFluidSwordId++,
-          x: stick.x + stick.facing * 20,
-          y: stick.y - 20,
+          x: spawnX,
+          y: spawnY,
           vx: speedX,
           vy: speedY,
           angle: Math.atan2(speedY, speedX),
@@ -518,6 +536,9 @@ export function stepFluidStick(
           glowPhase: 0,
           thrownByPlayer: true,
           hitCooldown: 0,
+          originWindowId: stick.insideWindowId ?? containingApp,
+          hasBounced: false,
+          canAutoCatch: false,
         };
         cursor.droppedSwords.push(thrownSword);
         events.threwSword = true;
@@ -573,7 +594,12 @@ export function stepFluidStick(
     }
   }
 
-  if (input.jumpPressed && canAct) {
+  if (
+    input.jumpPressed &&
+    canAct &&
+    stick.hangPullUpTimer <= 0 &&
+    (stick.hangClimbCooldown ?? 0) <= 0
+  ) {
     stick.jumpBufferTimer = 0.13;
   }
   if (input.interactPressed && canAct) {
@@ -672,6 +698,7 @@ export function stepFluidStick(
       : stick.hangPullUpTargetX;
     const targetY = targetSurfY - footOffset;
 
+    stick.jumpBufferTimer = 0;
     stick.hangPullUpTimer = Math.max(0, stick.hangPullUpTimer - clampedDt);
     const t = 1 - clamp(stick.hangPullUpTimer / Math.max(0.01, stick.hangPullUpDuration), 0, 1);
     const midVaultY = targetY + 22;
@@ -686,6 +713,8 @@ export function stepFluidStick(
 
     if (stick.hangPullUpTimer <= 0.001) {
       stick.hangPullUpTimer = 0;
+      stick.hangClimbCooldown = 0.34;
+      stick.jumpBufferTimer = 0;
       stick.x = targetX;
       stick.y = targetY;
       stick.grounded = true;
@@ -737,7 +766,7 @@ export function stepFluidStick(
         minX: surf.minX,
         maxX: surf.maxX,
         enterElapsed: 0,
-        enterDuration: 0.28,
+        enterDuration: 0.50,
         enterSource: 'above',
         enterStartY: stick.y,
         shimmyPhase: 0,
@@ -746,7 +775,9 @@ export function stepFluidStick(
         shimmyActiveBlend: 0,
         swayAngle: 0,
         swayVel: 0,
+        gripHand: stick.facing === 1 ? 'left' : 'right',
       };
+      stick.activeSwordHand = stick.facing === 1 ? 'right' : 'left';
       stick.hangKickTimer = 0;
       stick.hangKickHitApplied = false;
       stick.grounded = false;
@@ -756,7 +787,7 @@ export function stepFluidStick(
       stick.vy = 0;
       stick.dropThroughAppId = surf.appId;
       stick.dropThroughKind = surf.kind;
-      stick.dropThroughTimer = 0.24;
+      stick.dropThroughTimer = 0.44;
     }
   // Rule C: Unified HANGING state (gravity paused, suspended until Jump pull-up or Down drop)
   } else if (stick.hangState && stick.hangState.active) {
@@ -815,10 +846,25 @@ export function stepFluidStick(
       hang.swayAngle = swayAngle;
       hang.swayVel = swayVel;
 
-      // Jump -> smooth pull-up onto surface
-      if (stick.jumpBufferTimer > 0 && canAct) {
-        stick.hangPullUpDuration = 0.36;
-        stick.hangPullUpTimer = 0.36;
+      // Keep alternating sword grip hand metadata updated while hanging with sword
+      if (stick.hasSword) {
+        const baseSwitch = stick.facing === 1 ? 0 : 1;
+        let switchT = baseSwitch;
+        if ((hang.shimmyActiveBlend ?? 0) > 0.08 && enterRatio >= 0.55) {
+          const altWave = (stick.facing === 1 ? 1 : -1) * Math.cos(hang.shimmyPhase ?? 0);
+          const movingSwitch = clamp(0.5 - 0.5 * Math.tanh(altWave * 3.0), 0, 1);
+          switchT = baseSwitch * (1 - (hang.shimmyActiveBlend ?? 0)) + movingSwitch * (hang.shimmyActiveBlend ?? 0);
+        }
+        hang.gripHand = switchT < 0.5 ? 'left' : 'right';
+        stick.activeSwordHand = hang.gripHand === 'left' ? 'right' : 'left';
+      } else {
+        stick.activeSwordHand = stick.facing === 1 ? 'right' : 'left';
+      }
+
+      // Jump -> deliberate pull-up onto surface
+      if (stick.jumpBufferTimer > 0 && canAct && (stick.hangClimbCooldown ?? 0) <= 0) {
+        stick.hangPullUpDuration = 0.68;
+        stick.hangPullUpTimer = 0.68;
         stick.hangPullUpStartX = stick.x;
         stick.hangPullUpStartY = stick.y;
         stick.hangPullUpTargetX = hang.anchorX;
@@ -847,19 +893,20 @@ export function stepFluidStick(
         return events;
       }
 
-      // Down -> release grip and drop to next surface below
+      // Down -> deliberate release grip and drop to next surface below
       if (downJustPressed && canAct) {
         stick.dropThroughAppId = hang.appId;
         stick.dropThroughKind = hang.kind;
-        stick.dropThroughTimer = 0.28;
-        stick.hangDropAnimTimer = 0.2;
+        stick.dropThroughTimer = 0.46;
+        stick.hangDropAnimTimer = 0.36;
+        stick.hangClimbCooldown = 0.24;
         stick.hangState = null;
         stick.hangKickTimer = 0;
         stick.grounded = false;
         stick.standingSurface = null;
         stick.coyoteTimer = 0;
         stick.y += 4;
-        stick.vy = 135;
+        stick.vy = 85;
       } else {
         if (canAct && (input.attackPressed || input.dashPressed) && stick.attackCooldown <= 0) {
           stick.hangKickTimer = 0.30;
@@ -1298,6 +1345,7 @@ export function stepFluidStick(
       stick.hangState === null &&
       stick.hangPullUpTimer <= 0 &&
       stick.hangDropAnimTimer <= 0 &&
+      (stick.hangClimbCooldown ?? 0) <= 0 &&
       stick.wallClingSide === 0 &&
       stick.vy >= -280 &&
       stick.vy <= 580
@@ -1340,7 +1388,7 @@ export function stepFluidStick(
         minX: caughtHang.minX,
         maxX: caughtHang.maxX,
         enterElapsed: 0,
-        enterDuration: 0.16,
+        enterDuration: 0.34,
         enterSource: 'below',
         enterStartY: stick.y,
         shimmyPhase: 0,
@@ -1349,7 +1397,9 @@ export function stepFluidStick(
         shimmyActiveBlend: 0,
         swayAngle: 0,
         swayVel: 0,
+        gripHand: stick.facing === 1 ? 'left' : 'right',
       };
+      stick.activeSwordHand = stick.facing === 1 ? 'right' : 'left';
       stick.hangKickTimer = 0;
       stick.hangKickHitApplied = false;
       stick.vx = 0;
@@ -1833,11 +1883,27 @@ export function renderFluidStick(
     }
 
     if (stick.hasSword) {
-      // One-handed hang with free hand (left); right hand holds the sword cleanly beside torso
-      lHandX = singleGripX;
-      lHandY = singleGripY;
-      rHandX = neckX + f * 12.5 + hangPendulumOffset * 0.25;
-      rHandY = neckY + 17.5 + Math.abs(speedRatioH) * 1.2;
+      // Stationary: hang cleanly with single free hand; Moving horizontally: alternate gripping hand & pass sword cleanly
+      const baseSwitch = f === 1 ? 0 : 1;
+      let switchT = baseSwitch;
+      if (shimmyBlend > 0.08 && enterRatio >= 0.55) {
+        const altWave = (f === 1 ? 1 : -1) * Math.cos(shimmyPhase);
+        const movingSwitch = clamp(0.5 - 0.5 * Math.tanh(altWave * 3.0), 0, 1);
+        switchT = baseSwitch * (1 - shimmyBlend) + movingSwitch * shimmyBlend;
+      }
+      const gripLX = handGripLX * shimmyBlend + singleGripX * (1 - shimmyBlend);
+      const gripLY = handGripLY * shimmyBlend + singleGripY * (1 - shimmyBlend);
+      const gripRX = handGripRX * shimmyBlend + singleGripX * (1 - shimmyBlend);
+      const gripRY = handGripRY * shimmyBlend + singleGripY * (1 - shimmyBlend);
+
+      const swordSideSign = 1 - 2 * switchT;
+      const swordCarryX = neckX + swordSideSign * 12.5 + hangPendulumOffset * 0.25;
+      const swordCarryY = neckY + 17.5 + Math.abs(speedRatioH) * 1.2;
+
+      lHandX = gripLX * (1 - switchT) + swordCarryX * switchT;
+      lHandY = gripLY * (1 - switchT) + swordCarryY * switchT;
+      rHandX = swordCarryX * (1 - switchT) + gripRX * switchT;
+      rHandY = swordCarryY * (1 - switchT) + gripRY * switchT;
     } else {
       lHandX = handGripLX;
       lHandY = handGripLY;
@@ -2009,6 +2075,14 @@ export function renderFluidStick(
 
   // Render the real Black Sword in hand when picked up from cursor-drawn enemies
   if (stick.hasSword) {
+    const useLeftSwordHand =
+      Boolean(stick.hangState?.active) && stick.hangState?.gripHand === 'right';
+    const swordArmEnd = useLeftSwordHand ? lArm : rArm;
+    const swSide = stick.hangState?.active
+      ? useLeftSwordHand
+        ? -1
+        : 1
+      : f;
     let swordAngle = f === 1 ? -0.35 : Math.PI + 0.35;
     if (stick.attackTimer > 0) {
       const t = 1 - stick.attackTimer / Math.max(0.01, cfg.attackDuration);
@@ -2017,10 +2091,10 @@ export function renderFluidStick(
     } else if (stick.throwTimer > 0) {
       swordAngle = f === 1 ? -0.15 : Math.PI + 0.15;
     } else if (stick.hangState?.active) {
-      swordAngle = f === 1 ? 0.54 : Math.PI - 0.54;
+      swordAngle = swSide === 1 ? 0.54 : Math.PI - 0.54;
     }
     ctx.save();
-    ctx.translate(rArm.ex, rArm.ey);
+    ctx.translate(swordArmEnd.ex, swordArmEnd.ey);
     ctx.rotate(swordAngle);
     // Blade
     ctx.strokeStyle = '#0F172A';

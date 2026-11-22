@@ -997,6 +997,7 @@ test('blackSwordsman drawing, zero-recoil merged attack/dash, no pinning/project
   assert.equal(killEv.creatureDispelled, true, 'Melee strike should defeat low-HP Black Swordsman');
   assert.equal(cursor.droppedSwords.length, 1, 'Defeated Black Swordsman must drop its Black Sword');
 
+  cursor.grabCooldown = 5;
   for (let i = 0; i < 50; i++) {
     fighter.points.pelvis.x = cursor.droppedSwords[0]?.x ?? fighter.points.pelvis.x;
     const ev = stepCursorAndCreatures(cursor, creatures, world, fighter, 1 / 60, false);

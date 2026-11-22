@@ -706,7 +706,11 @@ export function renderStickman(
 
   // Black Sword held & swung by player (if picked up from defeated Black Swordsman)
   if (stickman.hasSword) {
-    const swordHand = stickman.facing === 1 ? p.rHand : p.lHand;
+    const useRightSwordHand =
+      stickman.pose === 'hang' && stickman.hangState?.active && stickman.hangState.gripHand
+        ? stickman.hangState.gripHand === 'left'
+        : stickman.facing === 1;
+    const swordHand = useRightSwordHand ? p.rHand : p.lHand;
     const f = stickman.facing;
     let swordAngle = f === 1 ? 0.32 : Math.PI - 0.32;
 
@@ -758,7 +762,8 @@ export function renderStickman(
       }
       swordAngle = f === 1 ? localA : Math.PI - localA;
     } else if (stickman.pose === 'hang') {
-      swordAngle = f === 1 ? 0.54 : Math.PI - 0.54;
+      const swSide = useRightSwordHand ? 1 : -1;
+      swordAngle = swSide === 1 ? 0.54 : Math.PI - 0.54;
     } else if (stickman.pose === 'run') {
       swordAngle = f === 1 ? -2.38 : Math.PI + 2.38;
     }

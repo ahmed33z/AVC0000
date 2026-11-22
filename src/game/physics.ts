@@ -120,6 +120,7 @@ export function createStickman(
     dropThroughAppId: null,
     dropThroughKind: null,
     dropThroughTimer: 0,
+    hangClimbCooldown: 0,
     prevDownHeld: false,
     coyoteTimer: 0.11,
     jumpBufferTimer: 0,
@@ -154,6 +155,7 @@ export function createStickman(
     attackComboWindow: 0,
     hangKickTimer: 0,
     hasSword: false,
+    activeSwordHand: 'right',
     swordSwingTimer: 0,
     swordSwingCooldown: 0,
     swordThrowAiming: false,
@@ -1194,6 +1196,9 @@ export function stepStickmanPhysics(
   if (stickman.hangDropAnimTimer > 0) {
     stickman.hangDropAnimTimer = Math.max(0, stickman.hangDropAnimTimer - clampedDt);
   }
+  if (stickman.hangClimbCooldown && stickman.hangClimbCooldown > 0) {
+    stickman.hangClimbCooldown = Math.max(0, stickman.hangClimbCooldown - clampedDt);
+  }
   if (stickman.dashTimer > 0) stickman.dashTimer = Math.max(0, stickman.dashTimer - clampedDt);
   if (stickman.dashCooldown > 0) stickman.dashCooldown = Math.max(0, stickman.dashCooldown - clampedDt);
   if (stickman.attackTimer > 0) stickman.attackTimer = Math.max(0, stickman.attackTimer - clampedDt);
@@ -1274,7 +1279,13 @@ export function stepStickmanPhysics(
 
   const canAct = stickman.hurtTimer <= 0 && !stickman.cursorGrabbed;
 
-  if (input.jumpPressed && canAct && !stickman.swordThrowAiming) {
+  if (
+    input.jumpPressed &&
+    canAct &&
+    !stickman.swordThrowAiming &&
+    stickman.hangPullUpTimer <= 0 &&
+    (stickman.hangClimbCooldown ?? 0) <= 0
+  ) {
     stickman.jumpBufferTimer = 0.12;
   }
 
@@ -1295,9 +1306,11 @@ export function stepStickmanPhysics(
         : stickman.hangPullUpTargetX;
       const targetPy = targetSurfY - 40.5;
 
+      stickman.jumpBufferTimer = 0;
       stickman.hangPullUpTimer = Math.max(0, stickman.hangPullUpTimer - clampedDt);
       const ptsPull = stickman.points;
       const fPull = stickman.facing;
+      stickman.activeSwordHand = fPull === 1 ? 'right' : 'left';
       const t = 1 - clamp(stickman.hangPullUpTimer / Math.max(0.01, stickman.hangPullUpDuration), 0, 1);
 
       // Phase 1 (0..0.42): Pull chest up & drive lead leg/knee up onto the ledge
@@ -1412,6 +1425,8 @@ export function stepStickmanPhysics(
 
       if (stickman.hangPullUpTimer <= 0.001) {
         stickman.hangPullUpTimer = 0;
+        stickman.hangClimbCooldown = 0.34;
+        stickman.jumpBufferTimer = 0;
         stickman.grounded = true;
         stickman.groundY = targetSurfY;
         stickman.coyoteTimer = 0.11;
@@ -1474,7 +1489,7 @@ export function stepStickmanPhysics(
         minX: surf.minX,
         maxX: surf.maxX,
         enterElapsed: 0,
-        enterDuration: 0.28,
+        enterDuration: 0.50,
         enterSource: 'above',
         enterStartY: stickman.points.pelvis.y,
         shimmyPhase: 0,
@@ -1483,13 +1498,15 @@ export function stepStickmanPhysics(
         shimmyActiveBlend: 0,
         swayAngle: 0,
         swayVel: 0,
+        gripHand: stickman.facing === 1 ? 'left' : 'right',
       };
+      stickman.activeSwordHand = stickman.facing === 1 ? 'right' : 'left';
       stickman.grounded = false;
       stickman.standingSurface = null;
       stickman.coyoteTimer = 0;
       stickman.dropThroughAppId = surf.appId;
       stickman.dropThroughKind = surf.kind;
-      stickman.dropThroughTimer = 0.24;
+      stickman.dropThroughTimer = 0.44;
       stickman.wallClingSide = 0;
       stickman.wallClingTimer = 0;
       stickman.wallNearLedge = false;
@@ -1558,10 +1575,10 @@ export function stepStickmanPhysics(
       hang.swayAngle = swayAngle;
       hang.swayVel = swayVel;
 
-      // Press Jump while hanging -> smooth pull-up onto the surface being hung from
-      if (stickman.jumpBufferTimer > 0 && canAct) {
-        stickman.hangPullUpDuration = 0.36;
-        stickman.hangPullUpTimer = 0.36;
+      // Press Jump while hanging -> deliberate pull-up onto the surface being hung from
+      if (stickman.jumpBufferTimer > 0 && canAct && (stickman.hangClimbCooldown ?? 0) <= 0) {
+        stickman.hangPullUpDuration = 0.68;
+        stickman.hangPullUpTimer = 0.68;
         stickman.hangPullUpStartX = stickman.points.pelvis.x;
         stickman.hangPullUpStartY = stickman.points.pelvis.y;
         stickman.hangPullUpTargetX = hang.anchorX;
@@ -1588,12 +1605,13 @@ export function stepStickmanPhysics(
         return events;
       }
 
-      // Press Down while hanging -> release grip & drop to next lower surface
+      // Press Down while hanging -> deliberate release & drop to next lower surface
       if (downJustPressed && canAct) {
         stickman.dropThroughAppId = hang.appId;
         stickman.dropThroughKind = hang.kind;
-        stickman.dropThroughTimer = 0.28;
-        stickman.hangDropAnimTimer = 0.2;
+        stickman.dropThroughTimer = 0.46;
+        stickman.hangDropAnimTimer = 0.36;
+        stickman.hangClimbCooldown = 0.24;
         stickman.hangState = null;
         stickman.hangKickTimer = 0;
         stickman.grounded = false;
@@ -1604,7 +1622,7 @@ export function stepStickmanPhysics(
           const pt = stickman.points[k];
           pt.y += 4;
           pt.prevX = pt.x;
-          pt.prevY = pt.y - 135 * subDt;
+          pt.prevY = pt.y - 85 * subDt;
         }
       } else {
         // Trigger smooth leg-kick while staying suspended in HANGING state
@@ -1762,32 +1780,42 @@ export function stepStickmanPhysics(
         ptsHang.pelvis.y = finalPelvisY;
 
         if (stickman.hasSword) {
-          // One-handed hang with free hand; sword hand holds sword cleanly down/out beside body
-          const swordCarryX = neckX + fH * 12.5 + sway * 0.45;
-          const swordCarryY = Math.min(belowY - 8, neckY + 17.5 + Math.abs(speedRatioH) * 1.2);
-          if (freeIsLeft) {
-            const lArm = computeTwoBoneJoint(neckX, neckY, singleGripX, singleGripY, 13.5, 13.5, -1, 0.2);
-            const rArm = computeTwoBoneJoint(neckX, neckY, swordCarryX, swordCarryY, 13.5, 13.5, -fH, 0.3);
-            ptsHang.lElbow.x = lArm.x;
-            ptsHang.lElbow.y = lArm.y;
-            ptsHang.lHand.x = lArm.endX;
-            ptsHang.lHand.y = lArm.endY;
-            ptsHang.rElbow.x = rArm.x;
-            ptsHang.rElbow.y = rArm.y;
-            ptsHang.rHand.x = rArm.endX;
-            ptsHang.rHand.y = rArm.endY;
-          } else {
-            const lArm = computeTwoBoneJoint(neckX, neckY, swordCarryX, swordCarryY, 13.5, 13.5, -fH, 0.3);
-            const rArm = computeTwoBoneJoint(neckX, neckY, singleGripX, singleGripY, 13.5, 13.5, 1, 0.2);
-            ptsHang.lElbow.x = lArm.x;
-            ptsHang.lElbow.y = lArm.y;
-            ptsHang.lHand.x = lArm.endX;
-            ptsHang.lHand.y = lArm.endY;
-            ptsHang.rElbow.x = rArm.x;
-            ptsHang.rElbow.y = rArm.y;
-            ptsHang.rHand.x = rArm.endX;
-            ptsHang.rHand.y = rArm.endY;
+          // Stationary: hang cleanly with single free hand; Moving horizontally: alternate gripping hand smoothly while passing sword to the opposite hand
+          const baseSwitch = fH === 1 ? 0 : 1;
+          let switchT = baseSwitch;
+          if (shimmyBlend > 0.08 && enterRatio >= 0.55) {
+            const altWave = (fH === 1 ? 1 : -1) * Math.cos(shimmyPhase);
+            const movingSwitch = clamp(0.5 - 0.5 * Math.tanh(altWave * 3.0), 0, 1);
+            switchT = baseSwitch * (1 - shimmyBlend) + movingSwitch * shimmyBlend;
           }
+          const activeGripHand: 'left' | 'right' = switchT < 0.5 ? 'left' : 'right';
+          hang.gripHand = activeGripHand;
+          stickman.activeSwordHand = activeGripHand === 'left' ? 'right' : 'left';
+
+          const gripLX = handGripLX * shimmyBlend + singleGripX * (1 - shimmyBlend);
+          const gripLY = handGripLY * shimmyBlend + singleGripY * (1 - shimmyBlend);
+          const gripRX = handGripRX * shimmyBlend + singleGripX * (1 - shimmyBlend);
+          const gripRY = handGripRY * shimmyBlend + singleGripY * (1 - shimmyBlend);
+
+          const swordSideSign = 1 - 2 * switchT; // +1 when sword in right hand, -1 when sword in left hand
+          const swordCarryX = neckX + swordSideSign * 12.5 + sway * 0.45;
+          const swordCarryY = Math.min(belowY - 8, neckY + 17.5 + Math.abs(speedRatioH) * 1.2);
+
+          const lHandTargetX = gripLX * (1 - switchT) + swordCarryX * switchT;
+          const lHandTargetY = gripLY * (1 - switchT) + swordCarryY * switchT;
+          const rHandTargetX = swordCarryX * (1 - switchT) + gripRX * switchT;
+          const rHandTargetY = swordCarryY * (1 - switchT) + gripRY * switchT;
+
+          const lArm = computeTwoBoneJoint(neckX, neckY, lHandTargetX, lHandTargetY, 13.5, 13.5, -1, 0.22);
+          const rArm = computeTwoBoneJoint(neckX, neckY, rHandTargetX, rHandTargetY, 13.5, 13.5, 1, 0.22);
+          ptsHang.lElbow.x = lArm.x;
+          ptsHang.lElbow.y = lArm.y;
+          ptsHang.lHand.x = lArm.endX;
+          ptsHang.lHand.y = lArm.endY;
+          ptsHang.rElbow.x = rArm.x;
+          ptsHang.rElbow.y = rArm.y;
+          ptsHang.rHand.x = rArm.endX;
+          ptsHang.rHand.y = rArm.endY;
         } else {
           const lArm = computeTwoBoneJoint(neckX, neckY, handGripLX, handGripLY, 13.5, 13.5, -1, 0.2);
           const rArm = computeTwoBoneJoint(neckX, neckY, handGripRX, handGripRY, 13.5, 13.5, 1, 0.2);
@@ -2011,6 +2039,7 @@ export function stepStickmanPhysics(
   ) {
     stickman.facing = moveDir as 1 | -1;
   }
+  stickman.activeSwordHand = stickman.facing === 1 ? 'right' : 'left';
 
   // Co-op upward jump boost for Player only (without Partner chasing)
   if (input.coopPressed && canAct && stickman.id === 'player') {
@@ -3506,6 +3535,7 @@ export function stepStickmanPhysics(
       stickman.hangState === null &&
       stickman.hangPullUpTimer <= 0 &&
       stickman.hangDropAnimTimer <= 0 &&
+      (stickman.hangClimbCooldown ?? 0) <= 0 &&
       stickman.wallClingSide === 0 &&
       !stickman.cursorGrabbed &&
       stickman.ledgeClimbTimer <= 0 &&
@@ -3553,7 +3583,7 @@ export function stepStickmanPhysics(
         minX: caughtHangSurface.minX,
         maxX: caughtHangSurface.maxX,
         enterElapsed: 0,
-        enterDuration: 0.16,
+        enterDuration: 0.34,
         enterSource: 'below',
         enterStartY: pts.pelvis.y,
         shimmyPhase: 0,
@@ -3562,7 +3592,9 @@ export function stepStickmanPhysics(
         shimmyActiveBlend: 0,
         swayAngle: 0,
         swayVel: 0,
+        gripHand: stickman.facing === 1 ? 'left' : 'right',
       };
+      stickman.activeSwordHand = stickman.facing === 1 ? 'right' : 'left';
       stickman.hangKickTimer = 0;
       stickman.wallClingSide = 0;
       stickman.wallClingTimer = 0;

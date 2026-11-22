@@ -520,6 +520,10 @@ export default function App() {
         const th = sim.touchHeld;
         const tj = sim.touchJustPressed;
 
+        const activeChar = activeCharacterRef.current;
+        const activeStickman = activeChar === 'blue' ? sim.partner : sim.player;
+        const isStickmanSwordUser = activeChar === 'orange' || activeChar === 'blue';
+
         const pickThrowHeld =
           held.has('KeyG') ||
           held.has('KeyV') ||
@@ -531,18 +535,25 @@ export default function App() {
           just.has('KeyH') ||
           tj.pickThrow;
         if (pickThrowPressed) {
-          sim.pickThrowStartedWithSword = sim.player.hasSword;
+          sim.pickThrowStartedWithSword = isStickmanSwordUser && activeStickman.hasSword;
         }
         const pickThrowReleased =
-          (sim.prevPickThrowHeld && !pickThrowHeld && sim.pickThrowStartedWithSword) ||
-          (pickThrowPressed && !pickThrowHeld && sim.player.hasSword);
+          isStickmanSwordUser &&
+          ((sim.prevPickThrowHeld && !pickThrowHeld && sim.pickThrowStartedWithSword) ||
+            (pickThrowPressed && !pickThrowHeld && activeStickman.hasSword));
 
-        if (sim.player.hasSword && pickThrowHeld && sim.pickThrowStartedWithSword) {
+        if (
+          isStickmanSwordUser &&
+          activeStickman.hasSword &&
+          pickThrowHeld &&
+          sim.pickThrowStartedWithSword
+        ) {
           sim.pickThrowHoldTime += dt;
         }
         const chargeTime = sim.pickThrowHoldTime;
         const isChargingThrow =
-          sim.player.hasSword &&
+          isStickmanSwordUser &&
+          activeStickman.hasSword &&
           pickThrowHeld &&
           sim.pickThrowStartedWithSword &&
           chargeTime >= 0.08;
@@ -607,8 +618,6 @@ export default function App() {
         // Step world animations (Windows + Start Menu auto-close)
         stepDesktopWorld(sim.world, dt);
 
-        const activeChar = activeCharacterRef.current;
-
         // Interact is strictly for desktop UI elements (X, -, taskbar, Start menu) — never combat
         if (playerInput.interactPressed) {
           if (activeChar === 'orange') {
@@ -672,9 +681,9 @@ export default function App() {
           sim.player,
           dt,
           {
-            pressed: activeChar === 'orange' ? pickThrowPressed : false,
-            held: activeChar === 'orange' ? pickThrowHeld && sim.pickThrowStartedWithSword : false,
-            released: activeChar === 'orange' ? pickThrowReleased : false,
+            pressed: isStickmanSwordUser ? pickThrowPressed : false,
+            held: isStickmanSwordUser ? pickThrowHeld && sim.pickThrowStartedWithSword : false,
+            released: isStickmanSwordUser ? pickThrowReleased : false,
             aimX,
             aimY,
             chargeTime,
@@ -706,7 +715,8 @@ export default function App() {
               kickFootX: sim.fluidStick.x + sim.fluidStick.facing * 26,
               kickFootY: sim.fluidStick.y + 8,
             },
-          ]
+          ],
+          isStickmanSwordUser ? activeStickman : undefined
         );
 
         sim.prevPickThrowHeld = pickThrowHeld;
@@ -931,7 +941,11 @@ export default function App() {
         if (!sim.player.insideWindowId) {
           renderStickman(ctx, sim.player, sim.elapsed);
         }
-        renderCursorEnemy(ctx, sim.cursor, sim.player);
+        renderCursorEnemy(
+          ctx,
+          sim.cursor,
+          activeCharacterRef.current === 'blue' ? sim.partner : sim.player
+        );
         renderParticles(ctx, sim.particles);
         ctx.restore();
       }
