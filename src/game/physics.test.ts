@@ -218,50 +218,31 @@ test('normal jump & co-op jump hitting ceiling deal ZERO damage; only rising Win
   assert.equal(world.startMenu.isOpen, false);
 });
 
-test('stickman can push open window horizontally from desktop floor AND from atop another window without overlap', () => {
+test('Rule A: grounded stickman walks freely across open window outer edges without blocking or pushing', () => {
   const world = createDesktopWorld(1440, 900);
   const floorY = world.height - TASKBAR_HEIGHT;
 
-  // Test pushing Paint window while standing atop Notepad window
-  openAppFromStickman(world, 'notepad');
   openAppFromStickman(world, 'paint');
-  for (let i = 0; i < 35; i++) stepDesktopWorld(world, 1 / 60);
-
-  const notepad = world.apps.find((a) => a.id === 'notepad')!;
-  const paint = world.apps.find((a) => a.id === 'paint')!;
-  const paintStartX = paint.currentRect.x;
-
-  // Stand on top right edge of Notepad, right next to Paint's left side wall
-  const pusher = createStickman('player', notepad.currentRect.x + notepad.currentRect.width - 10, notepad.currentRect.y);
-  let pushed = false;
-  for (let i = 0; i < 40; i++) {
-    stepDesktopWorld(world, 1 / 60);
-    const ev = stepStickmanPhysics(pusher, world, { ...emptyInput(), right: true }, 1 / 60);
-    if (ev.pushedWindow) pushed = true;
-  }
-  assert.equal(pushed, true, 'Stickman standing on Notepad should push Paint window');
-  assert.ok(paint.currentRect.x > paintStartX + 20, 'Paint window should slide right when pushed');
-
-  // Verify zero penetration into pushed Paint window
-  const keys = Object.keys(pusher.points) as StickPointKey[];
-  for (const k of keys) {
-    const pt = pusher.points[k];
-    const insideX = pt.x > paint.currentRect.x + 1 && pt.x < paint.currentRect.x + paint.currentRect.width - 1;
-    const insideY = pt.y > paint.currentRect.y + 1 && pt.y < paint.currentRect.y + paint.currentRect.height - 1;
-    assert.equal(insideX && insideY, false, `${k} overlapped pushed window!`);
-  }
-
-  // Test pushing Terminal window from the desktop floor
   openAppFromStickman(world, 'terminal');
   for (let i = 0; i < 35; i++) stepDesktopWorld(world, 1 / 60);
+
+  const paint = world.apps.find((a) => a.id === 'paint')!;
   const terminal = world.apps.find((a) => a.id === 'terminal')!;
+  const paintStartX = paint.currentRect.x;
   const termStartX = terminal.currentRect.x;
-  const floorPusher = createStickman('player', terminal.currentRect.x - 18, floorY);
-  for (let i = 0; i < 25; i++) {
+
+  // Walk right along desktop floor past Terminal's left & right outer borders without blocking
+  const walker = createStickman('player', terminal.currentRect.x - 45, floorY);
+  for (let i = 0; i < 95; i++) {
     stepDesktopWorld(world, 1 / 60);
-    stepStickmanPhysics(floorPusher, world, { ...emptyInput(), right: true }, 1 / 60);
+    stepStickmanPhysics(walker, world, { ...emptyInput(), right: true }, 1 / 60);
   }
-  assert.ok(terminal.currentRect.x > termStartX + 10, 'Stickman on floor should push Terminal window');
+  assert.ok(
+    walker.points.pelvis.x > terminal.currentRect.x + 120,
+    `Expected walker to pass freely into/past Terminal without side blocking, got x=${walker.points.pelvis.x}`
+  );
+  assert.equal(terminal.currentRect.x, termStartX, 'Window must not be pushed by grounded walking');
+  assert.equal(paint.currentRect.x, paintStartX, 'Paint window must remain stationary');
 });
 
 test('stickman-vs-stickman solid barrier prevents overlap and partner never chases player', () => {

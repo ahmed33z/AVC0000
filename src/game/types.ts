@@ -53,9 +53,29 @@ export type StickPoseState =
   | 'fall'
   | 'dash'
   | 'wallCling'
+  | 'hang'
   | 'push'
   | 'attack'
   | 'hurt';
+
+export type WindowSurfaceKind = 'top' | 'inner';
+
+export interface HangState {
+  active: boolean;
+  appId: AppId;
+  kind: WindowSurfaceKind;
+  hangY: number;
+  surfaceY: number;
+  anchorX: number;
+  minX: number;
+  maxX: number;
+  enterElapsed: number;
+  enterDuration: number;
+  enterSource: 'above' | 'below';
+  enterStartY: number;
+  shimmyPhase?: number;
+  shimmyDir?: -1 | 0 | 1;
+}
 
 export interface InteractReachState {
   active: boolean;
@@ -91,6 +111,22 @@ export interface Stickman {
   facing: 1 | -1;
   grounded: boolean;
   groundY: number;
+  standingSurface: { appId: AppId; kind: WindowSurfaceKind; surfaceY: number } | null;
+  insideWindowId: AppId | null;
+  hangState: HangState | null;
+  hangPullUpTimer: number;
+  hangPullUpDuration: number;
+  hangPullUpStartX: number;
+  hangPullUpStartY: number;
+  hangPullUpTargetX: number;
+  hangPullUpTargetY: number;
+  hangPullUpAppId: AppId | null;
+  hangPullUpKind: WindowSurfaceKind | null;
+  hangDropAnimTimer: number;
+  dropThroughAppId: AppId | null;
+  dropThroughKind: WindowSurfaceKind | null;
+  dropThroughTimer: number;
+  prevDownHeld: boolean;
   coyoteTimer: number;
   jumpBufferTimer: number;
   wallClingSide: -1 | 0 | 1; // -1 = clinging to wall on left, 1 = wall on right
@@ -211,6 +247,7 @@ export interface InputState {
   right: boolean;
   up: boolean;
   down: boolean;
+  downPressed?: boolean;
   jumpPressed: boolean;
   jumpHeld: boolean;
   dashPressed: boolean;

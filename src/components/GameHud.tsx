@@ -9,6 +9,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  ArrowDown,
   Hand,
   Sword,
   Swords,
@@ -24,6 +25,7 @@ import { PlayableCharacterId } from './TitleOverlay';
 
 export type TouchActionKey =
   | 'left'
+  | 'down'
   | 'right'
   | 'jump'
   | 'interact'
@@ -37,6 +39,7 @@ const TOUCH_LAYOUT_STORAGE_KEY = 'stickos_touch_layout_v1';
 
 const DEFAULT_OFFSETS: ButtonOffsets = {
   left: { x: 0, y: 0 },
+  down: { x: 0, y: 0 },
   right: { x: 0, y: 0 },
   jump: { x: 0, y: 0 },
   interact: { x: 0, y: 0 },
@@ -52,6 +55,7 @@ function loadSavedOffsets(): ButtonOffsets {
     const parsed = JSON.parse(raw) as Partial<ButtonOffsets>;
     return {
       left: parsed.left ?? { x: 0, y: 0 },
+      down: parsed.down ?? { x: 0, y: 0 },
       right: parsed.right ?? { x: 0, y: 0 },
       jump: parsed.jump ?? { x: 0, y: 0 },
       interact: parsed.interact ?? { x: 0, y: 0 },
@@ -126,7 +130,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   useEffect(() => {
     const releaseAllTouch = () => {
       pickThrowOriginRef.current.active = false;
-      (['left', 'right', 'jump', 'interact', 'pickThrow', 'attack', 'coop'] as TouchActionKey[]).forEach(
+      (['left', 'down', 'right', 'jump', 'interact', 'pickThrow', 'attack', 'coop'] as TouchActionKey[]).forEach(
         (k) => onTouchInput(k, false)
       );
       onTouchAim?.(0, 0);
@@ -279,26 +283,26 @@ export const GameHud: React.FC<GameHudProps> = ({
   return (
     <div className="fixed inset-0 z-10 pointer-events-none">
       {/* Top Perimeter HUD Bar (compact corner clusters, >=85% playfield clear) */}
-      <div className="flex items-start justify-between p-3 sm:p-4 gap-3">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex items-start justify-between p-2 sm:p-4 gap-2 sm:gap-3">
+        <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5 sm:gap-2">
           {/* Live OS State Cluster */}
           <div
-            className="pointer-events-auto flex items-center gap-4 rounded-lg border border-slate-700/70 px-3.5 py-2 text-slate-100 shadow-lg"
+            className="pointer-events-auto flex items-center gap-2.5 sm:gap-4 rounded-lg border border-slate-700/70 px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-slate-100 shadow-lg"
             style={{ backgroundColor: 'rgba(11, 19, 32, 0.86)' }}
           >
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-[11px] font-semibold text-slate-400">نوافذ مفتوحة</span>
+          <div className="flex items-baseline gap-1 sm:gap-1.5 whitespace-nowrap">
+            <span className="text-[10px] sm:text-[11px] font-semibold text-slate-400">نوافذ مفتوحة</span>
             <span
               data-testid="open-windows-count"
-              className="font-mono-nums text-lg font-bold text-orange-400"
+              className="font-mono-nums text-base sm:text-lg font-bold text-orange-400"
             >
               {hud.openWindows}
             </span>
           </div>
 
-          <span className="h-4 w-px bg-slate-700" aria-hidden="true" />
+          <span className="h-4 w-px bg-slate-700 shrink-0" aria-hidden="true" />
 
-          <div className="hidden sm:flex items-baseline gap-1.5">
+          <div className="hidden sm:flex items-baseline gap-1.5 whitespace-nowrap">
             <span className="text-[11px] font-semibold text-slate-400">مغلقة بـ X</span>
             <span
               data-testid="closed-windows-count"
@@ -308,11 +312,11 @@ export const GameHud: React.FC<GameHudProps> = ({
             </span>
           </div>
 
-          <span className="hidden sm:block h-4 w-px bg-slate-700" aria-hidden="true" />
+          <span className="hidden sm:block h-4 w-px bg-slate-700 shrink-0" aria-hidden="true" />
 
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-semibold text-slate-400">الصحة</span>
-            <div className="h-2 w-16 overflow-hidden rounded-full bg-slate-800">
+          <div className="flex items-center gap-1.5 sm:gap-2 whitespace-nowrap">
+            <span className="text-[10px] sm:text-[11px] font-semibold text-slate-400">الصحة</span>
+            <div className="h-2 w-12 sm:w-16 overflow-hidden rounded-full bg-slate-800">
               <div
                 className={`h-full transition-all duration-150 ${
                   hud.hp > 40 ? 'bg-emerald-400' : 'bg-rose-500'
@@ -322,7 +326,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
             <span
               data-testid="player-hp"
-              className={`font-mono-nums text-sm font-bold ${
+              className={`font-mono-nums text-xs sm:text-sm font-bold ${
                 hud.hp > 40 ? 'text-slate-100' : 'text-rose-400'
               }`}
             >
@@ -355,6 +359,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     e.currentTarget.blur();
                     onSelectCharacter(ch.id);
                   }}
+                  aria-label={`${ch.label} ${ch.key}`}
                   aria-pressed={isActive}
                   title={`${ch.label} (${ch.key})`}
                   className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
@@ -377,7 +382,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
 
         {/* Top Utility Controls */}
-        <div className="pointer-events-auto flex items-center gap-1.5">
+        <div className="pointer-events-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
           <button
             type="button"
             tabIndex={-1}
@@ -387,7 +392,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             }}
             aria-label={muted ? 'تشغيل الصوت' : 'كتم الصوت'}
             title="الصوت [M]"
-            className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-700/80 text-slate-200 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer"
+            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border border-slate-700/80 text-slate-200 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer"
             style={{ backgroundColor: 'rgba(11, 19, 32, 0.86)' }}
           >
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
@@ -402,7 +407,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             }}
             aria-label="إعادة ضبط سطح المكتب"
             title="إعادة [R]"
-            className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-700/80 text-slate-200 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer"
+            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border border-slate-700/80 text-slate-200 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer"
             style={{ backgroundColor: 'rgba(11, 19, 32, 0.86)' }}
           >
             <RotateCcw className="h-4 w-4" />
@@ -417,7 +422,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             }}
             aria-label="إيقاف مؤقت"
             title="إيقاف مؤقت [P / Esc]"
-            className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-700/80 text-slate-200 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer"
+            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border border-slate-700/80 text-slate-200 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer"
             style={{ backgroundColor: 'rgba(11, 19, 32, 0.86)' }}
           >
             <Pause className="h-4 w-4" />
@@ -466,25 +471,35 @@ export const GameHud: React.FC<GameHudProps> = ({
           data-testid="touch-controls-overlay"
           className={`fixed inset-x-0 bottom-16 ${
             isCustomizingLayout ? 'z-40' : 'z-20'
-          } flex items-end justify-between px-4 sm:px-6 pointer-events-none`}
+          } flex items-end justify-between px-3 sm:px-6 pointer-events-none`}
         >
           <div dir="ltr" className="flex w-full items-end justify-between">
             {/* Movement D-Pad */}
-            <div className="pointer-events-auto flex items-center gap-2.5">
+            <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 aria-label="تحرك لليسار"
                 {...bindTouch('left')}
-                className={`flex h-14 w-14 items-center justify-center rounded-xl border border-slate-500/60 text-slate-100 active:bg-slate-700/90 shadow-lg ${dragRing}`}
+                className={`flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-xl border border-slate-500/60 text-slate-100 active:bg-slate-700/90 shadow-lg ${dragRing}`}
                 style={offsetStyle('left', 'rgba(15, 23, 42, 0.78)')}
               >
                 <ArrowLeft className="h-6 w-6" />
               </button>
               <button
                 type="button"
+                data-testid="touch-down"
+                aria-label="نزول / تعلق"
+                {...bindTouch('down')}
+                className={`flex h-12 w-12 sm:h-14 sm:w-14 flex-col items-center justify-center rounded-xl border border-amber-400/70 text-amber-100 active:bg-slate-700/90 shadow-lg ${dragRing}`}
+                style={offsetStyle('down', 'rgba(15, 23, 42, 0.84)')}
+              >
+                <ArrowDown className="h-5 w-5 sm:h-6 sm:w-6" />
+              </button>
+              <button
+                type="button"
                 aria-label="تحرك لليمين"
                 {...bindTouch('right')}
-                className={`flex h-14 w-14 items-center justify-center rounded-xl border border-slate-500/60 text-slate-100 active:bg-slate-700/90 shadow-lg ${dragRing}`}
+                className={`flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-xl border border-slate-500/60 text-slate-100 active:bg-slate-700/90 shadow-lg ${dragRing}`}
                 style={offsetStyle('right', 'rgba(15, 23, 42, 0.78)')}
               >
                 <ArrowRight className="h-6 w-6" />
@@ -494,58 +509,58 @@ export const GameHud: React.FC<GameHudProps> = ({
             {/* Restored Action Cluster:
                 Row 1 (Top):    [ empty  | Co-op    | Pick/Throw ]
                 Row 2 (Bottom): [ Attack | Interact | Jump       ] */}
-            <div className="pointer-events-auto grid grid-cols-3 gap-2">
+            <div className="pointer-events-auto grid grid-cols-3 gap-1.5 sm:gap-2">
               <div aria-hidden="true" />
               <button
                 type="button"
                 aria-label="قفز تعاوني"
                 {...bindTouch('coop')}
-                className={`flex h-13 w-14 flex-col items-center justify-center rounded-xl border border-sky-400/70 text-sky-200 shadow-lg ${dragRing}`}
+                className={`flex h-11 w-12 sm:h-13 sm:w-14 flex-col items-center justify-center rounded-xl border border-sky-400/70 text-sky-200 shadow-lg ${dragRing}`}
                 style={offsetStyle('coop', 'rgba(14, 48, 78, 0.84)')}
               >
-                <Users className="h-5 w-5" />
-                <span className="text-[10px] font-bold">تعاون</span>
+                <Users className="h-4 w-4 sm:h-5 sm:w-5" />
+                <span className="text-[9px] sm:text-[10px] font-bold">تعاون</span>
               </button>
               <button
                 type="button"
                 aria-label="التقاط أو رمي السيف"
                 {...bindTouch('pickThrow')}
-                className={`flex h-13 w-14 flex-col items-center justify-center rounded-xl border border-slate-400/80 text-slate-100 shadow-lg ${dragRing}`}
+                className={`flex h-11 w-12 sm:h-13 sm:w-14 flex-col items-center justify-center rounded-xl border border-slate-400/80 text-slate-100 shadow-lg px-0.5 ${dragRing}`}
                 style={offsetStyle('pickThrow', 'rgba(30, 41, 59, 0.88)')}
               >
-                <Sword className="h-5 w-5" />
-                <span className="text-[10px] font-bold">التقاط/رمي</span>
+                <Sword className="h-4 w-4 sm:h-5 sm:w-5" />
+                <span className="text-[8px] sm:text-[10px] font-bold tracking-tighter leading-none">التقاط/رمي</span>
               </button>
 
               <button
                 type="button"
                 aria-label="هجوم واندفاع"
                 {...bindTouch('attack')}
-                className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border border-rose-400/80 text-rose-100 shadow-lg ${dragRing}`}
+                className={`flex h-12 w-12 sm:h-14 sm:w-14 flex-col items-center justify-center rounded-xl border border-rose-400/80 text-rose-100 shadow-lg ${dragRing}`}
                 style={offsetStyle('attack', 'rgba(88, 22, 34, 0.88)')}
               >
-                <Swords className="h-5 w-5" />
-                <span className="text-[10px] font-bold">هجوم</span>
+                <Swords className="h-4 w-4 sm:h-5 sm:w-5" />
+                <span className="text-[9px] sm:text-[10px] font-bold">هجوم</span>
               </button>
               <button
                 type="button"
                 aria-label="تفاعل مع النوافذ"
                 {...bindTouch('interact')}
-                className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border border-emerald-400/80 text-emerald-100 shadow-lg ${dragRing}`}
+                className={`flex h-12 w-12 sm:h-14 sm:w-14 flex-col items-center justify-center rounded-xl border border-emerald-400/80 text-emerald-100 shadow-lg ${dragRing}`}
                 style={offsetStyle('interact', 'rgba(12, 62, 52, 0.88)')}
               >
-                <Hand className="h-5 w-5" />
-                <span className="text-[10px] font-bold">تفاعل</span>
+                <Hand className="h-4 w-4 sm:h-5 sm:w-5" />
+                <span className="text-[9px] sm:text-[10px] font-bold">تفاعل</span>
               </button>
               <button
                 type="button"
                 aria-label="قفز"
                 {...bindTouch('jump')}
-                className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border border-orange-400/90 text-slate-950 shadow-lg ${dragRing}`}
+                className={`flex h-12 w-12 sm:h-14 sm:w-14 flex-col items-center justify-center rounded-xl border border-orange-400/90 text-slate-950 shadow-lg ${dragRing}`}
                 style={offsetStyle('jump', 'rgba(255, 107, 43, 0.92)')}
               >
-                <ArrowUp className="h-6 w-6" />
-                <span className="text-[10px] font-bold">قفز</span>
+                <ArrowUp className="h-5 w-5 sm:h-6 sm:w-6" />
+                <span className="text-[9px] sm:text-[10px] font-bold">قفز</span>
               </button>
             </div>
           </div>

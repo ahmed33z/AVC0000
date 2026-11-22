@@ -1,5 +1,4 @@
 import {
-  applyWindowPushFromStickman,
   getActiveSolidRects,
   SolidBarrierRect,
   TASKBAR_HEIGHT,
@@ -13,7 +12,17 @@ import {
   Stickman,
   StickPointKey,
   VerletPoint,
+  WindowSurfaceKind,
 } from './types';
+import {
+  findNextSurfaceBelow,
+  findWindowSurface,
+  getOpenWindowSurfaces,
+  INNER_FLOOR_INSET,
+  isInnerFloorUsable,
+  resolveInsideWindowId,
+  WindowSurface,
+} from './windowLayers';
 
 export const GRAVITY = 1850;
 export const SUBSTEPS = 4;
@@ -96,6 +105,22 @@ export function createStickman(
     facing: 1,
     grounded: true,
     groundY: floorY,
+    standingSurface: null,
+    insideWindowId: null,
+    hangState: null,
+    hangPullUpTimer: 0,
+    hangPullUpDuration: 0.24,
+    hangPullUpStartX: spawnX,
+    hangPullUpStartY: pelvisY,
+    hangPullUpTargetX: spawnX,
+    hangPullUpTargetY: pelvisY,
+    hangPullUpAppId: null,
+    hangPullUpKind: null,
+    hangDropAnimTimer: 0,
+    dropThroughAppId: null,
+    dropThroughKind: null,
+    dropThroughTimer: 0,
+    prevDownHeld: false,
     coyoteTimer: 0.11,
     jumpBufferTimer: 0,
     wallClingSide: 0,
@@ -348,6 +373,8 @@ export interface CollisionInfo {
   rightWallTopY: number;
   standingOnWindow: boolean;
   standingWindowId: AppId | null;
+  standingSurfaceKind: WindowSurfaceKind | null;
+  standingSurfaceY: number;
   hitLeftAppId: AppId | null;
   hitLeftEdgeX: number;
   hitRightAppId: AppId | null;
@@ -453,7 +480,8 @@ export function resolvePointAgainstRect(
 
 function resolveSegmentMidpointsAgainstRects(
   stickman: Stickman,
-  solidRects: SolidBarrierRect[]
+  solidRects: SolidBarrierRect[],
+  solidWindowSides = false
 ): void {
   const pts = stickman.points;
   const reach = stickman.interactReach;
@@ -478,6 +506,10 @@ function resolveSegmentMidpointsAgainstRects(
     const r = 3.5;
 
     for (const rect of solidRects) {
+      // Windows are navigable 2D layers (Rule A); only Start Menu or explicit Cursor smash keeps solid rect midpoints
+      if (rect.appId && !solidWindowSides) {
+        continue;
+      }
       if (
         reach &&
         reach.appId === rect.appId &&
@@ -529,9 +561,13 @@ export function solveStickmanCollisions(
   worldWidth: number,
   worldHeight: number,
   solidRects: SolidBarrierRect[],
-  groundFriction = 0.99
+  groundFriction = 0.99,
+  options?: { moveDir?: number; solidWindowSides?: boolean }
 ): CollisionInfo {
   const floorY = worldHeight - TASKBAR_HEIGHT;
+  const solidWindowSides = options?.solidWindowSides ?? false;
+  const moveDir = options?.moveDir ?? 0;
+
   const info: CollisionInfo = {
     grounded: false,
     groundSurfaceY: floorY,
@@ -543,6 +579,8 @@ export function solveStickmanCollisions(
     rightWallTopY: 0,
     standingOnWindow: false,
     standingWindowId: null,
+    standingSurfaceKind: null,
+    standingSurfaceY: floorY,
     hitLeftAppId: null,
     hitLeftEdgeX: 0,
     hitRightAppId: null,
@@ -551,33 +589,7 @@ export function solveStickmanCollisions(
     hitCeiling: false,
   };
 
-  // Detect if the stickman is currently standing on top of a window so overlapping windows don't eject them
-  const lFootPt = stickman.points.lFoot;
-  const rFootPt = stickman.points.rFoot;
-  let standingAppId: AppId | null = null;
-  for (const rect of solidRects) {
-    if (!rect.appId) continue;
-    const lOnTop =
-      lFootPt.x >= rect.x - 4 &&
-      lFootPt.x <= rect.x + rect.width + 4 &&
-      lFootPt.y >= rect.y - lFootPt.radius - 6 &&
-      lFootPt.y <= rect.y + 8;
-    const rOnTop =
-      rFootPt.x >= rect.x - 4 &&
-      rFootPt.x <= rect.x + rect.width + 4 &&
-      rFootPt.y >= rect.y - rFootPt.radius - 6 &&
-      rFootPt.y <= rect.y + 8;
-    if (lOnTop || rOnTop) {
-      standingAppId = rect.appId;
-      break;
-    }
-  }
-
-  const activeSolidRects = standingAppId
-    ? solidRects.filter((r) => !r.appId || r.appId === standingAppId)
-    : solidRects;
-
-  resolveSegmentMidpointsAgainstRects(stickman, activeSolidRects);
+  resolveSegmentMidpointsAgainstRects(stickman, solidRects, solidWindowSides);
 
   const reach = stickman.interactReach;
   const footReachKey: StickPointKey | null =
@@ -593,6 +605,14 @@ export function solveStickmanCollisions(
         : 'lHand'
       : null;
 
+  const pelvisRefX = stickman.points.pelvis.prevX;
+  const pelvisFloorClearance = floorY - stickman.points.pelvis.y;
+  const allowAirWindowWall = !stickman.grounded && pelvisFloorClearance > 48;
+  const suspendOneWaySurfaces =
+    Boolean(stickman.hangState?.active) ||
+    stickman.hangPullUpTimer > 0 ||
+    stickman.wallClingSide !== 0;
+
   const keys = Object.keys(stickman.points) as StickPointKey[];
   for (const key of keys) {
     const pt = stickman.points[key];
@@ -600,25 +620,15 @@ export function solveStickmanCollisions(
     const allowFootDip =
       key === footReachKey &&
       reach !== null &&
-      Math.abs(pt.x - reach.targetX) < 30 &&
+      Math.abs(pt.x - reach.targetX) < 42 &&
       reach.targetY > pt.y - 16;
     const allowHandIntoTarget =
       key === handReachKey &&
       reach !== null &&
       Math.hypot(pt.x - reach.targetX, pt.y - reach.targetY) < 84;
 
-    // 1. Solid desktop windows & rising Start Menu
+    // 1. Desktop Windows (Layered 2D spaces) & Solid Start Menu
     for (const rect of solidRects) {
-      // When standing on one window, allow visual overlap with other windows without ejecting the character
-      if (standingAppId && rect.appId && rect.appId !== standingAppId) {
-        const feetLandingOnHigher =
-          (key === 'lFoot' || key === 'rFoot') &&
-          pt.y <= rect.y + 6 &&
-          pt.y - pt.prevY >= -0.2;
-        if (!feetLandingOnHigher) {
-          continue;
-        }
-      }
       if (
         allowFootDip &&
         reach &&
@@ -626,7 +636,6 @@ export function solveStickmanCollisions(
         reach.targetY <= rect.y + 42 &&
         pt.y <= rect.y + 24
       ) {
-        // Allow stepping foot to press down into titlebar button on top of window
         continue;
       }
       if (
@@ -634,55 +643,201 @@ export function solveStickmanCollisions(
         reach &&
         reach.appId === rect.appId
       ) {
-        // Allow ONLY the reaching hand to enter inside the window's X / - button
         continue;
       }
-      const res = resolvePointAgainstRect(pt, rect, groundFriction);
-      const onTopBand =
-        pt.x >= rect.x - 4 &&
-        pt.x <= rect.x + rect.width + 4 &&
-        pt.y >= rect.y - r - 2.2 &&
-        pt.y <= rect.y - r + 2.0;
 
-      if ((res.hitTop || onTopBand) && (key === 'lFoot' || key === 'rFoot' || key === 'pelvis')) {
-        info.grounded = true;
-        info.standingOnWindow = true;
-        info.groundSurfaceY = Math.min(info.groundSurfaceY, rect.y);
-        if (rect.appId) {
-          info.standingWindowId = rect.appId;
+      // Start Menu or Cursor smash keeps full solid-rect physics
+      if (!rect.appId || solidWindowSides) {
+        const res = resolvePointAgainstRect(pt, rect, groundFriction);
+        const onTopBand =
+          pt.x >= rect.x - 4 &&
+          pt.x <= rect.x + rect.width + 4 &&
+          pt.y >= rect.y - r - 2.2 &&
+          pt.y <= rect.y - r + 2.0;
+
+        if ((res.hitTop || onTopBand) && (key === 'lFoot' || key === 'rFoot' || key === 'pelvis')) {
+          info.grounded = true;
+          info.standingOnWindow = true;
+          info.groundSurfaceY = Math.min(info.groundSurfaceY, rect.y);
+          if (rect.appId) {
+            info.standingWindowId = rect.appId;
+            info.standingSurfaceKind = 'top';
+            info.standingSurfaceY = rect.y;
+          }
+        }
+
+        if (rect.risingVelocityY < -40 && (res.hitTop || res.hitLeft || res.hitRight)) {
+          if (pt.y <= rect.y + 32) {
+            info.hitRisingBottom = true;
+          }
+        }
+
+        const inVertSpan = pt.y > rect.y - 4 && pt.y < rect.y + rect.height - 4;
+        if (
+          (res.hitRight || (inVertSpan && Math.abs(pt.x - (rect.x + rect.width + r)) <= 3)) &&
+          (key === 'lHand' || key === 'rHand' || key === 'chest' || key === 'pelvis')
+        ) {
+          info.touchingLeftWall = true;
+          info.leftWallX = rect.x + rect.width;
+          if (rect.appId) {
+            info.hitLeftAppId = rect.appId;
+            info.hitLeftEdgeX = rect.x + rect.width;
+            info.leftWallTopY = rect.y;
+          }
+        }
+        if (
+          (res.hitLeft || (inVertSpan && Math.abs(pt.x - (rect.x - r)) <= 3)) &&
+          (key === 'lHand' || key === 'rHand' || key === 'chest' || key === 'pelvis')
+        ) {
+          info.touchingRightWall = true;
+          info.rightWallX = rect.x;
+          if (rect.appId) {
+            info.hitRightAppId = rect.appId;
+            info.hitRightEdgeX = rect.x;
+            info.rightWallTopY = rect.y;
+          }
+        }
+        continue;
+      }
+
+      // Layered Window Surfaces: Top Surface ('top') + usable Inner Floor ('inner')
+      if (!suspendOneWaySurfaces && rect.width > 40 && rect.height > 60) {
+        const innerY = rect.y + rect.height - INNER_FLOOR_INSET;
+        const surfacePairs: Array<{ kind: WindowSurfaceKind; surfaceY: number }> = [
+          { kind: 'top', surfaceY: rect.y },
+        ];
+        if (isInnerFloorUsable(innerY, floorY)) {
+          surfacePairs.push({ kind: 'inner', surfaceY: innerY });
+        }
+
+        for (const surf of surfacePairs) {
+          if (
+            stickman.dropThroughTimer > 0 &&
+            stickman.dropThroughAppId === rect.appId &&
+            stickman.dropThroughKind === surf.kind
+          ) {
+            continue;
+          }
+          const withinX = pt.x >= rect.x - 4 && pt.x <= rect.x + rect.width + 4;
+          if (!withinX) continue;
+
+          if (key === 'lFoot' || key === 'rFoot') {
+            const targetFootY = surf.surfaceY - r;
+            const vy = pt.y - pt.prevY;
+            const vx = pt.x - pt.prevX;
+            const wasStandingHere =
+              stickman.standingSurface?.appId === rect.appId &&
+              stickman.standingSurface?.kind === surf.kind &&
+              vy >= -0.85 &&
+              pt.y >= targetFootY - 4 &&
+              pt.y <= targetFootY + 12;
+            const crossedFromAbove =
+              vy >= -0.35 &&
+              pt.prevY <= targetFootY + 4.5 &&
+              pt.y >= targetFootY - 0.6;
+
+            if (wasStandingHere || crossedFromAbove) {
+              pt.y = targetFootY;
+              if (vy > 0) pt.prevY = pt.y;
+              pt.prevX = pt.x - vx * groundFriction;
+
+              info.grounded = true;
+              info.standingOnWindow = true;
+              if (surf.surfaceY <= info.groundSurfaceY) {
+                info.groundSurfaceY = surf.surfaceY;
+                info.standingWindowId = rect.appId;
+                info.standingSurfaceKind = surf.kind;
+                info.standingSurfaceY = surf.surfaceY;
+              }
+              if (surf.kind === 'top' && rect.risingVelocityY < -40 && pt.y <= rect.y + 32) {
+                info.hitRisingBottom = true;
+              }
+            } else if (
+              surf.kind === 'top' &&
+              rect.risingVelocityY < -40 &&
+              pt.y <= rect.y + 32 &&
+              pt.y >= rect.y - 16
+            ) {
+              info.hitRisingBottom = true;
+            }
+          } else if (key === 'lKnee' || key === 'rKnee') {
+            if (
+              stickman.standingSurface?.appId === rect.appId &&
+              stickman.standingSurface?.kind === surf.kind
+            ) {
+              const minKneeY = surf.surfaceY - 12.5;
+              if (pt.y > minKneeY) {
+                pt.y = minKneeY;
+                if (pt.prevY > minKneeY) pt.prevY = minKneeY;
+              }
+            }
+          }
         }
       }
 
-      // Rising window or Start Menu hitting player from below launches upward
-      if (rect.risingVelocityY < -40 && (res.hitTop || res.hitLeft || res.hitRight)) {
-        if (pt.y <= rect.y + 32) {
-          info.hitRisingBottom = true;
-        }
-      }
+      // Outer Side Edges: ONLY solid when airborne and moving toward the outer edge (for Wall-Cling / Wall-Jump)
+      if (allowAirWindowWall) {
+        const inVertSpan = pt.y > rect.y - 4 && pt.y < rect.y + rect.height - 6;
+        if (inVertSpan) {
+          const checkLeftOuter =
+            stickman.wallClingSide === 1 || (moveDir === 1 && pelvisRefX <= rect.x + 12);
+          const checkRightOuter =
+            stickman.wallClingSide === -1 ||
+            (moveDir === -1 && pelvisRefX >= rect.x + rect.width - 12);
 
-      const inVertSpan = pt.y > rect.y - 4 && pt.y < rect.y + rect.height - 4;
-      if (
-        (res.hitRight || (inVertSpan && Math.abs(pt.x - (rect.x + rect.width + r)) <= 3)) &&
-        (key === 'lHand' || key === 'rHand' || key === 'chest' || key === 'pelvis')
-      ) {
-        info.touchingLeftWall = true;
-        info.leftWallX = rect.x + rect.width;
-        if (rect.appId) {
-          info.hitLeftAppId = rect.appId;
-          info.hitLeftEdgeX = rect.x + rect.width;
-          info.leftWallTopY = rect.y;
-        }
-      }
-      if (
-        (res.hitLeft || (inVertSpan && Math.abs(pt.x - (rect.x - r)) <= 3)) &&
-        (key === 'lHand' || key === 'rHand' || key === 'chest' || key === 'pelvis')
-      ) {
-        info.touchingRightWall = true;
-        info.rightWallX = rect.x;
-        if (rect.appId) {
-          info.hitRightAppId = rect.appId;
-          info.hitRightEdgeX = rect.x;
-          info.rightWallTopY = rect.y;
+          if (checkLeftOuter && pt.x > rect.x - r && pt.x < rect.x + 18) {
+            const vx = pt.x - pt.prevX;
+            pt.x = rect.x - r;
+            if (vx > 0) pt.prevX = pt.x;
+            else if (pt.prevX > pt.x + 0.25) pt.prevX = pt.x + 0.25;
+
+            if (key === 'lHand' || key === 'rHand' || key === 'chest' || key === 'pelvis') {
+              info.touchingRightWall = true;
+              info.rightWallX = rect.x;
+              info.hitRightAppId = rect.appId;
+              info.hitRightEdgeX = rect.x;
+              info.rightWallTopY = rect.y;
+            }
+          } else if (
+            checkLeftOuter &&
+            Math.abs(pt.x - (rect.x - r)) <= 3 &&
+            (key === 'lHand' || key === 'rHand' || key === 'chest' || key === 'pelvis')
+          ) {
+            info.touchingRightWall = true;
+            info.rightWallX = rect.x;
+            info.hitRightAppId = rect.appId;
+            info.hitRightEdgeX = rect.x;
+            info.rightWallTopY = rect.y;
+          }
+
+          if (
+            checkRightOuter &&
+            pt.x < rect.x + rect.width + r &&
+            pt.x > rect.x + rect.width - 18
+          ) {
+            const vx = pt.x - pt.prevX;
+            pt.x = rect.x + rect.width + r;
+            if (vx < 0) pt.prevX = pt.x;
+            else if (pt.prevX < pt.x - 0.25) pt.prevX = pt.x - 0.25;
+
+            if (key === 'lHand' || key === 'rHand' || key === 'chest' || key === 'pelvis') {
+              info.touchingLeftWall = true;
+              info.leftWallX = rect.x + rect.width;
+              info.hitLeftAppId = rect.appId;
+              info.hitLeftEdgeX = rect.x + rect.width;
+              info.leftWallTopY = rect.y;
+            }
+          } else if (
+            checkRightOuter &&
+            Math.abs(pt.x - (rect.x + rect.width + r)) <= 3 &&
+            (key === 'lHand' || key === 'rHand' || key === 'chest' || key === 'pelvis')
+          ) {
+            info.touchingLeftWall = true;
+            info.leftWallX = rect.x + rect.width;
+            info.hitLeftAppId = rect.appId;
+            info.hitLeftEdgeX = rect.x + rect.width;
+            info.leftWallTopY = rect.y;
+          }
         }
       }
     }
@@ -737,7 +892,12 @@ export function solveStickmanCollisions(
       }
       if (key === 'lFoot' || key === 'rFoot' || key === 'pelvis') {
         info.grounded = true;
-        info.groundSurfaceY = Math.min(info.groundSurfaceY, floorY);
+        if (floorY <= info.groundSurfaceY) {
+          info.groundSurfaceY = floorY;
+          info.standingWindowId = null;
+          info.standingSurfaceKind = null;
+          info.standingSurfaceY = floorY;
+        }
       }
     }
   }
@@ -886,6 +1046,8 @@ export function resolveStickmanWorldNow(
     rightWallTopY: 0,
     standingOnWindow: false,
     standingWindowId: null,
+    standingSurfaceKind: null,
+    standingSurfaceY: world.height - TASKBAR_HEIGHT,
     hitLeftAppId: null,
     hitLeftEdgeX: 0,
     hitRightAppId: null,
@@ -895,7 +1057,9 @@ export function resolveStickmanWorldNow(
   };
   for (let i = 0; i < 3; i++) {
     solveConstraints(stickman, i % 2 === 1);
-    info = solveStickmanCollisions(stickman, world.width, world.height, solidRects, 0.92);
+    info = solveStickmanCollisions(stickman, world.width, world.height, solidRects, 0.92, {
+      solidWindowSides: true,
+    });
   }
   return info;
 }
@@ -1015,6 +1179,16 @@ export function stepStickmanPhysics(
   if (stickman.jumpBufferTimer > 0) stickman.jumpBufferTimer = Math.max(0, stickman.jumpBufferTimer - clampedDt);
   if (stickman.wallRegrabCooldown > 0) stickman.wallRegrabCooldown = Math.max(0, stickman.wallRegrabCooldown - clampedDt);
   if (stickman.wallJumpLockTimer > 0) stickman.wallJumpLockTimer = Math.max(0, stickman.wallJumpLockTimer - clampedDt);
+  if (stickman.dropThroughTimer > 0) {
+    stickman.dropThroughTimer = Math.max(0, stickman.dropThroughTimer - clampedDt);
+    if (stickman.dropThroughTimer <= 0) {
+      stickman.dropThroughAppId = null;
+      stickman.dropThroughKind = null;
+    }
+  }
+  if (stickman.hangDropAnimTimer > 0) {
+    stickman.hangDropAnimTimer = Math.max(0, stickman.hangDropAnimTimer - clampedDt);
+  }
   if (stickman.dashTimer > 0) stickman.dashTimer = Math.max(0, stickman.dashTimer - clampedDt);
   if (stickman.dashCooldown > 0) stickman.dashCooldown = Math.max(0, stickman.dashCooldown - clampedDt);
   if (stickman.attackTimer > 0) stickman.attackTimer = Math.max(0, stickman.attackTimer - clampedDt);
@@ -1032,6 +1206,9 @@ export function stepStickmanPhysics(
   if (stickman.hurtTimer > 0) stickman.hurtTimer = Math.max(0, stickman.hurtTimer - clampedDt);
   if (stickman.hurtFlash > 0) stickman.hurtFlash = Math.max(0, stickman.hurtFlash - clampedDt * 2.5);
   if (stickman.invulnTimer > 0) stickman.invulnTimer = Math.max(0, stickman.invulnTimer - clampedDt);
+
+  const downJustPressed = Boolean(input.downPressed) || (input.down && !stickman.prevDownHeld);
+  stickman.prevDownHeld = input.down;
 
   if (stickman.interactReach && stickman.interactReach.active) {
     stickman.interactReach.elapsed += clampedDt;
@@ -1074,23 +1251,14 @@ export function stepStickmanPhysics(
     stickman.squashY = 1;
   }
 
-  if (stickman.highFallTimer > 0) {
-    const highFallElapsedRatio = 1 - stickman.highFallTimer / Math.max(0.01, stickman.highFallDuration);
-    const wantsCancel =
-      input.jumpPressed ||
-      input.left ||
-      input.right ||
-      input.attackPressed ||
-      input.dashPressed;
-    if ((highFallElapsedRatio > 0.45 && wantsCancel) || !stickman.grounded || stickman.cursorGrabbed || stickman.hurtTimer > 0) {
-      stickman.highFallTimer = 0;
-    }
-  }
+  stickman.highFallTimer = 0;
 
   if (
     stickman.grounded ||
     stickman.wallClingSide !== 0 ||
     stickman.ledgeClimbTimer > 0 ||
+    stickman.hangState?.active ||
+    stickman.hangPullUpTimer > 0 ||
     stickman.cursorGrabbed
   ) {
     stickman.fallPeakY = stickman.points.pelvis.y;
@@ -1098,7 +1266,463 @@ export function stepStickmanPhysics(
     stickman.fallPeakY = Math.min(stickman.fallPeakY, stickman.points.pelvis.y);
   }
 
-  const canAct = stickman.hurtTimer <= 0 && !stickman.cursorGrabbed && stickman.highFallTimer <= 0;
+  const canAct = stickman.hurtTimer <= 0 && !stickman.cursorGrabbed;
+
+  if (input.jumpPressed && canAct && !stickman.swordThrowAiming) {
+    stickman.jumpBufferTimer = 0.12;
+  }
+
+  // Handle smooth pull-up from HANGING state onto surface ('top' or 'inner')
+  if (stickman.hangPullUpTimer > 0) {
+    if (stickman.hurtTimer > 0 || stickman.cursorGrabbed) {
+      stickman.hangPullUpTimer = 0;
+      stickman.hangPullUpAppId = null;
+      stickman.hangPullUpKind = null;
+    } else {
+      const liveSurf =
+        stickman.hangPullUpAppId && stickman.hangPullUpKind
+          ? findWindowSurface(world, stickman.hangPullUpAppId, stickman.hangPullUpKind)
+          : null;
+      const targetSurfY = liveSurf ? liveSurf.surfaceY : stickman.hangPullUpTargetY + 40.5;
+      const targetPx = liveSurf
+        ? clamp(stickman.hangPullUpTargetX, liveSurf.minX, liveSurf.maxX)
+        : stickman.hangPullUpTargetX;
+      const targetPy = targetSurfY - 40.5;
+
+      stickman.hangPullUpTimer = Math.max(0, stickman.hangPullUpTimer - clampedDt);
+      const ptsPull = stickman.points;
+      const fPull = stickman.facing;
+      const t = 1 - clamp(stickman.hangPullUpTimer / Math.max(0.01, stickman.hangPullUpDuration), 0, 1);
+
+      // Phase 1 (0..0.42): Pull chest up & drive lead leg/knee up onto the ledge
+      // Phase 2 (0.42..0.78): Lead foot plants on ledge, hands press down, hips vault & trailing leg steps up
+      // Phase 3 (0.78..1.0): Both feet settle on surface & arms relax beside hips
+      const k1 = clamp(t / 0.42, 0, 1);
+      const k2 = clamp((t - 0.42) / 0.36, 0, 1);
+      const k3 = clamp((t - 0.78) / 0.22, 0, 1);
+      const s1 = k1 * k1 * (3 - 2 * k1);
+      const s2 = k2 * k2 * (3 - 2 * k2);
+      const s3 = k3 * k3 * (3 - 2 * k3);
+
+      const midVaultY = targetPy + 22;
+      const curPy =
+        t < 0.42
+          ? stickman.hangPullUpStartY + (midVaultY - stickman.hangPullUpStartY) * s1
+          : midVaultY + (targetPy - midVaultY) * s2;
+      const curPx =
+        t < 0.32
+          ? stickman.hangPullUpStartX
+          : stickman.hangPullUpStartX +
+            (targetPx - stickman.hangPullUpStartX) * clamp((t - 0.32) / 0.54, 0, 1);
+      const lean =
+        fPull * (t < 0.42 ? 0.34 * s1 : t < 0.85 ? 0.34 * (1 - clamp((t - 0.42) / 0.43, 0, 1)) : 0);
+
+      ptsPull.pelvis.x = curPx;
+      ptsPull.pelvis.y = curPy;
+      const chestX = curPx + Math.sin(lean) * 15;
+      const chestY = curPy - Math.cos(lean) * 15;
+      const neckX = chestX + Math.sin(lean * 1.05) * 13;
+      const neckY = chestY - Math.cos(lean * 1.05) * 13;
+      const headX = neckX + Math.sin(lean * 1.08) * 10.5;
+      const headY = neckY - Math.cos(lean * 1.08) * 10.5;
+
+      ptsPull.chest.x = chestX;
+      ptsPull.chest.y = chestY;
+      ptsPull.neck.x = neckX;
+      ptsPull.neck.y = neckY;
+      ptsPull.head.x = headX;
+      ptsPull.head.y = headY;
+
+      // Hands grip ledge & press down during knee vault, then lift/relax beside hips
+      const gripY = targetSurfY + 1.5;
+      const lHandTargetX = (curPx - fPull * 6.5) * (1 - s3) + (curPx - fPull * 2.8) * s3;
+      const lHandTargetY = gripY * (1 - s3) + (curPy - 1.5) * s3;
+      const rHandTargetX = (curPx + fPull * 7.5) * (1 - s3) + (curPx + fPull * 5.0) * s3;
+      const rHandTargetY = gripY * (1 - s3) + (curPy - 1.8) * s3;
+      const armBend = s3 > 0.5 ? -fPull : -fPull;
+      const lArm = computeTwoBoneJoint(neckX, neckY, lHandTargetX, lHandTargetY, 13.5, 13.5, armBend, 0.28 * (1 - s3));
+      const rArm = computeTwoBoneJoint(neckX, neckY, rHandTargetX, rHandTargetY, 13.5, 13.5, armBend, 0.28 * (1 - s3));
+      ptsPull.lElbow.x = lArm.x;
+      ptsPull.lElbow.y = lArm.y;
+      ptsPull.lHand.x = lArm.endX;
+      ptsPull.lHand.y = lArm.endY;
+      ptsPull.rElbow.x = rArm.x;
+      ptsPull.rElbow.y = rArm.y;
+      ptsPull.rHand.x = rArm.endX;
+      ptsPull.rHand.y = rArm.endY;
+
+      // Lead leg (right when facing +1, left when facing -1) drives knee up onto ledge first, then trailing leg steps up
+      const standFootY = targetSurfY - 4.5;
+      const leadIsRight = fPull === 1;
+      const leadRestX = curPx + fPull * 5.2;
+      const trailRestX = curPx - fPull * 4.8;
+
+      let leadFootX = curPx + fPull * 8.5;
+      let leadFootY = standFootY;
+      if (t < 0.42) {
+        leadFootX = curPx + fPull * (3.5 + 6.5 * s1);
+        leadFootY = (curPy + 31) * (1 - s1) + (standFootY - 3.5) * s1;
+      } else if (t < 0.78) {
+        leadFootX = curPx + fPull * (10.0 - 3.0 * s2);
+        leadFootY = standFootY;
+      } else {
+        leadFootX = (curPx + fPull * 7.0) * (1 - s3) + leadRestX * s3;
+        leadFootY = standFootY;
+      }
+
+      let trailFootX = curPx - fPull * 6.5;
+      let trailFootY = curPy + 33.5;
+      if (t < 0.42) {
+        trailFootX = curPx - fPull * (4.0 + 3.0 * s1);
+        trailFootY = curPy + 33.5 - s1 * 3.0;
+      } else if (t < 0.78) {
+        trailFootX = curPx - fPull * (7.0 - 2.2 * s2);
+        trailFootY = (curPy + 30.5) * (1 - s2) + standFootY * s2 - Math.sin(s2 * Math.PI) * 9.0;
+      } else {
+        trailFootX = trailRestX;
+        trailFootY = standFootY;
+      }
+
+      const lTargetX = leadIsRight ? trailFootX : leadFootX;
+      const lTargetY = leadIsRight ? trailFootY : leadFootY;
+      const rTargetX = leadIsRight ? leadFootX : trailFootX;
+      const rTargetY = leadIsRight ? leadFootY : trailFootY;
+
+      const lLeg = computeTwoBoneJoint(curPx, curPy, lTargetX, lTargetY, 18, 18, fPull, -0.15);
+      const rLeg = computeTwoBoneJoint(curPx, curPy, rTargetX, rTargetY, 18, 18, fPull, -0.15);
+      ptsPull.lKnee.x = lLeg.x;
+      ptsPull.lKnee.y = lLeg.y;
+      ptsPull.lFoot.x = lLeg.endX;
+      ptsPull.lFoot.y = lLeg.endY;
+      ptsPull.rKnee.x = rLeg.x;
+      ptsPull.rKnee.y = rLeg.y;
+      ptsPull.rFoot.x = rLeg.endX;
+      ptsPull.rFoot.y = rLeg.endY;
+
+      for (const k of Object.keys(ptsPull) as StickPointKey[]) {
+        ptsPull[k].prevX = ptsPull[k].x;
+        ptsPull[k].prevY = ptsPull[k].y;
+      }
+
+      if (stickman.hangPullUpTimer <= 0.001) {
+        stickman.hangPullUpTimer = 0;
+        stickman.grounded = true;
+        stickman.groundY = targetSurfY;
+        stickman.coyoteTimer = 0.11;
+        stickman.standingSurface =
+          stickman.hangPullUpAppId && stickman.hangPullUpKind
+            ? {
+                appId: stickman.hangPullUpAppId,
+                kind: stickman.hangPullUpKind,
+                surfaceY: targetSurfY,
+              }
+            : null;
+        stickman.hangPullUpAppId = null;
+        stickman.hangPullUpKind = null;
+        stickman.pose = 'idle';
+        stickman.squashX = 1.12;
+        stickman.squashY = 0.88;
+      } else {
+        stickman.grounded = false;
+        stickman.pose = 'hang';
+      }
+
+      stickman.insideWindowId = resolveInsideWindowId(
+        world,
+        ptsPull.pelvis.x,
+        Math.max(ptsPull.lFoot.y, ptsPull.rFoot.y) + 4.5,
+        ptsPull.head.y - ptsPull.head.radius,
+        stickman.standingSurface,
+        stickman.hangState,
+        stickman.hangPullUpTimer,
+        stickman.hangPullUpAppId,
+        stickman.hangPullUpKind
+      );
+      return events;
+    }
+  }
+
+  // Rule D: Standing on Window Top Surface or Inner Floor + Press Down -> drop smoothly into HANGING state
+  if (
+    stickman.grounded &&
+    stickman.standingSurface &&
+    downJustPressed &&
+    canAct &&
+    stickman.ledgeClimbTimer <= 0 &&
+    !stickman.hangState?.active
+  ) {
+    const surf = findWindowSurface(
+      world,
+      stickman.standingSurface.appId,
+      stickman.standingSurface.kind
+    );
+    if (surf) {
+      const anchorX = clamp(stickman.points.pelvis.x, surf.minX, surf.maxX);
+      stickman.hangState = {
+        active: true,
+        appId: surf.appId,
+        kind: surf.kind,
+        hangY: surf.hangY,
+        surfaceY: surf.surfaceY,
+        anchorX,
+        minX: surf.minX,
+        maxX: surf.maxX,
+        enterElapsed: 0,
+        enterDuration: 0.28,
+        enterSource: 'above',
+        enterStartY: stickman.points.pelvis.y,
+        shimmyPhase: 0,
+        shimmyDir: 0,
+      };
+      stickman.grounded = false;
+      stickman.standingSurface = null;
+      stickman.coyoteTimer = 0;
+      stickman.dropThroughAppId = surf.appId;
+      stickman.dropThroughKind = surf.kind;
+      stickman.dropThroughTimer = 0.24;
+      stickman.wallClingSide = 0;
+      stickman.wallClingTimer = 0;
+      stickman.wallNearLedge = false;
+      stickman.dashTimer = 0;
+      for (const k of Object.keys(stickman.points) as StickPointKey[]) {
+        stickman.points[k].prevX = stickman.points[k].x;
+        stickman.points[k].prevY = stickman.points[k].y;
+      }
+    }
+  // Rule C: Unified HANGING state (gravity paused, suspended until Jump pull-up or Down drop)
+  } else if (stickman.hangState && stickman.hangState.active) {
+    const hang = stickman.hangState;
+    const liveSurf = findWindowSurface(world, hang.appId, hang.kind);
+    if (!liveSurf || stickman.hurtTimer > 0 || stickman.cursorGrabbed) {
+      stickman.hangState = null;
+      stickman.grounded = false;
+    } else {
+      hang.hangY = liveSurf.hangY;
+      hang.surfaceY = liveSurf.surfaceY;
+      hang.minX = liveSurf.minX;
+      hang.maxX = liveSurf.maxX;
+      hang.anchorX = clamp(hang.anchorX, liveSurf.minX, liveSurf.maxX);
+
+      const moveHang = canAct ? (input.right ? 1 : 0) - (input.left ? 1 : 0) : 0;
+      hang.shimmyDir = moveHang as -1 | 0 | 1;
+      if (moveHang !== 0) {
+        hang.anchorX = clamp(hang.anchorX + moveHang * 125 * clampedDt, liveSurf.minX, liveSurf.maxX);
+        hang.shimmyPhase = (hang.shimmyPhase ?? 0) + clampedDt * 10.0;
+        stickman.facing = moveHang as 1 | -1;
+      }
+
+      hang.enterElapsed = Math.min(hang.enterDuration, hang.enterElapsed + clampedDt);
+
+      // Press Jump while hanging -> smooth pull-up onto the surface being hung from
+      if (stickman.jumpBufferTimer > 0 && canAct) {
+        stickman.hangPullUpDuration = 0.36;
+        stickman.hangPullUpTimer = 0.36;
+        stickman.hangPullUpStartX = stickman.points.pelvis.x;
+        stickman.hangPullUpStartY = stickman.points.pelvis.y;
+        stickman.hangPullUpTargetX = hang.anchorX;
+        stickman.hangPullUpTargetY = liveSurf.surfaceY - 40.5;
+        stickman.hangPullUpAppId = hang.appId;
+        stickman.hangPullUpKind = hang.kind;
+        stickman.hangState = null;
+        stickman.jumpBufferTimer = 0;
+        stickman.grounded = false;
+        stickman.pose = 'hang';
+        events.jumped = true;
+        stickman.insideWindowId = resolveInsideWindowId(
+          world,
+          stickman.points.pelvis.x,
+          Math.max(stickman.points.lFoot.y, stickman.points.rFoot.y) + 4.5,
+          stickman.points.head.y - stickman.points.head.radius,
+          null,
+          null,
+          stickman.hangPullUpTimer,
+          stickman.hangPullUpAppId,
+          stickman.hangPullUpKind
+        );
+        return events;
+      }
+
+      // Press Down while hanging -> release grip & drop to next lower surface
+      if (downJustPressed && canAct) {
+        stickman.dropThroughAppId = hang.appId;
+        stickman.dropThroughKind = hang.kind;
+        stickman.dropThroughTimer = 0.28;
+        stickman.hangDropAnimTimer = 0.2;
+        stickman.hangState = null;
+        stickman.grounded = false;
+        stickman.coyoteTimer = 0;
+        stickman.standingSurface = null;
+        stickman.pose = 'fall';
+        for (const k of Object.keys(stickman.points) as StickPointKey[]) {
+          const pt = stickman.points[k];
+          pt.y += 4;
+          pt.prevX = pt.x;
+          pt.prevY = pt.y - 135 * subDt;
+        }
+      } else {
+        // Suspended hanging animation (gravity paused)
+        const ptsHang = stickman.points;
+        const fH = stickman.facing;
+        const enterRatio = clamp(hang.enterElapsed / Math.max(0.01, hang.enterDuration), 0, 1);
+        const smooth = (t: number) => {
+          const c = clamp(t, 0, 1);
+          return c * c * (3 - 2 * c);
+        };
+        const smoothEnter = smooth(enterRatio);
+        const floorY = world.height - TASKBAR_HEIGHT;
+        const belowY = findNextSurfaceBelow(
+          world,
+          hang.anchorX,
+          hang.hangY,
+          floorY,
+          hang.appId,
+          hang.kind
+        );
+        const availableDrop = belowY - hang.hangY;
+        const compactRatio = clamp((88 - availableDrop) / 56, 0, 1);
+
+        const shimmyPhase = hang.shimmyPhase ?? 0;
+        const isShimmying = moveHang !== 0 && enterRatio >= 0.65;
+        const shimmyBlend = isShimmying ? 1 : 0;
+
+        const sway =
+          Math.sin(stickman.idlePhase * 2.5) * 1.9 * smoothEnter * (1 - shimmyBlend * 0.5) +
+          (isShimmying ? -moveHang * 4.2 + Math.sin(shimmyPhase) * 2.4 : 0);
+
+        const settledHeadY = Math.min(belowY - 18, hang.hangY + 14.0 - Math.max(0, compactRatio - 0.4) * 3.0);
+        const settledTorsoAngle =
+          fH * compactRatio * (availableDrop < 45 ? 1.12 : 0.58) +
+          (isShimmying ? -moveHang * 0.16 + Math.sin(shimmyPhase) * 0.08 : sway * 0.03);
+
+        // Crouch-to-Hang 3-beat animation when dropping from above:
+        // 0..0.34 crouch & plant hands -> 0.34..0.78 lower smoothly under edge -> 0.78..1.0 catch bounce & settle
+        let headX = hang.anchorX + sway * 0.25;
+        let headY = settledHeadY;
+        let torsoAngle = settledTorsoAngle;
+        let handGripLX = hang.anchorX - 7.5;
+        let handGripRX = hang.anchorX + 7.5;
+        let handGripLY = hang.hangY;
+        let handGripRY = hang.hangY;
+        let legTrailBiasX = 0;
+        let legLiftBiasY = 0;
+
+        if (hang.enterSource === 'above' && enterRatio < 1) {
+          if (enterRatio < 0.34) {
+            const k = smooth(enterRatio / 0.34);
+            const crouchPelvisY = hang.enterStartY + (liveSurf.surfaceY - 21 - hang.enterStartY) * k;
+            headY = crouchPelvisY - 34 + k * 5;
+            headX = hang.anchorX + fH * k * 5;
+            torsoAngle = fH * 0.38 * k;
+            handGripLX = hang.anchorX - 8.5;
+            handGripRX = hang.anchorX + 8.5;
+            handGripLY = liveSurf.surfaceY - 2 * (1 - k);
+            handGripRY = liveSurf.surfaceY - 2 * (1 - k);
+            legLiftBiasY = -5 * k;
+          } else if (enterRatio < 0.78) {
+            const k = smooth((enterRatio - 0.34) / 0.44);
+            const crouchHeadY = liveSurf.surfaceY - 21 - 29;
+            headY = crouchHeadY + (settledHeadY - crouchHeadY) * k;
+            headX = hang.anchorX + fH * 5 * (1 - k);
+            torsoAngle = fH * 0.38 * (1 - k) + settledTorsoAngle * k;
+            const gripY = liveSurf.surfaceY + (hang.hangY - liveSurf.surfaceY) * k;
+            handGripLY = gripY;
+            handGripRY = gripY;
+            legLiftBiasY = -6 * Math.sin(k * Math.PI);
+          } else {
+            const k = (enterRatio - 0.78) / 0.22;
+            const catchBounce = Math.sin(k * Math.PI) * 3.2;
+            headY = Math.min(belowY - 18, settledHeadY + catchBounce);
+          }
+        } else if (isShimmying) {
+          // Hand-over-hand shimmy alternating hand release & reach along the bar
+          const leftLift = Math.max(0, Math.sin(shimmyPhase));
+          const rightLift = Math.max(0, -Math.sin(shimmyPhase));
+          handGripLX = hang.anchorX - 7.5 + moveHang * leftLift * 7.5;
+          handGripLY = hang.hangY + leftLift * 4.5;
+          handGripRX = hang.anchorX + 7.5 + moveHang * rightLift * 7.5;
+          handGripRY = hang.hangY + rightLift * 4.5;
+          headY = Math.min(belowY - 18, settledHeadY + Math.abs(Math.sin(shimmyPhase)) * 1.6);
+          legTrailBiasX = -moveHang * 6.0;
+        }
+
+        const neckX = headX + Math.sin(torsoAngle) * 10.5;
+        const neckY = Math.min(belowY - 14, headY + Math.cos(torsoAngle) * 10.5);
+        const chestX = neckX + Math.sin(torsoAngle * 1.05) * 13.0;
+        const chestY = Math.min(belowY - 11, neckY + Math.cos(torsoAngle * 1.05) * 13.0);
+        const pelvisX = chestX + Math.sin(torsoAngle * 1.1) * 15.0 + sway * 0.55;
+        const finalPelvisY = Math.min(belowY - 9, chestY + Math.cos(torsoAngle * 1.1) * 15.0);
+
+        ptsHang.head.x = headX;
+        ptsHang.head.y = headY;
+        ptsHang.neck.x = neckX;
+        ptsHang.neck.y = neckY;
+        ptsHang.chest.x = chestX;
+        ptsHang.chest.y = chestY;
+        ptsHang.pelvis.x = pelvisX;
+        ptsHang.pelvis.y = finalPelvisY;
+
+        const lArm = computeTwoBoneJoint(neckX, neckY, handGripLX, handGripLY, 13.5, 13.5, -1, 0.2);
+        const rArm = computeTwoBoneJoint(neckX, neckY, handGripRX, handGripRY, 13.5, 13.5, 1, 0.2);
+        ptsHang.lElbow.x = lArm.x;
+        ptsHang.lElbow.y = lArm.y;
+        ptsHang.lHand.x = lArm.endX;
+        ptsHang.lHand.y = lArm.endY;
+        ptsHang.rElbow.x = rArm.x;
+        ptsHang.rElbow.y = rArm.y;
+        ptsHang.rHand.x = rArm.endX;
+        ptsHang.rHand.y = rArm.endY;
+
+        const legMaxFootY = belowY - 6.5;
+        const shimmyKickL = isShimmying ? Math.sin(shimmyPhase) * 6.5 : 0;
+        const shimmyKickR = isShimmying ? -Math.sin(shimmyPhase) * 6.5 : 0;
+        const shimmyLiftL = isShimmying ? Math.max(0, Math.sin(shimmyPhase)) * 5.0 : 0;
+        const shimmyLiftR = isShimmying ? Math.max(0, -Math.sin(shimmyPhase)) * 5.0 : 0;
+
+        const lTargetFootY = Math.min(
+          legMaxFootY,
+          finalPelvisY + 34.5 - compactRatio * 14 + legLiftBiasY - shimmyLiftL
+        );
+        const rTargetFootY = Math.min(
+          legMaxFootY - 2,
+          finalPelvisY + 30.5 - compactRatio * 17 + legLiftBiasY - shimmyLiftR
+        );
+        const lTargetFootX = pelvisX - fH * (3.5 + compactRatio * 10) + sway * 1.1 + legTrailBiasX + shimmyKickL;
+        const rTargetFootX = pelvisX + fH * (4.5 + compactRatio * 13) + sway * 1.25 + legTrailBiasX + shimmyKickR;
+        const lLeg = computeTwoBoneJoint(pelvisX, finalPelvisY, lTargetFootX, lTargetFootY, 18, 18, fH, -0.25);
+        const rLeg = computeTwoBoneJoint(pelvisX, finalPelvisY, rTargetFootX, rTargetFootY, 18, 18, fH, -0.25);
+
+        ptsHang.lKnee.x = lLeg.x;
+        ptsHang.lKnee.y = Math.min(lLeg.y, legMaxFootY - 4);
+        ptsHang.lFoot.x = lLeg.endX;
+        ptsHang.lFoot.y = lLeg.endY;
+        ptsHang.rKnee.x = rLeg.x;
+        ptsHang.rKnee.y = Math.min(rLeg.y, legMaxFootY - 4);
+        ptsHang.rFoot.x = rLeg.endX;
+        ptsHang.rFoot.y = rLeg.endY;
+
+        for (const k of Object.keys(ptsHang) as StickPointKey[]) {
+          ptsHang[k].prevX = ptsHang[k].x;
+          ptsHang[k].prevY = ptsHang[k].y;
+        }
+
+        stickman.grounded = false;
+        stickman.standingSurface = null;
+        stickman.pose = 'hang';
+        stickman.insideWindowId = resolveInsideWindowId(
+          world,
+          ptsHang.pelvis.x,
+          Math.max(ptsHang.lFoot.y, ptsHang.rFoot.y) + 4.5,
+          ptsHang.head.y - ptsHang.head.radius,
+          null,
+          hang,
+          0,
+          null,
+          null
+        );
+        return events;
+      }
+    }
+  }
 
   // Handle smooth ledge climb / mantle onto barrier top surface
   if (stickman.ledgeClimbTimer > 0) {
@@ -1195,6 +1819,17 @@ export function stepStickmanPhysics(
         stickman.grounded = false;
         stickman.pose = 'wallCling';
       }
+      stickman.insideWindowId = resolveInsideWindowId(
+        world,
+        ptsClimb.pelvis.x,
+        Math.max(ptsClimb.lFoot.y, ptsClimb.rFoot.y) + 4.5,
+        ptsClimb.head.y - ptsClimb.head.radius,
+        stickman.standingSurface,
+        null,
+        0,
+        null,
+        null
+      );
       return events;
     }
   }
@@ -1209,10 +1844,6 @@ export function stepStickmanPhysics(
         detachFromWall(stickman, 0.45, true);
       }
     }
-  }
-
-  if (input.jumpPressed && canAct && !stickman.swordThrowAiming) {
-    stickman.jumpBufferTimer = 0.12;
   }
 
   const moveDir =
@@ -1286,7 +1917,6 @@ export function stepStickmanPhysics(
 
   const isRestingAtStop =
     stickman.grounded &&
-    stickman.highFallTimer <= 0 &&
     stickman.hurtTimer <= 0 &&
     !stickman.cursorGrabbed &&
     stickman.wallClingSide === 0 &&
@@ -1395,6 +2025,8 @@ export function stepStickmanPhysics(
     rightWallTopY: 0,
     standingOnWindow: false,
     standingWindowId: null,
+    standingSurfaceKind: null,
+    standingSurfaceY: world.height - TASKBAR_HEIGHT,
     hitLeftAppId: null,
     hitLeftEdgeX: 0,
     hitRightAppId: null,
@@ -1548,13 +2180,6 @@ export function stepStickmanPhysics(
         stickman.interactReach.targetY > pts.pelvis.y - 6) ||
       (stickman.swordPickupReach !== null && stickman.swordPickupReach.active);
 
-    const isHighFallRecovering =
-      stickman.highFallTimer > 0 &&
-      stickman.grounded &&
-      stickman.hurtTimer <= 0 &&
-      !stickman.cursorGrabbed;
-
-    // 4. Expressive Alan Becker / Fancy Pants posture springs
     const f = stickman.facing;
     // Ensure grounded stickman stands upright on feet (never sagged onto knees or floating)
     if (
@@ -1563,7 +2188,6 @@ export function stepStickmanPhysics(
       !stickman.cursorGrabbed &&
       !isBendingForReach &&
       !isWallCling &&
-      !isHighFallRecovering &&
       pelvisVy >= -40
     ) {
       const crouchDip =
@@ -1607,50 +2231,64 @@ export function stepStickmanPhysics(
       // back hand holds the wall behind back, body leans outward, grip loosens as clingTimer winds down.
       const side = stickman.wallClingSide as -1 | 1;
       const out = -side;
+      const clingPy =
+        stickman.wallNearLedge && stickman.wallTopY > 0
+          ? Math.max(py, stickman.wallTopY + 12)
+          : py;
 
       const bodyHoldX =
         stickman.wallEdgeX > 0
           ? stickman.wallEdgeX - side * (pts.pelvis.radius + 7 + clingRelease * 3.5)
           : px;
       const holdStrength = 0.34 * (1 - clingRelease * 0.65);
-      springTo(pts.pelvis, bodyHoldX, py, holdStrength);
+      springTo(pts.pelvis, bodyHoldX, clingPy, holdStrength);
 
       const curPx = pts.pelvis.x;
-      springTo(pts.chest, curPx + out * (5 + clingRelease * 3), py - 14 + clingRelease * 3, 0.32);
-      springTo(pts.neck, curPx + out * (9.5 + clingRelease * 4), py - 26 + clingRelease * 5.5, 0.32);
-      springTo(pts.head, curPx + out * (12.5 + clingRelease * 5), py - 36 + clingRelease * 7.5, 0.32);
+      springTo(pts.chest, curPx + out * (5 + clingRelease * 3), clingPy - 14 + clingRelease * 3, 0.32);
+      springTo(pts.neck, curPx + out * (9.5 + clingRelease * 4), clingPy - 26 + clingRelease * 5.5, 0.32);
+      springTo(pts.head, curPx + out * (12.5 + clingRelease * 5), clingPy - 36 + clingRelease * 7.5, 0.32);
 
       const backHand = side === 1 ? pts.rHand : pts.lHand;
       const backElbow = side === 1 ? pts.rElbow : pts.lElbow;
       const frontHand = side === 1 ? pts.lHand : pts.rHand;
       const frontElbow = side === 1 ? pts.lElbow : pts.rElbow;
 
-      const hitchRatio = clamp(stickman.wallClingHitchTimer / 0.14, 0, 1);
+      const hitchRatio = stickman.wallNearLedge ? 0 : clamp(stickman.wallClingHitchTimer / 0.14, 0, 1);
 
       const backHandSurfaceX =
         stickman.wallEdgeX > 0
           ? stickman.wallEdgeX - side * (backHand.radius + 0.8 + clingRelease * 2.2)
           : curPx + side * (12 - clingRelease * 3);
       // During initial upward hitch, gripping hand reaches high and pulls down as body rises
-      const backHandSurfaceY = py - 28 - hitchRatio * 10 + clingRelease * 16;
+      const backHandSurfaceY =
+        stickman.wallNearLedge && stickman.wallTopY > 0
+          ? Math.max(clingPy - 28, stickman.wallTopY + 1) + clingRelease * 14
+          : clingPy - 28 - hitchRatio * 10 + clingRelease * 16;
       const gripStrength = 0.48 * (1 - clingRelease * 0.68);
-      springTo(backElbow, curPx + side * (2 - clingRelease * 3), py - 24 - hitchRatio * 5 + clingRelease * 7, 0.3);
+      springTo(backElbow, curPx + side * (2 - clingRelease * 3), clingPy - 24 - hitchRatio * 5 + clingRelease * 7, 0.3);
       springTo(backHand, backHandSurfaceX, backHandSurfaceY, gripStrength);
 
       // Free front arm swings upward during hitch momentum, then balances outward
-      springTo(frontElbow, curPx + out * 14, py - 18 - hitchRatio * 10 + clingRelease * 5, 0.26);
-      springTo(frontHand, curPx + out * (22 - hitchRatio * 4), py - 10 - hitchRatio * 18 + clingRelease * 9, 0.26);
+      springTo(frontElbow, curPx + out * 14, clingPy - 18 - hitchRatio * 10 + clingRelease * 5, 0.26);
+      springTo(frontHand, curPx + out * (22 - hitchRatio * 4), clingPy - 10 - hitchRatio * 18 + clingRelease * 9, 0.26);
 
-      // Fancy Pants asymmetric wall-slide legs (front knee drives up visibly during upward hitch)
+      // Wall-slide legs: near the top edge, keep both legs hanging naturally slightly lower along the outer wall
       const backKnee = side === 1 ? pts.rKnee : pts.lKnee;
       const backFoot = side === 1 ? pts.rFoot : pts.lFoot;
       const frontKnee = side === 1 ? pts.lKnee : pts.rKnee;
       const frontFoot = side === 1 ? pts.lFoot : pts.rFoot;
 
-      springTo(backKnee, curPx + side * 6, py + 16 + hitchRatio * 2, 0.22);
-      springTo(backFoot, curPx + side * (2 - clingRelease * 3), py + 33.5 + hitchRatio * 2, 0.22);
-      springTo(frontKnee, curPx + out * (14 + hitchRatio * 3), py + 11 - hitchRatio * 9, 0.24);
-      springTo(frontFoot, curPx + out * 5, py + 27 - hitchRatio * 10, 0.24);
+      if (stickman.wallNearLedge) {
+        springTo(backKnee, curPx + side * 4.5, clingPy + 17, 0.28);
+        springTo(backFoot, curPx + side * (1.5 - clingRelease * 2), clingPy + 35, 0.28);
+        springTo(frontKnee, curPx + out * 5.5, clingPy + 16.5, 0.28);
+        springTo(frontFoot, curPx + out * 1.5, clingPy + 33.5, 0.28);
+      } else {
+        springTo(backKnee, curPx + side * 6, clingPy + 16 + hitchRatio * 2, 0.22);
+        springTo(backFoot, curPx + side * (2 - clingRelease * 3), clingPy + 33.5 + hitchRatio * 2, 0.22);
+        springTo(frontKnee, curPx + out * (14 + hitchRatio * 3), clingPy + 11 - hitchRatio * 9, 0.24);
+        springTo(frontFoot, curPx + out * 5, clingPy + 27 - hitchRatio * 10, 0.24);
+      }
     } else {
       const blockedAtScreenEdge =
         stickman.grounded &&
@@ -1736,6 +2374,12 @@ export function stepStickmanPhysics(
       const sinT = Math.sin(spineAngle);
       const cosT = Math.cos(spineAngle);
 
+      const isFootKicking = Boolean(
+        stickman.interactReach?.active &&
+          stickman.interactReach.limb === 'foot' &&
+          stickman.hurtTimer <= 0
+      );
+
       const isCleanIdlePose =
         stickman.grounded &&
         stickman.hurtTimer <= 0 &&
@@ -1754,115 +2398,7 @@ export function stepStickmanPhysics(
         moveDir === 0 &&
         Math.abs(stepVx) <= 20;
 
-      if (isHighFallRecovering) {
-        // 4-phase high-fall landing animation:
-        // 0..0.16 drop flat on ground -> 0.16..0.40 lie flat -> 0.40..0.72 push up onto hands/knees -> 0.72..1.0 stand up smoothly
-        const u = clamp(1 - stickman.highFallTimer / Math.max(0.01, stickman.highFallDuration), 0, 1);
-        const smooth = (t: number) => {
-          const c = clamp(t, 0, 1);
-          return c * c * (3 - 2 * c);
-        };
-
-        let pelvisH = 6.5;
-        let tilt = 1.48;
-        if (u < 0.16) {
-          const k = smooth(u / 0.16);
-          pelvisH = 22 + (6.5 - 22) * k;
-          tilt = 0.45 + (1.48 - 0.45) * k;
-        } else if (u < 0.40) {
-          pelvisH = 6.5;
-          tilt = 1.48;
-        } else if (u < 0.72) {
-          const k = smooth((u - 0.40) / 0.32);
-          pelvisH = 6.5 + (22.5 - 6.5) * k;
-          tilt = 1.48 + (0.52 - 1.48) * k;
-        } else {
-          const k = smooth((u - 0.72) / 0.28);
-          pelvisH = 22.5 + (40.0 - 22.5) * k;
-          tilt = 0.52 * (1 - k);
-        }
-
-        const targetPy = standSurfaceY - pelvisH;
-        springTo(pts.pelvis, px, targetPy, 0.42);
-        const curPy = pts.pelvis.y;
-        const tAng = f * tilt;
-
-        const chestX = px + Math.sin(tAng) * 15;
-        const chestY = Math.min(standSurfaceY - 6.0, curPy - Math.cos(tAng) * 15);
-        const neckX = chestX + Math.sin(tAng * 1.02) * 13;
-        const neckY = Math.min(standSurfaceY - 7.5, chestY - Math.cos(tAng * 1.02) * 13);
-        const headX = neckX + Math.sin(tAng * 0.96) * 10.5;
-        const headY = Math.min(standSurfaceY - 10.5, neckY - Math.cos(tAng * 0.96) * 10.5);
-
-        springTo(pts.chest, chestX, chestY, 0.40);
-        springTo(pts.neck, neckX, neckY, 0.40);
-        springTo(pts.head, headX, headY, 0.40);
-
-        const pushUpK = u < 0.40 ? 0 : u < 0.72 ? smooth((u - 0.40) / 0.32) : 1;
-        const standK = u < 0.72 ? 0 : smooth((u - 0.72) / 0.28);
-
-        // Legs: stretched behind when lying flat -> tuck forward one foot -> stand upright
-        const footY = standSurfaceY - 4.5;
-        const lFootX =
-          u < 0.40
-            ? px - f * 31
-            : u < 0.72
-              ? px + f * (-31 + 19 * pushUpK)
-              : px + f * (-12 + 7.2 * standK);
-        const rFootX =
-          u < 0.40
-            ? px - f * 26
-            : u < 0.72
-              ? px + f * (-26 + 32 * pushUpK)
-              : px + f * (6 - 0.8 * standK);
-
-        if (u < 0.68) {
-          const lKneeX = px + f * (-15 + 11 * pushUpK);
-          const lKneeY = standSurfaceY - 5.5 - 6.5 * pushUpK;
-          const rKneeX = px + f * (-12 + 18 * pushUpK);
-          const rKneeY = standSurfaceY - 5.5 - 12.5 * pushUpK;
-          springTo(pts.lKnee, lKneeX, lKneeY, 0.32);
-          springTo(pts.rKnee, rKneeX, rKneeY, 0.32);
-          springTo(pts.lFoot, lFootX, footY, 0.34);
-          springTo(pts.rFoot, rFootX, footY, 0.34);
-        } else {
-          const lLeg = computeTwoBoneJoint(px, curPy, lFootX, footY, 18, 18, f, 0);
-          const rLeg = computeTwoBoneJoint(px, curPy, rFootX, footY, 18, 18, f, 0);
-          springTo(pts.lKnee, Math.min(lLeg.x, lLeg.x), Math.min(lLeg.y, standSurfaceY - 12), 0.34);
-          springTo(pts.rKnee, rLeg.x, Math.min(rLeg.y, standSurfaceY - 12), 0.34);
-          springTo(pts.lFoot, lLeg.endX, lLeg.endY, 0.36);
-          springTo(pts.rFoot, rLeg.endX, rLeg.endY, 0.36);
-        }
-
-        // Arms: sprawled forward on ground -> plant hands under shoulders to push up -> hang naturally at sides
-        if (u < 0.40) {
-          springTo(pts.lElbow, neckX + f * 4, standSurfaceY - 6.5, 0.32);
-          springTo(pts.rElbow, neckX + f * 9, standSurfaceY - 6.5, 0.32);
-          springTo(pts.lHand, neckX + f * 12, standSurfaceY - 4.5, 0.34);
-          springTo(pts.rHand, neckX + f * 18, standSurfaceY - 4.5, 0.34);
-        } else if (u < 0.72) {
-          const plantL = px + f * (30 - 20 * pushUpK);
-          const plantR = px + f * (34 - 18 * pushUpK);
-          const lArm = computeTwoBoneJoint(neckX, neckY, plantL, standSurfaceY - 4.5, 13.5, 13.5, -f, -0.35);
-          const rArm = computeTwoBoneJoint(neckX, neckY, plantR, standSurfaceY - 4.5, 13.5, 13.5, -f, -0.35);
-          springTo(pts.lElbow, lArm.x, lArm.y, 0.32);
-          springTo(pts.rElbow, rArm.x, rArm.y, 0.32);
-          springTo(pts.lHand, lArm.endX, lArm.endY, 0.34);
-          springTo(pts.rHand, rArm.endX, rArm.endY, 0.34);
-        } else {
-          const targetLX = px + f * (10 * (1 - standK) - 2.6 * standK);
-          const targetLY = (standSurfaceY - 4.5) * (1 - standK) + (curPy - 1.5) * standK;
-          const targetRX = px + f * (16 * (1 - standK) + 5.2 * standK);
-          const targetRY = (standSurfaceY - 4.5) * (1 - standK) + (curPy - 1.8) * standK;
-          const lArm = computeTwoBoneJoint(neckX, neckY, targetLX, targetLY, 13.5, 13.5, -f, 0.1);
-          const rArm = computeTwoBoneJoint(neckX, neckY, targetRX, targetRY, 13.5, 13.5, -f, 0.1);
-          springTo(pts.lElbow, lArm.x, lArm.y, 0.32);
-          springTo(pts.rElbow, rArm.x, rArm.y, 0.32);
-          springTo(pts.lHand, lArm.endX, lArm.endY, 0.34);
-          springTo(pts.rHand, rArm.endX, rArm.endY, 0.34);
-        }
-      } else {
-      if (stickman.hurtTimer <= 0) {
+      if (stickman.hurtTimer <= 0 && !isFootKicking) {
         const headLeadFactor = isRunningPose ? 0.82 : 1.02;
         const chestX = px + sinT * 15;
         const chestY = py - cosT * 15 - runFlight * 0.4 + landDip * 3.5 + torsoDropY + breath * 0.3;
@@ -2253,6 +2789,15 @@ export function stepStickmanPhysics(
           springTo(pts.lElbow, backArm.x, backArm.y, 0.13);
           springTo(pts.lHand, backArm.endX, backArm.endY, 0.12);
         }
+        if (stickman.hangDropAnimTimer > 0) {
+          // Expressive release-from-hang arm raise & relaxed tucked knees while dropping
+          const releaseArm = computeTwoBoneJoint(neckX, neckY, neckX + f * 10, neckY - 12, 13.5, 13.5, -f, 0.3);
+          const releaseBackArm = computeTwoBoneJoint(neckX, neckY, neckX - f * 10, neckY - 10, 13.5, 13.5, f, 0.3);
+          springTo(pts.rElbow, releaseArm.x, releaseArm.y, 0.2);
+          springTo(pts.rHand, releaseArm.endX, releaseArm.endY, 0.22);
+          springTo(pts.lElbow, releaseBackArm.x, releaseBackArm.y, 0.2);
+          springTo(pts.lHand, releaseBackArm.endX, releaseBackArm.endY, 0.22);
+        }
       } else if (isRunningPose && !(stickman.swordPickupReach && stickman.swordPickupReach.active)) {
         // Authentic Alan Becker stickman sprint cycle: clean athletic stride & smooth 90-deg bent-arm pump
         const sPhase = stickman.stridePhase;
@@ -2320,7 +2865,7 @@ export function stepStickmanPhysics(
         springTo(pts.rElbow, rArm.x, rArm.y, 0.24);
         springTo(pts.lHand, lArm.endX, lArm.endY, 0.24);
         springTo(pts.rHand, rArm.endX, rArm.endY, 0.24);
-      } else {
+      } else if (!isFootKicking) {
         // Alan Becker casual upright standing stance:
         // holds a grounded stopping stride for 0.5s after stopping, then smoothly aligns into resting posture.
         // Arms ALWAYS hang naturally down beside the torso (never floating up or pulled behind the back).
@@ -2366,7 +2911,6 @@ export function stepStickmanPhysics(
         springTo(pts.rElbow, rArm.x, rArm.y, 0.32);
         springTo(pts.lHand, lArm.endX, lArm.endY, 0.34);
         springTo(pts.rHand, rArm.endX, rArm.endY, 0.34);
-      }
       }
     }
 
@@ -2416,13 +2960,99 @@ export function stepStickmanPhysics(
           springTo(hand, reach.targetX, reach.targetY, 0.68 * bell);
         }
       } else {
-        const foot = reach.side === 'right' ? pts.rFoot : pts.lFoot;
-        const knee = reach.side === 'right' ? pts.rKnee : pts.lKnee;
-        const liftPhase = p < 0.3 ? Math.sin((p / 0.3) * Math.PI) : 0;
-        const stepX = reach.targetX;
-        const stepY = reach.targetY - liftPhase * 12;
-        springTo(knee, (px + stepX) * 0.5 + (reach.side === 'right' ? 4 : -4), py + 14 - liftPhase * 5, 0.38 * bell);
-        springTo(foot, stepX, stepY, 0.62 * bell);
+        const kickDir = reach.targetX >= px ? 1 : -1;
+        stickman.facing = kickDir;
+        const actionBell = Math.sin(p * Math.PI);
+
+        // Expressive kick/activate upper-body & head motion:
+        // clearly lowers the head slightly and returns upright in sync with the kick
+        springTo(pts.pelvis, px, py + 3.2 * actionBell, 0.42);
+        springTo(pts.chest, px + kickDir * 6.0 * actionBell, py - 14.5 + 4.5 * actionBell, 0.48);
+        springTo(pts.neck, px + kickDir * 9.5 * actionBell, py - 27.0 + 7.0 * actionBell, 0.52);
+        springTo(pts.head, px + kickDir * 11.5 * actionBell, py - 37.5 + 10.5 * actionBell, 0.58);
+
+        // Clearly visible lead arm raises high above shoulder & lowers smoothly; opposite arm swings back for balance
+        const raiseSideRight = reach.side !== 'right';
+        const leadHand = raiseSideRight ? pts.rHand : pts.lHand;
+        const leadElbow = raiseSideRight ? pts.rElbow : pts.lElbow;
+        const offHand = raiseSideRight ? pts.lHand : pts.rHand;
+        const offElbow = raiseSideRight ? pts.lElbow : pts.rElbow;
+
+        const leadTargetX = px + kickDir * (20.5 * actionBell + 2.5 * (1 - actionBell));
+        const leadTargetY = pts.neck.y - 22.5 * actionBell + 17.5 * (1 - actionBell);
+        const leadArm = computeTwoBoneJoint(
+          pts.neck.x,
+          pts.neck.y,
+          leadTargetX,
+          leadTargetY,
+          13.5,
+          13.5,
+          kickDir,
+          0.2
+        );
+        springTo(leadElbow, leadArm.x, leadArm.y, 0.65);
+        springTo(leadHand, leadArm.endX, leadArm.endY, 0.78);
+
+        const offArm = computeTwoBoneJoint(
+          pts.neck.x,
+          pts.neck.y,
+          px - kickDir * (13.0 * actionBell + 2.5),
+          pts.neck.y + 8.5 + 9.0 * (1 - actionBell),
+          13.5,
+          13.5,
+          kickDir,
+          0.2
+        );
+        springTo(offElbow, offArm.x, offArm.y, 0.45);
+        springTo(offHand, offArm.endX, offArm.endY, 0.54);
+
+        // Support leg stays solidly planted slightly behind center
+        const supportFoot = reach.side === 'right' ? pts.lFoot : pts.rFoot;
+        const supportKnee = reach.side === 'right' ? pts.lKnee : pts.rKnee;
+        const supportFootY = standSurfaceY - 4.5;
+        const supportLeg = computeTwoBoneJoint(
+          px,
+          py,
+          px - kickDir * (6.5 * actionBell + 4.5 * (1 - actionBell)),
+          supportFootY,
+          18,
+          18,
+          kickDir,
+          0
+        );
+        springTo(supportKnee, supportLeg.x, Math.min(supportLeg.y, standSurfaceY - 14), 0.48);
+        springTo(supportFoot, supportLeg.endX, supportLeg.endY, 0.56);
+
+        // Wide, unmistakable 3-phase kick leg: chamber high -> extend wide forward to strike -> recover smoothly
+        const kickFoot = reach.side === 'right' ? pts.rFoot : pts.lFoot;
+        const kickKnee = reach.side === 'right' ? pts.rKnee : pts.lKnee;
+        const restFootX = px + kickDir * 5.0;
+        const restFootY = standSurfaceY - 4.5;
+        const wideStrikeX = reach.targetX + kickDir * 6;
+        const wideStrikeY = reach.targetY;
+
+        let stepX = restFootX;
+        let stepY = restFootY;
+        if (p < 0.3) {
+          const c = Math.sin((p / 0.3) * (Math.PI * 0.5));
+          stepX = px - kickDir * 2 * c + restFootX * (1 - c);
+          stepY = restFootY - 22 * c;
+        } else if (p < 0.68) {
+          const s = (p - 0.3) / 0.38;
+          const strikeEase = s < 0.45 ? s / 0.45 : 1;
+          const arcLift = Math.sin(s * Math.PI) * 9;
+          stepX = (px - kickDir * 2) * (1 - strikeEase) + wideStrikeX * strikeEase;
+          stepY = (restFootY - 22) * (1 - strikeEase) + (wideStrikeY - arcLift) * strikeEase;
+        } else {
+          const r = (p - 0.68) / 0.32;
+          const rEase = r * r * (3 - 2 * r);
+          stepX = wideStrikeX * (1 - rEase) + restFootX * rEase;
+          stepY = wideStrikeY * (1 - rEase) + restFootY * rEase - Math.sin(r * Math.PI) * 8;
+        }
+
+        const kickLegIK = computeTwoBoneJoint(px, py, stepX, stepY, 18, 18, kickDir, -0.1);
+        springTo(kickKnee, kickLegIK.x, kickLegIK.y, 0.64);
+        springTo(kickFoot, stepX, stepY, 0.82);
       }
     }
 
@@ -2490,6 +3120,7 @@ export function stepStickmanPhysics(
     }
 
     const idlePreSolveX = pts.pelvis.x;
+    const preSolvePelvisVx = (pts.pelvis.x - pts.pelvis.prevX) / subDt;
 
     // 5. Alternating Constraint & Solid Collision Loop
     const allowLimbUncross =
@@ -2512,18 +3143,25 @@ export function stepStickmanPhysics(
         world.width,
         world.height,
         solidRects,
-        floorFriction
+        floorFriction,
+        { moveDir }
       );
       if (iterCol.grounded) {
         lastCollision.grounded = true;
-        lastCollision.groundSurfaceY = Math.min(
-          lastCollision.groundSurfaceY,
-          iterCol.groundSurfaceY
-        );
+        if (iterCol.groundSurfaceY <= lastCollision.groundSurfaceY) {
+          lastCollision.groundSurfaceY = iterCol.groundSurfaceY;
+          lastCollision.standingWindowId = iterCol.standingWindowId;
+          lastCollision.standingSurfaceKind = iterCol.standingSurfaceKind;
+          lastCollision.standingSurfaceY = iterCol.standingSurfaceY;
+        }
       }
       if (iterCol.standingOnWindow) {
         lastCollision.standingOnWindow = true;
-        if (iterCol.standingWindowId) lastCollision.standingWindowId = iterCol.standingWindowId;
+        if (iterCol.standingWindowId && !lastCollision.standingWindowId) {
+          lastCollision.standingWindowId = iterCol.standingWindowId;
+          lastCollision.standingSurfaceKind = iterCol.standingSurfaceKind;
+          lastCollision.standingSurfaceY = iterCol.standingSurfaceY;
+        }
       }
       if (iterCol.hitRisingBottom) lastCollision.hitRisingBottom = true;
       if (iterCol.hitCeiling) lastCollision.hitCeiling = true;
@@ -2622,10 +3260,32 @@ export function stepStickmanPhysics(
       stickman.hurtTimer <= 0 &&
       Boolean(stickman.interactReach?.active && stickman.interactReach.limb === 'hand');
 
+    const touchedSolidWall = lastCollision.touchingLeftWall || lastCollision.touchingRightWall;
+    const overlappingOther = otherStickman
+      ? Math.hypot(
+          pts.pelvis.x - otherStickman.points.pelvis.x,
+          pts.pelvis.y - otherStickman.points.pelvis.y
+        ) < 42
+      : false;
+    const isPureVerticalAirIdle =
+      moveDir === 0 &&
+      !stickman.grounded &&
+      stickman.hurtTimer <= 0 &&
+      stickman.dashTimer <= 0 &&
+      stickman.wallJumpLockTimer <= 0 &&
+      stickman.wallClingSide === 0 &&
+      !stickman.cursorGrabbed &&
+      stickman.attackTimer <= 0 &&
+      stickman.swordSwingTimer <= 0 &&
+      stickman.swordThrowAnimTimer <= 0 &&
+      !touchedSolidWall &&
+      !overlappingOther &&
+      Math.abs(preSolvePelvisVx) < 15;
+
     if (
       isHandInteractingGrounded ||
       isWindowButtonInteract ||
-      isHighFallRecovering ||
+      isPureVerticalAirIdle ||
       (moveDir === 0 &&
         stickman.grounded &&
         stickman.hurtTimer <= 0 &&
@@ -2639,14 +3299,6 @@ export function stepStickmanPhysics(
         pts[k].prevX = pts[k].x;
       }
     }
-
-    const touchedSolidWall = lastCollision.touchingLeftWall || lastCollision.touchingRightWall;
-    const overlappingOther = otherStickman
-      ? Math.hypot(
-          pts.pelvis.x - otherStickman.points.pelvis.x,
-          pts.pelvis.y - otherStickman.points.pelvis.y
-        ) < 42
-      : false;
     if (
       isIdleGrounded &&
       wasGrounded &&
@@ -2677,8 +3329,7 @@ export function stepStickmanPhysics(
       stickman.grounded &&
       stickman.hurtTimer <= 0 &&
       !stickman.cursorGrabbed &&
-      !isBendingForReach &&
-      !isHighFallRecovering
+      !isBendingForReach
     ) {
       const surfY = lastCollision.grounded ? lastCollision.groundSurfaceY : standSurfaceY;
       const minKneeCeiling = surfY - 12.5;
@@ -2737,6 +3388,14 @@ export function stepStickmanPhysics(
 
   if (stickman.grounded) {
     stickman.groundY = lastCollision.groundSurfaceY;
+    stickman.standingSurface =
+      lastCollision.standingWindowId && lastCollision.standingSurfaceKind
+        ? {
+            appId: lastCollision.standingWindowId,
+            kind: lastCollision.standingSurfaceKind,
+            surfaceY: lastCollision.standingSurfaceY,
+          }
+        : null;
     stickman.coyoteTimer = 0.11;
     stickman.wallClingSide = 0;
     stickman.wallClingTimer = 0;
@@ -2752,157 +3411,184 @@ export function stepStickmanPhysics(
     }
     if (!wasGrounded && pelvisVy > 150) {
       events.landed = true;
-      const fallDrop = pts.pelvis.y - stickman.fallPeakY;
-      if (fallDrop >= 205 && pelvisVy >= 520 && !stickman.cursorGrabbed) {
-        stickman.highFallDuration = 1.05;
-        stickman.highFallTimer = 1.05;
-        stickman.landingTimer = 0;
-        stickman.squashX = 1.28;
-        stickman.squashY = 0.72;
-      } else {
-        stickman.landingTimer = pelvisVy > 420 ? 0.54 : 0.28;
-        stickman.squashX = pelvisVy > 420 ? 1.26 : 1.16;
-        stickman.squashY = pelvisVy > 420 ? 0.76 : 0.86;
-      }
+      stickman.highFallTimer = 0;
+      stickman.landingTimer = pelvisVy > 420 ? 0.36 : 0.24;
+      stickman.squashX = pelvisVy > 420 ? 1.24 : 1.16;
+      stickman.squashY = pelvisVy > 420 ? 0.78 : 0.86;
       stickman.fallPeakY = pts.pelvis.y;
     }
   } else if (stickman.hurtTimer <= 0) {
+    stickman.standingSurface = null;
+    const postAirVy = (pts.pelvis.y - pts.pelvis.prevY) / subDt;
     const pelvisFloorClearance = world.height - TASKBAR_HEIGHT - pts.pelvis.y;
-    const canStartCling = pelvisFloorClearance > 58 && stickman.wallJumpLockTimer <= 0;
-    const blockLeft =
-      (stickman.wallRegrabCooldown > 0 && stickman.lastWallClingSide === -1) ||
-      stickman.wallExhaustedSide === -1;
-    const blockRight =
-      (stickman.wallRegrabCooldown > 0 && stickman.lastWallClingSide === 1) ||
-      stickman.wallExhaustedSide === 1;
 
-    // Cling starts ONLY when pressing toward the touched barrier and never climbs upward on grab.
-    if (canStartCling && !blockLeft && lastCollision.touchingLeftWall && moveDir === -1) {
-      const isFreshGrab = stickman.wallClingSide !== -1;
-      if (isFreshGrab) {
-        stickman.wallClingTimer = WALL_CLING_MAX_DURATION;
-        stickman.wallClingHitchTimer = 0;
-        stickman.wallExhaustedSide = 0;
-        for (const k of allPointKeys) {
-          pts[k].prevY = pts[k].y;
-        }
-      }
-      stickman.wallClingSide = -1;
-      stickman.lastWallClingSide = -1;
-      stickman.wallEdgeX = lastCollision.leftWallX;
-      stickman.wallTopY =
-        lastCollision.leftWallTopY > 0
-          ? lastCollision.leftWallTopY
-          : getWallTopYBeside(solidRects, -1, stickman.wallEdgeX, pts.pelvis.y);
-    } else if (canStartCling && !blockRight && lastCollision.touchingRightWall && moveDir === 1) {
-      const isFreshGrab = stickman.wallClingSide !== 1;
-      if (isFreshGrab) {
-        stickman.wallClingTimer = WALL_CLING_MAX_DURATION;
-        stickman.wallClingHitchTimer = 0;
-        stickman.wallExhaustedSide = 0;
-        for (const k of allPointKeys) {
-          pts[k].prevY = pts[k].y;
-        }
-      }
-      stickman.wallClingSide = 1;
-      stickman.lastWallClingSide = 1;
-      stickman.wallEdgeX = lastCollision.rightWallX;
-      stickman.wallTopY =
-        lastCollision.rightWallTopY > 0
-          ? lastCollision.rightWallTopY
-          : getWallTopYBeside(solidRects, 1, stickman.wallEdgeX, pts.pelvis.y);
-    } else if (
-      stickman.wallClingSide !== 0 &&
-      (stickman.wallClingTimer > 0.001 || stickman.wallClingHitchTimer > 0) &&
-      pelvisFloorClearance > 48 &&
-      hasWallStillBeside(stickman, world, solidRects, stickman.wallClingSide, stickman.wallEdgeX)
+    // Rule B + Roof Catch: Upward jump where hands/upper reach meet window inner floor OR top roof underside -> HANGING
+    let caughtHangSurface: WindowSurface | null = null;
+    if (
+      !input.down &&
+      stickman.hangState === null &&
+      stickman.hangPullUpTimer <= 0 &&
+      stickman.hangDropAnimTimer <= 0 &&
+      stickman.wallClingSide === 0 &&
+      !stickman.cursorGrabbed &&
+      stickman.ledgeClimbTimer <= 0 &&
+      postAirVy >= -280 &&
+      postAirVy <= 580
     ) {
-      stickman.wallTopY = getWallTopYBeside(
-        solidRects,
-        stickman.wallClingSide,
-        stickman.wallEdgeX,
-        pts.pelvis.y
-      );
-    } else {
+      const footY = Math.max(pts.lFoot.y, pts.rFoot.y) + 4.5;
+      const surfaces = getOpenWindowSurfaces(world);
+      let bestDist = Infinity;
+      for (const s of surfaces) {
+        if (
+          stickman.dropThroughTimer > 0 &&
+          stickman.dropThroughAppId === s.appId &&
+          stickman.dropThroughKind === s.kind
+        ) {
+          continue;
+        }
+        if (footY <= s.surfaceY + 3) continue; // Feet already cleared surface -> lands on top
+        // While still rising quickly, only catch if feet won't clear surfaceY at remaining jump velocity
+        if (postAirVy < -140 && footY <= s.surfaceY + 26) continue;
+        if (pts.pelvis.x < s.rect.x + 8 || pts.pelvis.x > s.rect.x + s.rect.width - 8) continue;
+        if (
+          pts.head.y - 26 <= s.hangY &&
+          pts.pelvis.y + 38 >= s.hangY &&
+          pts.pelvis.y <= s.hangY + 68
+        ) {
+          const d = Math.abs(s.hangY - (pts.head.y - 8));
+          if (d < bestDist) {
+            bestDist = d;
+            caughtHangSurface = s;
+          }
+        }
+      }
+    }
+
+    if (caughtHangSurface) {
+      const anchorX = clamp(pts.pelvis.x, caughtHangSurface.minX, caughtHangSurface.maxX);
+      stickman.hangState = {
+        active: true,
+        appId: caughtHangSurface.appId,
+        kind: caughtHangSurface.kind,
+        hangY: caughtHangSurface.hangY,
+        surfaceY: caughtHangSurface.surfaceY,
+        anchorX,
+        minX: caughtHangSurface.minX,
+        maxX: caughtHangSurface.maxX,
+        enterElapsed: 0,
+        enterDuration: 0.16,
+        enterSource: 'below',
+        enterStartY: pts.pelvis.y,
+        shimmyPhase: 0,
+        shimmyDir: 0,
+      };
       stickman.wallClingSide = 0;
       stickman.wallClingTimer = 0;
       stickman.wallClingHitchTimer = 0;
       stickman.wallNearLedge = false;
       stickman.wallTopY = 0;
-    }
+      for (const k of allPointKeys) {
+        pts[k].prevX = pts[k].x;
+        pts[k].prevY = pts[k].y;
+      }
+    } else {
+      const canStartCling = pelvisFloorClearance > 58 && stickman.wallJumpLockTimer <= 0;
+      const blockLeft =
+        (stickman.wallRegrabCooldown > 0 && stickman.lastWallClingSide === -1) ||
+        stickman.wallExhaustedSide === -1;
+      const blockRight =
+        (stickman.wallRegrabCooldown > 0 && stickman.lastWallClingSide === 1) ||
+        stickman.wallExhaustedSide === 1;
 
-    if (stickman.wallClingSide !== 0) {
-      const side = stickman.wallClingSide as -1 | 1;
-      const nearTop =
-        stickman.wallTopY > SCREEN_MARGIN + 20 &&
-        pts.head.y <= stickman.wallTopY + 36 &&
-        pts.pelvis.y >= stickman.wallTopY - 14;
-      stickman.wallNearLedge = nearTop;
-      // Keep standard Fancy Pants outward facing during wall-cling
-      stickman.facing = (-side) as 1 | -1;
-
-      if (nearTop && moveDir === side && stickman.wallClingTimer <= WALL_CLING_MAX_DURATION - 0.18) {
-        stickman.ledgeClimbTimer = 0.58;
-        stickman.ledgeClimbDuration = 0.58;
-        stickman.ledgeClimbSide = side;
-        stickman.ledgeClimbStartX = pts.pelvis.x;
-        stickman.ledgeClimbStartY = pts.pelvis.y;
-        stickman.ledgeClimbTargetX = stickman.wallEdgeX + side * 16;
-        stickman.ledgeClimbTargetY = stickman.wallTopY - 40.5;
-        stickman.ledgeClimbTopY = stickman.wallTopY;
+      // Cling starts ONLY when pressing toward the touched outer barrier and never climbs upward on grab.
+      if (canStartCling && !blockLeft && lastCollision.touchingLeftWall && moveDir === -1) {
+        const isFreshGrab = stickman.wallClingSide !== -1;
+        if (isFreshGrab) {
+          stickman.wallClingTimer = WALL_CLING_MAX_DURATION;
+          stickman.wallClingHitchTimer = 0;
+          stickman.wallExhaustedSide = 0;
+          for (const k of allPointKeys) {
+            pts[k].prevY = pts[k].y;
+          }
+        }
+        stickman.wallClingSide = -1;
+        stickman.lastWallClingSide = -1;
+        stickman.wallEdgeX = lastCollision.leftWallX;
+        stickman.wallTopY =
+          lastCollision.leftWallTopY > 0
+            ? lastCollision.leftWallTopY
+            : getWallTopYBeside(solidRects, -1, stickman.wallEdgeX, pts.pelvis.y);
+      } else if (canStartCling && !blockRight && lastCollision.touchingRightWall && moveDir === 1) {
+        const isFreshGrab = stickman.wallClingSide !== 1;
+        if (isFreshGrab) {
+          stickman.wallClingTimer = WALL_CLING_MAX_DURATION;
+          stickman.wallClingHitchTimer = 0;
+          stickman.wallExhaustedSide = 0;
+          for (const k of allPointKeys) {
+            pts[k].prevY = pts[k].y;
+          }
+        }
+        stickman.wallClingSide = 1;
+        stickman.lastWallClingSide = 1;
+        stickman.wallEdgeX = lastCollision.rightWallX;
+        stickman.wallTopY =
+          lastCollision.rightWallTopY > 0
+            ? lastCollision.rightWallTopY
+            : getWallTopYBeside(solidRects, 1, stickman.wallEdgeX, pts.pelvis.y);
+      } else if (
+        stickman.wallClingSide !== 0 &&
+        (stickman.wallClingTimer > 0.001 || stickman.wallClingHitchTimer > 0) &&
+        pelvisFloorClearance > 48 &&
+        hasWallStillBeside(stickman, world, solidRects, stickman.wallClingSide, stickman.wallEdgeX)
+      ) {
+        stickman.wallTopY = getWallTopYBeside(
+          solidRects,
+          stickman.wallClingSide,
+          stickman.wallEdgeX,
+          pts.pelvis.y
+        );
+      } else {
         stickman.wallClingSide = 0;
         stickman.wallClingTimer = 0;
         stickman.wallClingHitchTimer = 0;
         stickman.wallNearLedge = false;
-        stickman.wallExhaustedSide = 0;
+        stickman.wallTopY = 0;
+      }
+
+      if (stickman.wallClingSide !== 0) {
+        const side = stickman.wallClingSide as -1 | 1;
+        const nearTop =
+          stickman.wallTopY > SCREEN_MARGIN + 20 &&
+          pts.head.y <= stickman.wallTopY + 36 &&
+          pts.pelvis.y >= stickman.wallTopY - 14;
+        stickman.wallNearLedge = nearTop;
+        stickman.facing = (-side) as 1 | -1;
+
+        if (nearTop && moveDir === side && stickman.wallClingTimer <= WALL_CLING_MAX_DURATION - 0.18) {
+          stickman.ledgeClimbTimer = 0.58;
+          stickman.ledgeClimbDuration = 0.58;
+          stickman.ledgeClimbSide = side;
+          stickman.ledgeClimbStartX = pts.pelvis.x;
+          stickman.ledgeClimbStartY = pts.pelvis.y;
+          stickman.ledgeClimbTargetX = stickman.wallEdgeX + side * 16;
+          stickman.ledgeClimbTargetY = stickman.wallTopY - 40.5;
+          stickman.ledgeClimbTopY = stickman.wallTopY;
+          stickman.wallClingSide = 0;
+          stickman.wallClingTimer = 0;
+          stickman.wallClingHitchTimer = 0;
+          stickman.wallNearLedge = false;
+          stickman.wallExhaustedSide = 0;
+        }
       }
     }
-  }
-
-  // Hand-push open windows from desktop floor OR atop another window
-  if (
-    (stickman.grounded || stickman.coyoteTimer > 0) &&
-    stickman.id === 'player' &&
-    stickman.hurtTimer <= 0 &&
-    stickman.wallClingSide === 0 &&
-    moveDir !== 0
-  ) {
-    if (
-      moveDir === 1 &&
-      lastCollision.hitRightAppId &&
-      lastCollision.hitRightAppId !== lastCollision.standingWindowId
-    ) {
-      stickman.pushingSide = 1;
-      stickman.pushTargetEdgeX = lastCollision.hitRightEdgeX;
-      events.pushedWindow = applyWindowPushFromStickman(
-        world,
-        lastCollision.hitRightAppId,
-        1,
-        clampedDt
-      );
-    } else if (
-      moveDir === -1 &&
-      lastCollision.hitLeftAppId &&
-      lastCollision.hitLeftAppId !== lastCollision.standingWindowId
-    ) {
-      stickman.pushingSide = -1;
-      stickman.pushTargetEdgeX = lastCollision.hitLeftEdgeX;
-      events.pushedWindow = applyWindowPushFromStickman(
-        world,
-        lastCollision.hitLeftAppId,
-        -1,
-        clampedDt
-      );
-    }
-    if (events.pushedWindow) {
-      const updatedSolids = getActiveSolidRects(world, clampedDt);
-      solveStickmanCollisions(stickman, world.width, world.height, updatedSolids, 0.99);
-    }
+  } else {
+    stickman.standingSurface = null;
   }
 
   // Determine expressive pose state
   const finalVx = (pts.pelvis.x - pts.pelvis.prevX) / subDt;
   if (stickman.hurtTimer > 0) stickman.pose = 'hurt';
+  else if (stickman.hangState?.active || stickman.hangPullUpTimer > 0) stickman.pose = 'hang';
   else if (stickman.attackTimer > 0 || stickman.swordSwingTimer > 0) stickman.pose = 'attack';
   else if (stickman.dashTimer > 0) stickman.pose = 'dash';
   else if (stickman.wallClingSide !== 0) stickman.pose = 'wallCling';
@@ -2910,6 +3596,18 @@ export function stepStickmanPhysics(
   else if (!stickman.grounded) stickman.pose = pelvisVy < 0 ? 'jump' : 'fall';
   else if (Math.abs(finalVx) > 28) stickman.pose = 'run';
   else stickman.pose = 'idle';
+
+  stickman.insideWindowId = resolveInsideWindowId(
+    world,
+    pts.pelvis.x,
+    Math.max(pts.lFoot.y, pts.rFoot.y) + 4.5,
+    pts.head.y - pts.head.radius,
+    stickman.standingSurface,
+    stickman.hangState,
+    stickman.hangPullUpTimer,
+    stickman.hangPullUpAppId,
+    stickman.hangPullUpKind
+  );
 
   // Motion trail during dash or super-launch
   if (

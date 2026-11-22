@@ -27,7 +27,7 @@ import {
   renderStartMenu,
   renderStickman,
   renderTaskbar,
-  renderWindows,
+  renderWindowsLayered,
 } from './game/renderer';
 import {
   CursorEnemyState,
@@ -47,6 +47,7 @@ const IDLE_INPUT: InputState = {
   right: false,
   up: false,
   down: false,
+  downPressed: false,
   jumpPressed: false,
   jumpHeld: false,
   dashPressed: false,
@@ -309,6 +310,7 @@ export default function App() {
       keysJustPressed: new Set<string>(),
       touchHeld: {
         left: false,
+        down: false,
         right: false,
         jump: false,
         interact: false,
@@ -318,6 +320,7 @@ export default function App() {
       },
       touchJustPressed: {
         left: false,
+        down: false,
         right: false,
         jump: false,
         interact: false,
@@ -547,7 +550,9 @@ export default function App() {
         const moveLeft = held.has('ArrowLeft') || held.has('KeyA') || th.left;
         const moveRight = held.has('ArrowRight') || held.has('KeyD') || th.right;
         const moveUp = held.has('ArrowUp') || held.has('KeyW');
-        const moveDown = held.has('ArrowDown') || held.has('KeyS');
+        const moveDown = held.has('ArrowDown') || held.has('KeyS') || th.down;
+        const downJustPressed =
+          just.has('ArrowDown') || just.has('KeyS') || tj.down;
 
         let aimX = sim.touchAimX;
         let aimY = sim.touchAimY;
@@ -571,6 +576,7 @@ export default function App() {
           right: moveRight,
           up: moveUp,
           down: moveDown,
+          downPressed: downJustPressed,
           jumpPressed:
             !isChargingThrow &&
             (just.has('Space') ||
@@ -672,7 +678,29 @@ export default function App() {
             aimX,
             aimY,
             chargeTime,
-          }
+          },
+          [
+            {
+              x: sim.partner.points.pelvis.x,
+              y: sim.partner.points.pelvis.y,
+              facing: sim.partner.facing,
+              insideWindowId: sim.partner.insideWindowId,
+              hasSword: sim.partner.hasSword,
+              isPunching: sim.partner.attackTimer > 0.04,
+              isSwingingSword: sim.partner.swordSwingTimer > 0.04,
+              isDashing: sim.partner.dashTimer > 0,
+            },
+            {
+              x: sim.fluidStick.x,
+              y: sim.fluidStick.y,
+              facing: sim.fluidStick.facing,
+              insideWindowId: sim.fluidStick.insideWindowId,
+              hasSword: sim.fluidStick.hasSword,
+              isPunching: !sim.fluidStick.hasSword && sim.fluidStick.attackTimer > 0.04,
+              isSwingingSword: sim.fluidStick.hasSword && sim.fluidStick.attackTimer > 0.04,
+              isDashing: false,
+            },
+          ]
         );
 
         sim.prevPickThrowHeld = pickThrowHeld;
@@ -710,6 +738,14 @@ export default function App() {
         }
         if (cEvents.completedStep) {
           soundEngine.play('drawStroke');
+        }
+        if (cEvents.interruptedDrawing) {
+          sim.hitstop = Math.max(sim.hitstop, 0.035);
+          sim.trauma = Math.min(1, sim.trauma + 0.22);
+          if (!cEvents.awakenedCreature) {
+            soundEngine.play('attack');
+            spawnBurst(cEvents.impactX, cEvents.impactY, 10, '#EF4444', 180, 'spark');
+          }
         }
         if (cEvents.awakenedCreature) {
           soundEngine.play('creatureAwake');
@@ -866,13 +902,29 @@ export default function App() {
         }
 
         renderDesktopBackground(ctx, sim.world.width, sim.world.height, sim.elapsed);
-        renderWindows(ctx, sim.world, sim.player);
+        renderWindowsLayered(ctx, sim.world, sim.player, (appId) => {
+          if (sim.partner.insideWindowId === appId) {
+            renderStickman(ctx, sim.partner, sim.elapsed);
+          }
+          if (sim.fluidStick.insideWindowId === appId) {
+            renderFluidStick(ctx, sim.fluidStick, sim.elapsed);
+          }
+          if (sim.player.insideWindowId === appId) {
+            renderStickman(ctx, sim.player, sim.elapsed);
+          }
+        });
         renderDrawnCreatures(ctx, sim.creatures);
         renderStartMenu(ctx, sim.world);
         renderTaskbar(ctx, sim.world, sim.player);
-        renderStickman(ctx, sim.partner, sim.elapsed);
-        renderFluidStick(ctx, sim.fluidStick, sim.elapsed);
-        renderStickman(ctx, sim.player, sim.elapsed);
+        if (!sim.partner.insideWindowId) {
+          renderStickman(ctx, sim.partner, sim.elapsed);
+        }
+        if (!sim.fluidStick.insideWindowId) {
+          renderFluidStick(ctx, sim.fluidStick, sim.elapsed);
+        }
+        if (!sim.player.insideWindowId) {
+          renderStickman(ctx, sim.player, sim.elapsed);
+        }
         renderCursorEnemy(ctx, sim.cursor, sim.player);
         renderParticles(ctx, sim.particles);
         ctx.restore();

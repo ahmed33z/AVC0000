@@ -1,5 +1,4 @@
 import {
-  applyWindowPushFromStickman,
   closeAppFromStickman,
   getActiveSolidRects,
   minimizeAppFromStickman,
@@ -13,8 +12,19 @@ import {
   DesktopWorld,
   DrawnCreatureState,
   DroppedSword,
+  HangState,
   InputState,
+  WindowSurfaceKind,
 } from './types';
+import {
+  findNextSurfaceBelow,
+  findWindowSurface,
+  getOpenWindowSurfaces,
+  INNER_FLOOR_INSET,
+  isInnerFloorUsable,
+  resolveInsideWindowId,
+  WindowSurface,
+} from './windowLayers';
 
 /**
  * Exposed configuration for the 3rd playable character ("Fluid Stick").
@@ -151,6 +161,23 @@ export interface FluidStickState {
   attackHitApplied: boolean;
   throwTimer: number;
   throwReleased: boolean;
+  // Layered window entry, exit & hanging state
+  standingSurface: { appId: AppId; kind: WindowSurfaceKind; surfaceY: number } | null;
+  insideWindowId: AppId | null;
+  hangState: HangState | null;
+  hangPullUpTimer: number;
+  hangPullUpDuration: number;
+  hangPullUpStartX: number;
+  hangPullUpStartY: number;
+  hangPullUpTargetX: number;
+  hangPullUpTargetY: number;
+  hangPullUpAppId: AppId | null;
+  hangPullUpKind: WindowSurfaceKind | null;
+  hangDropAnimTimer: number;
+  dropThroughAppId: AppId | null;
+  dropThroughKind: WindowSurfaceKind | null;
+  dropThroughTimer: number;
+  prevDownHeld: boolean;
   hp: number;
   maxHp: number;
 }
@@ -283,6 +310,22 @@ export function createFluidStick(spawnX: number, floorY: number): FluidStickStat
     attackHitApplied: false,
     throwTimer: 0,
     throwReleased: false,
+    standingSurface: null,
+    insideWindowId: null,
+    hangState: null,
+    hangPullUpTimer: 0,
+    hangPullUpDuration: 0.36,
+    hangPullUpStartX: spawnX,
+    hangPullUpStartY: floorY - footOffset,
+    hangPullUpTargetX: spawnX,
+    hangPullUpTargetY: floorY - footOffset,
+    hangPullUpAppId: null,
+    hangPullUpKind: null,
+    hangDropAnimTimer: 0,
+    dropThroughAppId: null,
+    dropThroughKind: null,
+    dropThroughTimer: 0,
+    prevDownHeld: false,
     hp: 100,
     maxHp: 100,
   };
@@ -325,7 +368,12 @@ function tryStartFluidInteract(stick: FluidStickState, world: DesktopWorld): voi
     const dTask = Math.hypot(tx - stick.x, ty - footY);
     if (dTask < bestDist) {
       bestDist = dTask;
-      bestTarget = { targetX: tx, targetY: ty, appId: app.id, action: 'open' };
+      const kickDir = Math.abs(stick.x - tx) < 14 ? stick.facing : tx >= stick.x ? 1 : -1;
+      const kickTargetX =
+        Math.abs(stick.x - tx) < 14
+          ? clamp(tx + kickDir * 18, tr.x + 6, tr.x + tr.width - 6)
+          : tx;
+      bestTarget = { targetX: kickTargetX, targetY: ty, appId: app.id, action: 'open' };
     }
   }
 
@@ -334,16 +382,22 @@ function tryStartFluidInteract(stick: FluidStickState, world: DesktopWorld): voi
   const sy = sr.y + sr.height * 0.5;
   const dStart = Math.hypot(sx - stick.x, sy - footY);
   if (dStart < bestDist) {
-    bestTarget = { targetX: sx, targetY: sy, appId: null, action: 'startMenu' };
+    const kickDir = Math.abs(stick.x - sx) < 14 ? stick.facing : sx >= stick.x ? 1 : -1;
+    const kickTargetX =
+      Math.abs(stick.x - sx) < 14
+        ? clamp(sx + kickDir * 18, sr.x + 6, sr.x + sr.width - 6)
+        : sx;
+    bestTarget = { targetX: kickTargetX, targetY: sy, appId: null, action: 'startMenu' };
   }
 
   if (bestTarget) {
     stick.facing = bestTarget.targetX >= stick.x ? 1 : -1;
+    const isFootKick = bestTarget.action === 'open' || bestTarget.action === 'startMenu';
     stick.interactReach = {
       ...bestTarget,
       active: true,
       elapsed: 0,
-      duration: 0.3,
+      duration: isFootKick ? 0.36 : 0.3,
       triggered: false,
     };
   }
@@ -388,27 +442,29 @@ export function stepFluidStick(
   if (stick.attackTimer > 0) stick.attackTimer = Math.max(0, stick.attackTimer - clampedDt);
   if (stick.attackCooldown > 0) stick.attackCooldown = Math.max(0, stick.attackCooldown - clampedDt);
   if (stick.highFallTimer > 0) stick.highFallTimer = Math.max(0, stick.highFallTimer - clampedDt);
-
-  if (stick.highFallTimer > 0) {
-    const highFallElapsedRatio = 1 - stick.highFallTimer / Math.max(0.01, stick.highFallDuration);
-    const wantsCancel =
-      input.jumpPressed ||
-      input.left ||
-      input.right ||
-      input.attackPressed ||
-      input.dashPressed;
-    if ((highFallElapsedRatio > 0.45 && wantsCancel) || !stick.grounded || stick.wallClingSide !== 0) {
-      stick.highFallTimer = 0;
+  if (stick.dropThroughTimer > 0) {
+    stick.dropThroughTimer = Math.max(0, stick.dropThroughTimer - clampedDt);
+    if (stick.dropThroughTimer <= 0) {
+      stick.dropThroughAppId = null;
+      stick.dropThroughKind = null;
     }
   }
+  if (stick.hangDropAnimTimer > 0) {
+    stick.hangDropAnimTimer = Math.max(0, stick.hangDropAnimTimer - clampedDt);
+  }
 
-  if (stick.grounded || stick.wallClingSide !== 0 || stick.mantleTimer > 0) {
+  const downJustPressed = Boolean(input.downPressed) || (input.down && !stick.prevDownHeld);
+  stick.prevDownHeld = input.down;
+
+  stick.highFallTimer = 0;
+
+  if (stick.grounded || stick.wallClingSide !== 0 || stick.mantleTimer > 0 || stick.hangState?.active || stick.hangPullUpTimer > 0) {
     stick.fallPeakY = stick.y;
   } else {
     stick.fallPeakY = Math.min(stick.fallPeakY, stick.y);
   }
 
-  const canAct = stick.highFallTimer <= 0;
+  const canAct = true;
 
   // 0a. Complete ongoing real DroppedSword pickup reach
   if (cursor && !stick.hasSword && stick.swordPickupReach && stick.swordPickupReach.active) {
@@ -580,6 +636,203 @@ export function stepFluidStick(
 
   const moveDir = canAct ? (input.right ? 1 : 0) - (input.left ? 1 : 0) : 0;
 
+  // 0e. Smooth pull-up from HANGING state onto surface ('top' or 'inner')
+  if (stick.hangPullUpTimer > 0) {
+    const liveSurf =
+      stick.hangPullUpAppId && stick.hangPullUpKind
+        ? findWindowSurface(world, stick.hangPullUpAppId, stick.hangPullUpKind)
+        : null;
+    const targetSurfY = liveSurf ? liveSurf.surfaceY : stick.hangPullUpTargetY + footOffset;
+    const targetX = liveSurf
+      ? clamp(stick.hangPullUpTargetX, liveSurf.minX, liveSurf.maxX)
+      : stick.hangPullUpTargetX;
+    const targetY = targetSurfY - footOffset;
+
+    stick.hangPullUpTimer = Math.max(0, stick.hangPullUpTimer - clampedDt);
+    const t = 1 - clamp(stick.hangPullUpTimer / Math.max(0.01, stick.hangPullUpDuration), 0, 1);
+    const midVaultY = targetY + 22;
+    const s1 = smoothstep(clamp(t / 0.42, 0, 1));
+    const s2 = smoothstep(clamp((t - 0.42) / 0.36, 0, 1));
+    const fwdEase = clamp((t - 0.32) / 0.54, 0, 1);
+    stick.x = lerp(stick.hangPullUpStartX, targetX, fwdEase);
+    stick.y = t < 0.42 ? lerp(stick.hangPullUpStartY, midVaultY, s1) : lerp(midVaultY, targetY, s2);
+    stick.vx = 0;
+    stick.vy = 0;
+    stick.grounded = false;
+
+    if (stick.hangPullUpTimer <= 0.001) {
+      stick.hangPullUpTimer = 0;
+      stick.x = targetX;
+      stick.y = targetY;
+      stick.grounded = true;
+      stick.coyoteTimer = 0.11;
+      stick.standingSurface =
+        stick.hangPullUpAppId && stick.hangPullUpKind
+          ? { appId: stick.hangPullUpAppId, kind: stick.hangPullUpKind, surfaceY: targetSurfY }
+          : null;
+      stick.hangPullUpAppId = null;
+      stick.hangPullUpKind = null;
+      stick.squashX = 1.12;
+      stick.squashY = 0.88;
+    }
+    stick.idleSettleTimer = 0;
+    updateFluidSprings(stick, clampedDt, 0);
+    stick.insideWindowId = resolveInsideWindowId(
+      world,
+      stick.x,
+      stick.y + footOffset,
+      stick.y - headOffset,
+      stick.standingSurface,
+      null,
+      stick.hangPullUpTimer,
+      stick.hangPullUpAppId,
+      stick.hangPullUpKind
+    );
+    return events;
+  }
+
+  // Rule D: Standing on Window Top or Inner Floor + Press Down -> catch underside in HANGING state
+  if (
+    stick.grounded &&
+    stick.standingSurface &&
+    downJustPressed &&
+    canAct &&
+    stick.mantleTimer <= 0 &&
+    !stick.hangState?.active
+  ) {
+    const surf = findWindowSurface(world, stick.standingSurface.appId, stick.standingSurface.kind);
+    if (surf) {
+      const anchorX = clamp(stick.x, surf.minX, surf.maxX);
+      stick.hangState = {
+        active: true,
+        appId: surf.appId,
+        kind: surf.kind,
+        hangY: surf.hangY,
+        surfaceY: surf.surfaceY,
+        anchorX,
+        minX: surf.minX,
+        maxX: surf.maxX,
+        enterElapsed: 0,
+        enterDuration: 0.28,
+        enterSource: 'above',
+        enterStartY: stick.y,
+        shimmyPhase: 0,
+        shimmyDir: 0,
+      };
+      stick.grounded = false;
+      stick.standingSurface = null;
+      stick.coyoteTimer = 0;
+      stick.vx = 0;
+      stick.vy = 0;
+      stick.dropThroughAppId = surf.appId;
+      stick.dropThroughKind = surf.kind;
+      stick.dropThroughTimer = 0.24;
+    }
+  // Rule C: Unified HANGING state (gravity paused, suspended until Jump pull-up or Down drop)
+  } else if (stick.hangState && stick.hangState.active) {
+    const hang = stick.hangState;
+    const liveSurf = findWindowSurface(world, hang.appId, hang.kind);
+    if (!liveSurf) {
+      stick.hangState = null;
+      stick.grounded = false;
+    } else {
+      hang.hangY = liveSurf.hangY;
+      hang.surfaceY = liveSurf.surfaceY;
+      hang.minX = liveSurf.minX;
+      hang.maxX = liveSurf.maxX;
+      hang.anchorX = clamp(hang.anchorX, liveSurf.minX, liveSurf.maxX);
+
+      hang.shimmyDir = moveDir as -1 | 0 | 1;
+      if (moveDir !== 0) {
+        hang.anchorX = clamp(hang.anchorX + moveDir * 125 * clampedDt, liveSurf.minX, liveSurf.maxX);
+        hang.shimmyPhase = (hang.shimmyPhase ?? 0) + clampedDt * 10.0;
+        stick.facing = moveDir as 1 | -1;
+      }
+      hang.enterElapsed = Math.min(hang.enterDuration, hang.enterElapsed + clampedDt);
+
+      // Jump -> smooth pull-up onto surface
+      if (stick.jumpBufferTimer > 0 && canAct) {
+        stick.hangPullUpDuration = 0.36;
+        stick.hangPullUpTimer = 0.36;
+        stick.hangPullUpStartX = stick.x;
+        stick.hangPullUpStartY = stick.y;
+        stick.hangPullUpTargetX = hang.anchorX;
+        stick.hangPullUpTargetY = liveSurf.surfaceY - footOffset;
+        stick.hangPullUpAppId = hang.appId;
+        stick.hangPullUpKind = hang.kind;
+        stick.hangState = null;
+        stick.jumpBufferTimer = 0;
+        stick.grounded = false;
+        stick.vx = 0;
+        stick.vy = 0;
+        events.jumped = true;
+        updateFluidSprings(stick, clampedDt, 0);
+        stick.insideWindowId = resolveInsideWindowId(
+          world,
+          stick.x,
+          stick.y + footOffset,
+          stick.y - headOffset,
+          null,
+          null,
+          stick.hangPullUpTimer,
+          stick.hangPullUpAppId,
+          stick.hangPullUpKind
+        );
+        return events;
+      }
+
+      // Down -> release grip and drop to next surface below
+      if (downJustPressed && canAct) {
+        stick.dropThroughAppId = hang.appId;
+        stick.dropThroughKind = hang.kind;
+        stick.dropThroughTimer = 0.28;
+        stick.hangDropAnimTimer = 0.2;
+        stick.hangState = null;
+        stick.grounded = false;
+        stick.standingSurface = null;
+        stick.coyoteTimer = 0;
+        stick.y += 4;
+        stick.vy = 135;
+      } else {
+        const rawRatio = clamp(hang.enterElapsed / Math.max(0.01, hang.enterDuration), 0, 1);
+        const belowY = findNextSurfaceBelow(world, hang.anchorX, hang.hangY, floorY, hang.appId, hang.kind);
+        const availableDrop = belowY - hang.hangY;
+        const targetPelvisY = Math.min(belowY - 12, hang.hangY + 52.5);
+        stick.x = hang.anchorX;
+        if (hang.enterSource === 'above' && rawRatio < 1) {
+          if (rawRatio < 0.34) {
+            const k = smoothstep(rawRatio / 0.34);
+            stick.y = lerp(hang.enterStartY, liveSurf.surfaceY - 21, k);
+          } else {
+            const k = smoothstep((rawRatio - 0.34) / 0.44);
+            stick.y = lerp(liveSurf.surfaceY - 21, targetPelvisY, clamp(k, 0, 1));
+          }
+        } else {
+          stick.y = lerp(hang.enterStartY, targetPelvisY, smoothstep(rawRatio));
+        }
+        stick.vx = 0;
+        stick.vy = 0;
+        stick.grounded = false;
+        stick.standingSurface = null;
+        stick.hangSwingPhase += clampedDt * cfg.hangSwingSpeed;
+        stick.idleSettleTimer = 0;
+        updateFluidSprings(stick, clampedDt, 0);
+        stick.insideWindowId = resolveInsideWindowId(
+          world,
+          stick.x,
+          Math.min(belowY, stick.y + (availableDrop < 88 ? 22 : footOffset)),
+          stick.y - headOffset,
+          null,
+          hang,
+          0,
+          null,
+          null
+        );
+        return events;
+      }
+    }
+  }
+
   // 1. Handle ongoing smooth Ledge Mantle onto window title bar
   if (stick.mantleTimer > 0) {
     stick.mantleTimer = Math.max(0, stick.mantleTimer - clampedDt);
@@ -599,6 +852,17 @@ export function stepFluidStick(
     }
     stick.idleSettleTimer = 0;
     updateFluidSprings(stick, clampedDt, 0);
+    stick.insideWindowId = resolveInsideWindowId(
+      world,
+      stick.x,
+      stick.y + footOffset,
+      stick.y - headOffset,
+      stick.standingSurface,
+      null,
+      0,
+      null,
+      null
+    );
     return events;
   }
 
@@ -609,6 +873,9 @@ export function stepFluidStick(
     stick.vx = 0;
     stick.vy = 0;
     stick.grounded = false;
+    if (stick.wallNearLedge && stick.wallTopY > 0) {
+      stick.y = Math.max(stick.y, stick.wallTopY + 12);
+    }
     // Match Orange: face AWAY from the wall while clinging
     stick.facing = awayDir;
     stick.hangSwingPhase += clampedDt * cfg.hangSwingSpeed;
@@ -714,9 +981,7 @@ export function stepFluidStick(
   stick.prevVx = stick.vx;
 
   // 3. Horizontal acceleration & skid/turn detection
-  if (stick.highFallTimer > 0) {
-    stick.vx = 0;
-  } else if (moveDir === 0 && stick.interactReach?.active) {
+  if (moveDir === 0 && stick.interactReach?.active) {
     stick.vx = 0;
   } else if (stick.wallJumpLockTimer <= 0) {
     const maxSpeed = stick.grounded ? cfg.maxRunSpeed : cfg.maxAirSpeed;
@@ -772,7 +1037,7 @@ export function stepFluidStick(
     }
   }
 
-  // 6. Integrate X & collide with window sides & screen edges
+  // 6. Integrate X & screen edges + airborne-only outer window edges (Rule A)
   const prevX = stick.x;
   let nextX = stick.x + stick.vx * clampedDt;
   let touchedWallSide: -1 | 0 | 1 = 0;
@@ -799,48 +1064,67 @@ export function stepFluidStick(
     }
   }
 
+  const floorClearance = floorY - stick.y;
   for (const rect of solidRects) {
-    if (standingAppId && rect.appId && rect.appId !== standingAppId) continue;
     const overlapY = stick.y + footOffset - 4 > rect.y && stick.y - headOffset + 6 < rect.y + rect.height;
     if (!overlapY) continue;
-    if (nextX + halfW > rect.x && nextX - halfW < rect.x + rect.width) {
-      if (prevX <= rect.x) {
+
+    if (!rect.appId) {
+      // Start Menu remains a solid obstacle
+      if (nextX + halfW > rect.x && nextX - halfW < rect.x + rect.width) {
+        if (prevX <= rect.x) {
+          nextX = rect.x - halfW;
+          stick.vx = 0;
+          if (moveDir === 1) {
+            touchedWallSide = 1;
+            touchedWallEdgeX = rect.x;
+            touchedWallTopY = rect.y;
+          }
+        } else if (prevX >= rect.x + rect.width) {
+          nextX = rect.x + rect.width + halfW;
+          stick.vx = 0;
+          if (moveDir === -1) {
+            touchedWallSide = -1;
+            touchedWallEdgeX = rect.x + rect.width;
+            touchedWallTopY = rect.y;
+          }
+        }
+      }
+      continue;
+    }
+
+    // Rule A: Grounded walking never blocks on window side walls; airborne blocks ONLY when moving toward outer edge for Wall-Cling
+    if (!stick.grounded && floorClearance > 48) {
+      if (moveDir === 1 && prevX <= rect.x + 8 && nextX + halfW > rect.x && nextX - halfW < rect.x + 18) {
         nextX = rect.x - halfW;
         stick.vx = 0;
-        if (moveDir === 1) {
-          touchedWallSide = 1;
-          touchedWallEdgeX = rect.x;
-          touchedWallTopY = rect.y;
-          touchedWallIsWindow = Boolean(rect.appId);
-          if (stick.grounded && rect.appId) {
-            stick.pushingSide = 1;
-            stick.pushEdgeX = rect.x;
-            applyWindowPushFromStickman(world, rect.appId, 1, clampedDt);
-          }
-        }
-      } else if (prevX >= rect.x + rect.width) {
+        touchedWallSide = 1;
+        touchedWallEdgeX = rect.x;
+        touchedWallTopY = rect.y;
+        touchedWallIsWindow = true;
+      } else if (
+        moveDir === -1 &&
+        prevX >= rect.x + rect.width - 8 &&
+        nextX - halfW < rect.x + rect.width &&
+        nextX + halfW > rect.x + rect.width - 18
+      ) {
         nextX = rect.x + rect.width + halfW;
         stick.vx = 0;
-        if (moveDir === -1) {
-          touchedWallSide = -1;
-          touchedWallEdgeX = rect.x + rect.width;
-          touchedWallTopY = rect.y;
-          touchedWallIsWindow = Boolean(rect.appId);
-          if (stick.grounded && rect.appId) {
-            stick.pushingSide = -1;
-            stick.pushEdgeX = rect.x + rect.width;
-            applyWindowPushFromStickman(world, rect.appId, -1, clampedDt);
-          }
-        }
+        touchedWallSide = -1;
+        touchedWallEdgeX = rect.x + rect.width;
+        touchedWallTopY = rect.y;
+        touchedWallIsWindow = true;
       }
     }
   }
 
-  // 7. Integrate Y & collide with floor, window tops, and window bottoms
+  // 7. Integrate Y & collide with floor and layered window surfaces ('top' & 'inner')
   const prevY = stick.y;
   const impactVy = stick.vy;
   let nextY = stick.y + stick.vy * clampedDt;
   let groundedNow = false;
+  let landedSurface: { appId: AppId; kind: WindowSurfaceKind; surfaceY: number } | null = null;
+  let bestSurfaceY = floorY;
 
   if (nextY - headOffset < 8) {
     nextY = 8 + headOffset;
@@ -850,30 +1134,75 @@ export function stepFluidStick(
   for (const rect of solidRects) {
     const overlapX = nextX + halfW - 2 > rect.x && nextX - halfW + 2 < rect.x + rect.width;
     if (!overlapX) continue;
-    if (stick.vy >= 0 && prevY + footOffset <= rect.y + 12 && nextY + footOffset >= rect.y) {
-      nextY = rect.y - footOffset;
-      stick.vy = 0;
-      groundedNow = true;
-    } else if (
-      (!standingAppId || !rect.appId || rect.appId === standingAppId) &&
-      stick.vy < 0 &&
-      prevY - headOffset >= rect.y + rect.height - 12 &&
-      nextY - headOffset <= rect.y + rect.height
-    ) {
-      nextY = rect.y + rect.height + headOffset;
-      stick.vy = 0;
+
+    if (!rect.appId) {
+      if (stick.vy >= 0 && prevY + footOffset <= rect.y + 12 && nextY + footOffset >= rect.y) {
+        if (rect.y <= bestSurfaceY) {
+          bestSurfaceY = rect.y;
+          nextY = rect.y - footOffset;
+          stick.vy = 0;
+          groundedNow = true;
+          landedSurface = null;
+        }
+      } else if (
+        stick.vy < 0 &&
+        prevY - headOffset >= rect.y + rect.height - 12 &&
+        nextY - headOffset <= rect.y + rect.height
+      ) {
+        nextY = rect.y + rect.height + headOffset;
+        stick.vy = 0;
+      }
+      continue;
+    }
+
+    if (rect.width <= 40 || rect.height <= 60) continue;
+    const innerY = rect.y + rect.height - INNER_FLOOR_INSET;
+    const pairs: Array<{ kind: WindowSurfaceKind; surfaceY: number }> = [
+      { kind: 'top', surfaceY: rect.y },
+    ];
+    if (isInnerFloorUsable(innerY, floorY)) {
+      pairs.push({ kind: 'inner', surfaceY: innerY });
+    }
+    for (const s of pairs) {
+      if (
+        stick.dropThroughTimer > 0 &&
+        stick.dropThroughAppId === rect.appId &&
+        stick.dropThroughKind === s.kind
+      ) {
+        continue;
+      }
+      const wasHere =
+        stick.standingSurface?.appId === rect.appId &&
+        stick.standingSurface?.kind === s.kind &&
+        stick.vy >= -5 &&
+        prevY + footOffset <= s.surfaceY + 10 &&
+        nextY + footOffset >= s.surfaceY - 2;
+      const crossedDown =
+        stick.vy >= 0 &&
+        prevY + footOffset <= s.surfaceY + 6 &&
+        nextY + footOffset >= s.surfaceY;
+
+      if ((wasHere || crossedDown) && s.surfaceY <= bestSurfaceY) {
+        bestSurfaceY = s.surfaceY;
+        nextY = s.surfaceY - footOffset;
+        stick.vy = 0;
+        groundedNow = true;
+        landedSurface = { appId: rect.appId, kind: s.kind, surfaceY: s.surfaceY };
+      }
     }
   }
 
-  if (nextY + footOffset >= floorY) {
+  if (nextY + footOffset >= floorY && floorY <= bestSurfaceY) {
     nextY = floorY - footOffset;
     stick.vy = 0;
     groundedNow = true;
+    landedSurface = null;
   }
 
   stick.x = nextX;
   stick.y = nextY;
   stick.grounded = groundedNow;
+  stick.standingSurface = groundedNow ? landedSurface : null;
 
   if (groundedNow) {
     stick.coyoteTimer = 0.11;
@@ -881,41 +1210,94 @@ export function stepFluidStick(
     stick.wallRegrabCooldown = 0;
     stick.wallExhaustedSide = 0;
     if (!wasGrounded && impactVy > 160) {
-      const fallDrop = stick.y - stick.fallPeakY;
-      if (fallDrop >= 205 && impactVy >= 520) {
-        stick.highFallDuration = 1.05;
-        stick.highFallTimer = 1.05;
-        stick.vx = 0;
-        stick.squashX = 1.28;
-        stick.squashY = 0.72;
-      } else {
-        const squashAmt = clamp(impactVy / 650, 0.25, 1.0) * 0.18 * cfg.squashStretchFactor;
-        stick.squashX = 1 + squashAmt;
-        stick.squashY = 1 - squashAmt;
-      }
+      stick.highFallTimer = 0;
+      const squashAmt = clamp(impactVy / 650, 0.25, 1.0) * 0.18 * cfg.squashStretchFactor;
+      stick.squashX = 1 + squashAmt;
+      stick.squashY = 1 - squashAmt;
       stick.fallPeakY = stick.y;
       events.landed = true;
     }
-  } else if (
-    touchedWallSide !== 0 &&
-    moveDir === touchedWallSide &&
-    touchedWallSide !== stick.wallExhaustedSide &&
-    (stick.wallRegrabCooldown <= 0 || touchedWallSide !== stick.lastWallClingSide)
-  ) {
-    // Match Orange's Cling Condition: attach when touching wall WHILE holding toward it
-    stick.wallClingSide = touchedWallSide;
-    stick.wallEdgeX = touchedWallEdgeX;
-    stick.wallTopY = touchedWallTopY;
-    stick.wallNearLedge =
-      touchedWallIsWindow && touchedWallTopY > 30 && Math.abs((stick.y - 22) - touchedWallTopY) < 26;
-    stick.wallClingTimer = 0;
-    stick.wallReleaseTimer = 0;
-    stick.hangSwingPhase = 0;
-    stick.hangSwingAmp = clamp(Math.abs(stick.vy) / 520 + 0.35, 0.35, 1.05);
-    stick.facing = (-touchedWallSide) as -1 | 1;
-    stick.vy = 0;
-    stick.squashX = 1 - 0.06 * cfg.squashStretchFactor;
-    stick.squashY = 1 + 0.08 * cfg.squashStretchFactor;
+  } else {
+    // Rule B + Roof Catch: Upward jump where hands/upper reach meet inner floor OR top roof underside
+    let caughtHang: WindowSurface | null = null;
+    if (
+      !input.down &&
+      stick.hangState === null &&
+      stick.hangPullUpTimer <= 0 &&
+      stick.hangDropAnimTimer <= 0 &&
+      stick.wallClingSide === 0 &&
+      stick.vy >= -280 &&
+      stick.vy <= 580
+    ) {
+      const surfaces = getOpenWindowSurfaces(world);
+      let bestDist = Infinity;
+      for (const s of surfaces) {
+        if (
+          stick.dropThroughTimer > 0 &&
+          stick.dropThroughAppId === s.appId &&
+          stick.dropThroughKind === s.kind
+        ) {
+          continue;
+        }
+        if (stick.y + footOffset <= s.surfaceY + 3) continue;
+        if (stick.vy < -140 && stick.y + footOffset <= s.surfaceY + 26) continue;
+        if (stick.x < s.rect.x + 8 || stick.x > s.rect.x + s.rect.width - 8) continue;
+        if (
+          stick.y - headOffset - 26 <= s.hangY &&
+          stick.y + 38 >= s.hangY &&
+          stick.y <= s.hangY + 68
+        ) {
+          const d = Math.abs(s.hangY - (stick.y - headOffset - 8));
+          if (d < bestDist) {
+            bestDist = d;
+            caughtHang = s;
+          }
+        }
+      }
+    }
+
+    if (caughtHang) {
+      stick.hangState = {
+        active: true,
+        appId: caughtHang.appId,
+        kind: caughtHang.kind,
+        hangY: caughtHang.hangY,
+        surfaceY: caughtHang.surfaceY,
+        anchorX: clamp(stick.x, caughtHang.minX, caughtHang.maxX),
+        minX: caughtHang.minX,
+        maxX: caughtHang.maxX,
+        enterElapsed: 0,
+        enterDuration: 0.16,
+        enterSource: 'below',
+        enterStartY: stick.y,
+        shimmyPhase: 0,
+        shimmyDir: 0,
+      };
+      stick.vx = 0;
+      stick.vy = 0;
+      stick.wallClingSide = 0;
+      stick.wallClingTimer = 0;
+    } else if (
+      touchedWallSide !== 0 &&
+      moveDir === touchedWallSide &&
+      touchedWallSide !== stick.wallExhaustedSide &&
+      (stick.wallRegrabCooldown <= 0 || touchedWallSide !== stick.lastWallClingSide)
+    ) {
+      // Match Orange's Cling Condition: attach when touching outer wall WHILE holding toward it
+      stick.wallClingSide = touchedWallSide;
+      stick.wallEdgeX = touchedWallEdgeX;
+      stick.wallTopY = touchedWallTopY;
+      stick.wallNearLedge =
+        touchedWallIsWindow && touchedWallTopY > 30 && Math.abs((stick.y - 22) - touchedWallTopY) < 26;
+      stick.wallClingTimer = 0;
+      stick.wallReleaseTimer = 0;
+      stick.hangSwingPhase = 0;
+      stick.hangSwingAmp = clamp(Math.abs(stick.vy) / 520 + 0.35, 0.35, 1.05);
+      stick.facing = (-touchedWallSide) as -1 | 1;
+      stick.vy = 0;
+      stick.squashX = 1 - 0.06 * cfg.squashStretchFactor;
+      stick.squashY = 1 + 0.08 * cfg.squashStretchFactor;
+    }
   }
 
   // Advance calm, wide Alan Becker run stride phase + subtle foot-strike squash
@@ -940,11 +1322,12 @@ export function stepFluidStick(
 
   const isRestingAtStop =
     stick.grounded &&
-    stick.highFallTimer <= 0 &&
     moveDir === 0 &&
     Math.abs(stick.vx) <= 15 &&
     stick.wallClingSide === 0 &&
     stick.mantleTimer <= 0 &&
+    !stick.hangState?.active &&
+    stick.hangPullUpTimer <= 0 &&
     stick.attackTimer <= 0 &&
     stick.throwTimer <= 0 &&
     stick.pushingSide === 0 &&
@@ -961,6 +1344,18 @@ export function stepFluidStick(
   const accelX = (stick.vx - stick.prevVx) / Math.max(0.001, clampedDt);
   updateFluidSprings(stick, clampedDt, accelX);
 
+  stick.insideWindowId = resolveInsideWindowId(
+    world,
+    stick.x,
+    stick.y + footOffset,
+    stick.y - headOffset,
+    stick.standingSurface,
+    stick.hangState,
+    stick.hangPullUpTimer,
+    stick.hangPullUpAppId,
+    stick.hangPullUpKind
+  );
+
   return events;
 }
 
@@ -972,7 +1367,12 @@ function updateFluidSprings(stick: FluidStickState, dt: number, accelX: number):
     speedRatio * cfg.runLeanAngle * cfg.leanIntensity +
     clamp(accelX / 4200, -0.16, 0.16) * cfg.leanIntensity;
 
-  if (stick.wallClingSide !== 0) {
+  if (stick.hangState?.active) {
+    targetLean = Math.sin(stick.hangSwingPhase * 0.7) * 0.06;
+  } else if (stick.hangPullUpTimer > 0) {
+    const t = 1 - stick.hangPullUpTimer / Math.max(0.01, stick.hangPullUpDuration);
+    targetLean = stick.facing * Math.sin(t * Math.PI) * 0.28;
+  } else if (stick.wallClingSide !== 0) {
     const out = -stick.wallClingSide;
     if (stick.wallReleaseTimer > 0) {
       const u = 1 - stick.wallReleaseTimer / Math.max(0.01, cfg.releaseAnimDuration);
@@ -1004,7 +1404,6 @@ function updateFluidSprings(stick: FluidStickState, dt: number, accelX: number):
 
   const isRestingIdle =
     stick.grounded &&
-    stick.highFallTimer <= 0 &&
     Math.abs(stick.vx) <= 2 &&
     stick.wallClingSide === 0 &&
     stick.attackTimer <= 0 &&
@@ -1095,56 +1494,43 @@ export function renderFluidStick(
     }
   }
 
-  const isHighFallRecover = stick.highFallTimer > 0 && stick.grounded;
-
   // 1. Flexible 2-segment spine (Pelvis -> Chest -> Neck -> Head)
   let px = stick.x + hangTrembleX;
   let py = stick.y - runBounce;
-  const lean = stick.leanAngle;
-
-  let chestX = px + Math.sin(lean) * cfg.spinePelvisToChest;
-  let chestY = py - Math.cos(lean) * cfg.spinePelvisToChest + breath * 0.4;
-  let neckX = chestX + Math.sin(lean * 1.12) * cfg.spineChestToNeck;
-  let neckY = chestY - Math.cos(lean * 1.12) * cfg.spineChestToNeck + breath * 0.3;
-  let headX = neckX + Math.sin(lean * 0.85) * cfg.neckToHead + stick.headLagX;
-  let headY = neckY - Math.cos(lean * 0.85) * cfg.neckToHead;
-
-  const hfU = isHighFallRecover
-    ? clamp(1 - stick.highFallTimer / Math.max(0.01, stick.highFallDuration), 0, 1)
+  const isFootKickInteract =
+    Boolean(
+      stick.interactReach?.active &&
+        (stick.interactReach.action === 'open' || stick.interactReach.action === 'startMenu')
+    );
+  const kickBell = isFootKickInteract
+    ? Math.sin(clamp(stick.interactReach!.elapsed / stick.interactReach!.duration, 0, 1) * Math.PI)
     : 0;
-  let hfPushK = 0;
-  let hfStandK = 0;
-  if (isHighFallRecover) {
-    let pelvisH = 6.5;
-    let tilt = 1.48;
-    if (hfU < 0.16) {
-      const k = smoothstep(hfU / 0.16);
-      pelvisH = lerp(22, 6.5, k);
-      tilt = lerp(0.45, 1.48, k);
-    } else if (hfU < 0.4) {
-      pelvisH = 6.5;
-      tilt = 1.48;
-    } else if (hfU < 0.72) {
-      const k = smoothstep((hfU - 0.4) / 0.32);
-      pelvisH = lerp(6.5, 22.5, k);
-      tilt = lerp(1.48, 0.52, k);
-      hfPushK = k;
-    } else {
-      const k = smoothstep((hfU - 0.72) / 0.28);
-      pelvisH = lerp(22.5, footOffset, k);
-      tilt = 0.52 * (1 - k);
-      hfPushK = 1;
-      hfStandK = k;
+
+  let hangLean = stick.leanAngle;
+  if (stick.hangState && stick.hangState.active) {
+    const h = stick.hangState;
+    const enterRatio = clamp(h.enterElapsed / Math.max(0.01, h.enterDuration), 0, 1);
+    const shimmyDir = h.shimmyDir ?? 0;
+    const shimmyPhase = h.shimmyPhase ?? 0;
+    if (h.enterSource === 'above' && enterRatio < 0.78) {
+      hangLean = f * 0.36 * Math.sin(clamp(enterRatio / 0.78, 0, 1) * Math.PI);
+    } else if (shimmyDir !== 0 && enterRatio >= 0.65) {
+      hangLean = -shimmyDir * 0.16 + Math.sin(shimmyPhase) * 0.08;
     }
-    const tAng = f * tilt;
-    py = anchorY - pelvisH;
-    chestX = px + Math.sin(tAng) * cfg.spinePelvisToChest;
-    chestY = Math.min(anchorY - 6.0, py - Math.cos(tAng) * cfg.spinePelvisToChest);
-    neckX = chestX + Math.sin(tAng * 1.02) * cfg.spineChestToNeck;
-    neckY = Math.min(anchorY - 7.5, chestY - Math.cos(tAng * 1.02) * cfg.spineChestToNeck);
-    headX = neckX + Math.sin(tAng * 0.96) * cfg.neckToHead;
-    headY = Math.min(anchorY - 10.5, neckY - Math.cos(tAng * 0.96) * cfg.neckToHead);
+  } else if (stick.hangPullUpTimer > 0) {
+    const t = 1 - clamp(stick.hangPullUpTimer / Math.max(0.01, stick.hangPullUpDuration), 0, 1);
+    hangLean = f * 0.34 * Math.sin(t * Math.PI);
+  } else if (isFootKickInteract) {
+    hangLean = stick.leanAngle + f * 0.24 * kickBell;
+    py += 3.2 * kickBell;
   }
+
+  let chestX = px + Math.sin(hangLean) * cfg.spinePelvisToChest;
+  let chestY = py - Math.cos(hangLean) * cfg.spinePelvisToChest + breath * 0.4 + 3.0 * kickBell;
+  let neckX = chestX + Math.sin(hangLean * 1.12) * cfg.spineChestToNeck;
+  let neckY = chestY - Math.cos(hangLean * 1.12) * cfg.spineChestToNeck + breath * 0.3 + 4.0 * kickBell;
+  let headX = neckX + Math.sin(hangLean * 0.85) * cfg.neckToHead + stick.headLagX + f * 7.0 * kickBell;
+  let headY = neckY - Math.cos(hangLean * 0.85) * cfg.neckToHead + 9.0 * kickBell;
 
   const isGroundedIdlePose =
     stick.grounded &&
@@ -1162,24 +1548,33 @@ export function renderFluidStick(
   let rFootX = px + f * 5.0 - f * stopSin * 3.2;
   let rFootY = py + footOffset;
 
-  if (isHighFallRecover) {
-    lFootX =
-      hfU < 0.4
-        ? px - f * 31
-        : hfU < 0.72
-          ? px + f * (-31 + 19 * hfPushK)
-          : px + f * (-12 + 7.5 * hfStandK);
-    rFootX =
-      hfU < 0.4
-        ? px - f * 26
-        : hfU < 0.72
-          ? px + f * (-26 + 32 * hfPushK)
-          : px + f * (6 - 1.0 * hfStandK);
-    lFootY = anchorY - 4.0;
-    rFootY = anchorY - 4.0;
+  if (isFootKickInteract && stick.interactReach) {
+    const p = clamp(stick.interactReach.elapsed / stick.interactReach.duration, 0, 1);
+    const baseRFootX = rFootX;
+    const baseRFootY = rFootY;
+    lFootX = lerp(lFootX, px - f * 6.5, kickBell);
+    lFootY = py + footOffset;
+
+    const wideTargetX = stick.interactReach.targetX + f * 6;
+    const wideTargetY = stick.interactReach.targetY;
+    if (p < 0.3) {
+      const c = Math.sin((p / 0.3) * (Math.PI * 0.5));
+      rFootX = lerp(baseRFootX, px - f * 2, c);
+      rFootY = lerp(baseRFootY, py + 12, c);
+    } else if (p < 0.68) {
+      const s = (p - 0.3) / 0.38;
+      const strikeEase = s < 0.45 ? s / 0.45 : 1;
+      const arcLift = Math.sin(s * Math.PI) * 9;
+      rFootX = lerp(px - f * 2, wideTargetX, strikeEase);
+      rFootY = lerp(py + 12, wideTargetY - arcLift, strikeEase);
+    } else {
+      const r = smoothstep((p - 0.68) / 0.32);
+      rFootX = lerp(wideTargetX, baseRFootX, r);
+      rFootY = lerp(wideTargetY, baseRFootY, r) - Math.sin(r * Math.PI) * 8;
+    }
   } else if (stick.wallClingSide !== 0 && stick.mantleTimer <= 0) {
     // Mirror Orange's asymmetric Fancy Pants wall-cling legs:
-    // back leg extends down along the wall, front knee drives forward/up
+    // near the top edge, keep legs hanging slightly lower along the outer wall
     const side = stick.wallClingSide;
     const out = -side;
     if (stick.wallReleaseTimer > 0) {
@@ -1188,11 +1583,55 @@ export function renderFluidStick(
       lFootY = py + lerp(33.5, footOffset - 2, u);
       rFootX = lerp(px + out * 5, px + out * 7, u);
       rFootY = py + lerp(27, footOffset - 3, u);
+    } else if (stick.wallNearLedge) {
+      lFootX = px + side * 1.5;
+      lFootY = py + 35;
+      rFootX = px + out * 1.5;
+      rFootY = py + 33.5;
     } else {
       lFootX = px + side * 2;
       lFootY = py + 33.5;
       rFootX = px + out * 5;
       rFootY = py + 27;
+    }
+  } else if (stick.hangState && stick.hangState.active) {
+    const h = stick.hangState;
+    const enterRatio = clamp(h.enterElapsed / Math.max(0.01, h.enterDuration), 0, 1);
+    const shimmyDir = h.shimmyDir ?? 0;
+    const shimmyPhase = h.shimmyPhase ?? 0;
+    const isShimmying = shimmyDir !== 0 && enterRatio >= 0.65;
+    const sway =
+      Math.sin(stick.hangSwingPhase * 0.7) * 2.2 * (isShimmying ? 0.35 : 1) +
+      (isShimmying ? -shimmyDir * 5.5 : 0);
+    const kickL = isShimmying ? Math.sin(shimmyPhase) * 6.5 : 0;
+    const kickR = isShimmying ? -Math.sin(shimmyPhase) * 6.5 : 0;
+    const liftL = isShimmying ? Math.max(0, Math.sin(shimmyPhase)) * 5.0 : 0;
+    const liftR = isShimmying ? Math.max(0, -Math.sin(shimmyPhase)) * 5.0 : 0;
+    lFootX = px - f * 3.5 + sway + kickL;
+    lFootY = py + 32 - liftL;
+    rFootX = px + f * 5.0 + sway * 1.15 + kickR;
+    rFootY = py + 27 - liftR;
+  } else if (stick.hangPullUpTimer > 0) {
+    const t = 1 - clamp(stick.hangPullUpTimer / Math.max(0.01, stick.hangPullUpDuration), 0, 1);
+    const ledgeFootY = stick.hangPullUpTargetY + footOffset;
+    const s1 = smoothstep(clamp(t / 0.42, 0, 1));
+    const s2 = smoothstep(clamp((t - 0.42) / 0.36, 0, 1));
+    const s3 = smoothstep(clamp((t - 0.78) / 0.22, 0, 1));
+    if (t < 0.42) {
+      rFootX = px + f * lerp(3.5, 10.0, s1);
+      rFootY = lerp(py + 31, ledgeFootY - 2, s1);
+      lFootX = px - f * lerp(4.0, 7.0, s1);
+      lFootY = py + 33.5 - s1 * 3.0;
+    } else if (t < 0.78) {
+      rFootX = px + f * lerp(10.0, 7.0, s2);
+      rFootY = ledgeFootY;
+      lFootX = px - f * lerp(7.0, 4.8, s2);
+      lFootY = lerp(py + 30.5, ledgeFootY, s2) - Math.sin(s2 * Math.PI) * 9.0;
+    } else {
+      rFootX = px + f * lerp(7.0, 5.0, s3);
+      rFootY = ledgeFootY;
+      lFootX = px - f * 4.5;
+      lFootY = ledgeFootY;
     }
   } else if (stick.mantleTimer > 0) {
     const s = stick.wallClingSide || f;
@@ -1233,23 +1672,9 @@ export function renderFluidStick(
   }
 
   const legBendX = stick.wallClingSide !== 0 ? -stick.wallClingSide : f;
-  const legBendY = isHighFallRecover && hfU < 0.7 ? -0.45 : 0;
-  const lLeg = isHighFallRecover && hfU < 0.68
-    ? {
-        jx: px + f * (-15 + 11 * hfPushK),
-        jy: anchorY - 5.5 - 6.5 * hfPushK,
-        ex: lFootX,
-        ey: lFootY,
-      }
-    : solveTwoBoneIK(px, py, lFootX, lFootY, cfg.thighLen, cfg.shinLen, legBendX, legBendY);
-  const rLeg = isHighFallRecover && hfU < 0.68
-    ? {
-        jx: px + f * (-12 + 18 * hfPushK),
-        jy: anchorY - 5.5 - 12.5 * hfPushK,
-        ex: rFootX,
-        ey: rFootY,
-      }
-    : solveTwoBoneIK(px, py, rFootX, rFootY, cfg.thighLen, cfg.shinLen, legBendX, legBendY);
+  const legBendY = 0;
+  const lLeg = solveTwoBoneIK(px, py, lFootX, lFootY, cfg.thighLen, cfg.shinLen, legBendX, legBendY);
+  const rLeg = solveTwoBoneIK(px, py, rFootX, rFootY, cfg.thighLen, cfg.shinLen, legBendX, legBendY);
 
   // 3. Compute 2-bone IK targets for Arms (Alan Becker relaxed side hang — no arm pulled behind back)
   const stopLHandX = neckX - f * (2.6 + Math.max(0, -stopSin * 4.2)) + stick.armLagX * 0.45;
@@ -1261,24 +1686,7 @@ export function renderFluidStick(
   let rHandX = lerp(stopRHandX, neckX + f * 4.8 + stick.armLagX * 0.35, restAdjustBlend);
   let rHandY = lerp(stopRHandY, neckY + 25.6 + breath * 0.5, restAdjustBlend);
 
-  if (isHighFallRecover) {
-    if (hfU < 0.4) {
-      lHandX = neckX + f * 12;
-      lHandY = anchorY - 4.5;
-      rHandX = neckX + f * 18;
-      rHandY = anchorY - 4.5;
-    } else if (hfU < 0.72) {
-      lHandX = px + f * (30 - 20 * hfPushK);
-      lHandY = anchorY - 4.5;
-      rHandX = px + f * (34 - 18 * hfPushK);
-      rHandY = anchorY - 4.5;
-    } else {
-      lHandX = lerp(px + f * 10, neckX - f * 2.6, hfStandK);
-      lHandY = lerp(anchorY - 4.5, neckY + 25.8, hfStandK);
-      rHandX = lerp(px + f * 16, neckX + f * 4.8, hfStandK);
-      rHandY = lerp(anchorY - 4.5, neckY + 25.6, hfStandK);
-    }
-  } else if (stick.wallClingSide !== 0 && stick.mantleTimer <= 0) {
+  if (stick.wallClingSide !== 0 && stick.mantleTimer <= 0) {
     // Mirror Orange's exact wall-cling arms:
     // back hand reaches behind to grip the wall; front arm balances outward away from wall
     const side = stick.wallClingSide;
@@ -1298,6 +1706,39 @@ export function renderFluidStick(
       rHandX = px + out * 20;
       rHandY = py - 10;
     }
+  } else if (stick.hangState && stick.hangState.active) {
+    const h = stick.hangState;
+    const enterRatio = clamp(h.enterElapsed / Math.max(0.01, h.enterDuration), 0, 1);
+    const shimmyDir = h.shimmyDir ?? 0;
+    const shimmyPhase = h.shimmyPhase ?? 0;
+    if (h.enterSource === 'above' && enterRatio < 0.78) {
+      const dropK = enterRatio < 0.34 ? 0 : smoothstep((enterRatio - 0.34) / 0.44);
+      const gripY = lerp(h.surfaceY, h.hangY, dropK);
+      lHandX = h.anchorX - 8.0;
+      lHandY = gripY;
+      rHandX = h.anchorX + 8.0;
+      rHandY = gripY;
+    } else if (shimmyDir !== 0 && enterRatio >= 0.65) {
+      const leftLift = Math.max(0, Math.sin(shimmyPhase));
+      const rightLift = Math.max(0, -Math.sin(shimmyPhase));
+      lHandX = h.anchorX - 7.5 + shimmyDir * leftLift * 7.5;
+      lHandY = h.hangY + leftLift * 4.5;
+      rHandX = h.anchorX + 7.5 + shimmyDir * rightLift * 7.5;
+      rHandY = h.hangY + rightLift * 4.5;
+    } else {
+      lHandX = h.anchorX - 7.5;
+      lHandY = h.hangY;
+      rHandX = h.anchorX + 7.5;
+      rHandY = h.hangY;
+    }
+  } else if (stick.hangPullUpTimer > 0) {
+    const t = 1 - clamp(stick.hangPullUpTimer / Math.max(0.01, stick.hangPullUpDuration), 0, 1);
+    const ledgeGripY = stick.hangPullUpTargetY + footOffset + 1.5;
+    const handRelax = smoothstep(clamp((t - 0.76) / 0.24, 0, 1));
+    lHandX = lerp(px - f * 6.5, px - f * 2.8, handRelax);
+    lHandY = lerp(ledgeGripY, neckY + 24, handRelax);
+    rHandX = lerp(px + f * 7.5, px + f * 4.8, handRelax);
+    rHandY = lerp(ledgeGripY, neckY + 24, handRelax);
   } else if (stick.mantleTimer > 0) {
     const s = stick.wallClingSide || f;
     lHandX = stick.wallEdgeX + s * 6;
@@ -1310,7 +1751,7 @@ export function renderFluidStick(
     rHandX = stick.pushEdgeX - stick.pushingSide * 2;
     rHandY = neckY + 11;
   } else if (!stick.grounded) {
-    const armUp = stick.vy < 0 ? -4 : -1;
+    const armUp = stick.hangDropAnimTimer > 0 ? -12 : stick.vy < 0 ? -4 : -1;
     lHandX = neckX - f * 12 + stick.armLagX;
     lHandY = neckY + 11 + armUp;
     rHandX = neckX + f * 12 + stick.armLagX;
@@ -1330,7 +1771,7 @@ export function renderFluidStick(
   }
 
   // Blend in Sword-Held carry pose
-  if (stick.hasSword && stick.throwTimer <= 0 && stick.attackTimer <= 0) {
+  if (stick.hasSword && stick.throwTimer <= 0 && stick.attackTimer <= 0 && !isFootKickInteract) {
     rHandX = lerp(rHandX, neckX + f * 11, 0.85);
     rHandY = lerp(rHandY, neckY + 14 + breath * 0.5, 0.85);
   }
@@ -1398,11 +1839,19 @@ export function renderFluidStick(
     }
   }
 
-  // Override front hand with dynamic IK reach when interacting with a desktop button
+  // Override limb with dynamic IK reach when interacting with a desktop button
   if (stick.interactReach && stick.interactReach.active) {
     const t = Math.sin(clamp(stick.interactReach.elapsed / stick.interactReach.duration, 0, 1) * Math.PI);
-    rHandX = lerp(rHandX, stick.interactReach.targetX, t);
-    rHandY = lerp(rHandY, stick.interactReach.targetY, t);
+    if (stick.interactReach.action === 'open' || stick.interactReach.action === 'startMenu') {
+      // Raise lead arm clearly upward & forward above shoulder & lower back down in sync with the foot kick
+      lHandX = lerp(lHandX, px + f * 20.5, t);
+      lHandY = lerp(lHandY, neckY - 22.5, t);
+      rHandX = lerp(rHandX, px - f * 13.0, t);
+      rHandY = lerp(rHandY, neckY + 8.5, t);
+    } else {
+      rHandX = lerp(rHandX, stick.interactReach.targetX, t);
+      rHandY = lerp(rHandY, stick.interactReach.targetY, t);
+    }
   }
 
   const idleArmBend =
@@ -1411,7 +1860,7 @@ export function renderFluidStick(
     stick.throwTimer <= 0 &&
     !stick.interactReach?.active &&
     !stick.swordPickupReach?.active;
-  const armBendY = isHighFallRecover ? -0.35 : idleArmBend ? 0.15 : 0.9;
+  const armBendY = idleArmBend ? 0.15 : 0.9;
   const lArm = solveTwoBoneIK(neckX, neckY, lHandX, lHandY, cfg.upperArmLen, cfg.lowerArmLen, -f, armBendY);
   const rArm = solveTwoBoneIK(neckX, neckY, rHandX, rHandY, cfg.upperArmLen, cfg.lowerArmLen, -f, armBendY);
 

@@ -615,6 +615,17 @@ export interface SwordControlInput {
   chargeTime?: number;
 }
 
+export interface CombatAttackerProbe {
+  x: number;
+  y: number;
+  facing: -1 | 1;
+  insideWindowId: AppId | null;
+  hasSword: boolean;
+  isPunching: boolean;
+  isSwingingSword: boolean;
+  isDashing?: boolean;
+}
+
 export interface CursorAndCreaturesEvents {
   grabbedPlayer: boolean;
   threwPlayer: boolean;
@@ -639,6 +650,69 @@ function getCreatureCorePoint(creature: DrawnCreatureState): VerletPoint {
   if (creature.drawnPointMask[0]) return creature.points[0];
   const idx = creature.drawnPointMask.findIndex(Boolean);
   return creature.points[idx >= 0 ? idx : 0];
+}
+
+function isAttackerInsidePaint(attacker: CombatAttackerProbe, world: DesktopWorld): boolean {
+  const paint = world.apps.find((a) => a.id === 'paint');
+  if (!paint || (paint.status !== 'open' && paint.status !== 'opening')) return false;
+  if (attacker.insideWindowId === 'paint') return true;
+  const pr = paint.currentRect;
+  return (
+    attacker.x >= pr.x - 10 &&
+    attacker.x <= pr.x + pr.width + 10 &&
+    attacker.y >= pr.y + 6 &&
+    attacker.y <= pr.y + pr.height + 10
+  );
+}
+
+function interruptActiveDrawingFromCombat(
+  cursor: CursorEnemyState,
+  creatures: DrawnCreatureState[],
+  player: Stickman,
+  pushFromX: number,
+  dmg: number,
+  hitDrawingDirectly: boolean,
+  impactX: number,
+  impactY: number,
+  clampedDt: number,
+  events: CursorAndCreaturesEvents
+): void {
+  const activeDrawing =
+    creatures.find((c) => c.id === cursor.activeCreatureId && c.status === 'drawing') ??
+    creatures.find((c) => c.status === 'drawing');
+
+  if (activeDrawing) {
+    awakenDrawnCreature(activeDrawing, player);
+    activeDrawing.hitFlash = 1;
+    if (hitDrawingDirectly) {
+      const subDt = Math.max(0.004, clampedDt / 3);
+      const pushDir: -1 | 1 = impactX >= pushFromX ? 1 : -1;
+      for (let i = 0; i < activeDrawing.points.length; i++) {
+        if (!activeDrawing.drawnPointMask[i]) continue;
+        activeDrawing.points[i].prevX = activeDrawing.points[i].x - pushDir * 280 * subDt;
+        activeDrawing.points[i].prevY = activeDrawing.points[i].y + 180 * subDt;
+      }
+      activeDrawing.hp = Math.max(6, activeDrawing.hp - Math.round(dmg * 0.5));
+      events.playerHitCreature = true;
+    }
+    events.awakenedCreature = true;
+  }
+
+  const cursorPushDir: -1 | 1 = cursor.x >= pushFromX ? 1 : -1;
+  cursor.stunTimer = 0.58;
+  cursor.vx = cursorPushDir * 360;
+  cursor.vy = -230;
+  cursor.mode = 'stalk';
+  cursor.visual = 'pointer';
+  cursor.activeCreatureId = null;
+  cursor.drawCooldown = 5.5;
+  cursor.decisionCooldown = 0.85;
+  cursor.modeTimer = 0;
+
+  addClickRipple(cursor, impactX, impactY, '#EF4444');
+  events.interruptedDrawing = true;
+  events.impactX = impactX;
+  events.impactY = impactY;
 }
 
 function stepActiveDrawnCreature(
@@ -1177,7 +1251,8 @@ export function stepCursorAndCreatures(
   world: DesktopWorld,
   player: Stickman,
   dt: number,
-  pickThrowInput: boolean | SwordControlInput = false
+  pickThrowInput: boolean | SwordControlInput = false,
+  extraAttackers: CombatAttackerProbe[] = []
 ): CursorAndCreaturesEvents {
   const events: CursorAndCreaturesEvents = {
     grabbedPlayer: false,
@@ -1221,26 +1296,109 @@ export function stepCursorAndCreatures(
   const solidRects = getActiveSolidRects(world, clampedDt);
   const floorY = world.height - TASKBAR_HEIGHT;
 
-  // Player melee / sword swing hitting Cursor directly (never interrupts active drawing inside Paint)
-  const distCursorToPlayer = Math.hypot(cursor.x - pPelvis.x, cursor.y - pPelvis.y);
-  if (
-    cursor.stunTimer <= 0 &&
-    cursor.mode !== 'drawing' &&
-    cursor.mode !== 'drawMoveToPaint' &&
-    ((player.swordSwingTimer > 0.05 && distCursorToPlayer < 58) ||
-      (player.attackTimer > 0.05 && distCursorToPlayer < 42))
-  ) {
-    cursor.stunTimer = 0.52;
-    cursor.vx = (cursor.x >= pPelvis.x ? 1 : -1) * 340;
-    cursor.vy = -220;
-    if (cursor.mode === 'grabCarry' || cursor.mode === 'windowSmash') {
-      cursor.mode = 'stalk';
-      cursor.visual = 'pointer';
-      player.cursorGrabbed = false;
+  const attackers: CombatAttackerProbe[] = [
+    {
+      x: pPelvis.x,
+      y: pPelvis.y,
+      facing: player.facing,
+      insideWindowId: player.insideWindowId,
+      hasSword: player.hasSword,
+      isPunching: player.attackTimer > 0.04,
+      isSwingingSword: player.swordSwingTimer > 0.04,
+      isDashing: player.dashTimer > 0,
+    },
+    ...extraAttackers,
+  ];
+
+  // Strikes from inside Paint interrupt Cursor drawing (hitting Cursor OR the in-progress drawing)
+  const isCursorDrawingMode = cursor.mode === 'drawing' || cursor.mode === 'drawMoveToPaint';
+  if (isCursorDrawingMode) {
+    const activeDrawing =
+      creatures.find((c) => c.id === cursor.activeCreatureId && c.status === 'drawing') ??
+      creatures.find((c) => c.status === 'drawing');
+
+    for (const atk of attackers) {
+      const attacking = atk.isSwingingSword || atk.isPunching || Boolean(atk.isDashing);
+      if (!attacking || !isAttackerInsidePaint(atk, world)) continue;
+
+      const strikeX = atk.x + atk.facing * (atk.isSwingingSword ? 22 : 14);
+      const strikeY = atk.y - 8;
+      const cursorRange = atk.isSwingingSword ? 66 : atk.isPunching ? 50 : 44;
+      const distCursor = Math.min(
+        Math.hypot(cursor.x - atk.x, cursor.y - atk.y),
+        Math.hypot(cursor.x - strikeX, cursor.y - strikeY)
+      );
+
+      if (cursor.stunTimer <= 0 && distCursor < cursorRange) {
+        interruptActiveDrawingFromCombat(
+          cursor,
+          creatures,
+          player,
+          atk.x,
+          atk.isSwingingSword ? 36 : 18,
+          false,
+          cursor.x,
+          cursor.y,
+          clampedDt,
+          events
+        );
+        break;
+      }
+
+      if (activeDrawing) {
+        const corePt = getCreatureCorePoint(activeDrawing);
+        let minDrawDist = Math.min(
+          Math.hypot(corePt.x - atk.x, corePt.y - atk.y),
+          Math.hypot(corePt.x - strikeX, corePt.y - strikeY)
+        );
+        for (let pi = 0; pi < activeDrawing.points.length; pi++) {
+          if (!activeDrawing.drawnPointMask[pi]) continue;
+          const pt = activeDrawing.points[pi];
+          const d = Math.min(
+            Math.hypot(pt.x - atk.x, pt.y - atk.y),
+            Math.hypot(pt.x - strikeX, pt.y - strikeY)
+          );
+          if (d < minDrawDist) minDrawDist = d;
+        }
+        const drawRange = atk.isSwingingSword ? 66 : atk.isPunching ? 52 : 44;
+        if (minDrawDist < drawRange) {
+          interruptActiveDrawingFromCombat(
+            cursor,
+            creatures,
+            player,
+            atk.x,
+            atk.isSwingingSword ? 36 : 18,
+            true,
+            corePt.x,
+            corePt.y,
+            clampedDt,
+            events
+          );
+          break;
+        }
+      }
     }
-    addClickRipple(cursor, cursor.x, cursor.y, '#EF4444');
-    events.impactX = cursor.x;
-    events.impactY = cursor.y;
+  }
+
+  // Melee / sword swing hitting Cursor outside drawing mode
+  if (cursor.stunTimer <= 0 && cursor.mode !== 'drawing' && cursor.mode !== 'drawMoveToPaint') {
+    for (const atk of attackers) {
+      const distCursor = Math.hypot(cursor.x - atk.x, cursor.y - atk.y);
+      if ((atk.isSwingingSword && distCursor < 58) || (atk.isPunching && distCursor < 42)) {
+        cursor.stunTimer = 0.52;
+        cursor.vx = (cursor.x >= atk.x ? 1 : -1) * 340;
+        cursor.vy = -220;
+        if (cursor.mode === 'grabCarry' || cursor.mode === 'windowSmash') {
+          cursor.mode = 'stalk';
+          cursor.visual = 'pointer';
+          player.cursorGrabbed = false;
+        }
+        addClickRipple(cursor, cursor.x, cursor.y, '#EF4444');
+        events.impactX = cursor.x;
+        events.impactY = cursor.y;
+        break;
+      }
+    }
   }
 
   // --- CURSOR AI STATE MACHINE ---
@@ -2020,11 +2178,51 @@ export function stepCursorAndCreatures(
         }
       }
 
-      // Thrown sword hits active creatures -> deals damage & consumes the sword
+      // Thrown sword hits active or in-progress drawn creatures, or Cursor inside Paint
       if (sw.thrownByPlayer && (sw.hitCooldown ?? 0) <= 0) {
         let hitSomething = false;
+        const paintApp = world.apps.find((a) => a.id === 'paint');
+        const swInsidePaint =
+          Boolean(paintApp) &&
+          (paintApp!.status === 'open' || paintApp!.status === 'opening') &&
+          sw.x >= paintApp!.currentRect.x - 10 &&
+          sw.x <= paintApp!.currentRect.x + paintApp!.currentRect.width + 10 &&
+          sw.y >= paintApp!.currentRect.y + 6 &&
+          sw.y <= paintApp!.currentRect.y + paintApp!.currentRect.height + 10;
+
         for (let ci = creatures.length - 1; ci >= 0; ci--) {
           const c = creatures[ci];
+          if (c.status === 'drawing') {
+            if (!swInsidePaint) continue;
+            const core = getCreatureCorePoint(c);
+            let minD = Math.hypot(sw.x - core.x, sw.y - core.y);
+            for (let pi = 0; pi < c.points.length; pi++) {
+              if (!c.drawnPointMask[pi]) continue;
+              const dPt = Math.hypot(sw.x - c.points[pi].x, sw.y - c.points[pi].y);
+              if (dPt < minD) minD = dPt;
+            }
+            if (minD < 42) {
+              interruptActiveDrawingFromCombat(
+                cursor,
+                creatures,
+                player,
+                sw.x - sw.vx * 0.05,
+                42,
+                true,
+                sw.x,
+                sw.y,
+                clampedDt,
+                events
+              );
+              sw.vx = -sw.vx * 0.32;
+              sw.vy = -190;
+              sw.thrownByPlayer = false;
+              sw.hitCooldown = 0.25;
+              hitSomething = true;
+              break;
+            }
+            continue;
+          }
           if (c.status !== 'active') continue;
           const core = getCreatureCorePoint(c);
           let minD = Math.hypot(sw.x - core.x, sw.y - core.y);
@@ -2066,34 +2264,49 @@ export function stepCursorAndCreatures(
             break;
           }
         }
-        if (hitSomething) {
+        if (hitSomething && sw.thrownByPlayer) {
           cursor.droppedSwords.splice(i, 1);
           continue;
         }
 
-        // Thrown sword hitting Cursor directly (does NOT interrupt drawing inside Paint)
-        if (
-          !hitSomething &&
-          cursor.stunTimer <= 0 &&
-          cursor.mode !== 'drawing' &&
-          cursor.mode !== 'drawMoveToPaint' &&
-          Math.hypot(sw.x - cursor.x, sw.y - cursor.y) < 34
-        ) {
-          cursor.stunTimer = 0.65;
-          cursor.vx = (sw.vx >= 0 ? 1 : -1) * 380;
-          cursor.vy = -240;
-          if (cursor.mode === 'grabCarry' || cursor.mode === 'windowSmash') {
-            cursor.mode = 'stalk';
-            cursor.visual = 'pointer';
-            player.cursorGrabbed = false;
+        // Thrown sword hitting Cursor directly (and interrupting drawing if inside Paint)
+        if (!hitSomething && cursor.stunTimer <= 0 && Math.hypot(sw.x - cursor.x, sw.y - cursor.y) < 36) {
+          if (cursor.mode === 'drawing' || cursor.mode === 'drawMoveToPaint') {
+            if (swInsidePaint) {
+              interruptActiveDrawingFromCombat(
+                cursor,
+                creatures,
+                player,
+                sw.x - sw.vx * 0.05,
+                42,
+                false,
+                cursor.x,
+                cursor.y,
+                clampedDt,
+                events
+              );
+              sw.vx = -sw.vx * 0.32;
+              sw.vy = -190;
+              sw.thrownByPlayer = false;
+              sw.hitCooldown = 0.25;
+            }
+          } else {
+            cursor.stunTimer = 0.65;
+            cursor.vx = (sw.vx >= 0 ? 1 : -1) * 380;
+            cursor.vy = -240;
+            if (cursor.mode === 'grabCarry' || cursor.mode === 'windowSmash') {
+              cursor.mode = 'stalk';
+              cursor.visual = 'pointer';
+              player.cursorGrabbed = false;
+            }
+            addClickRipple(cursor, cursor.x, cursor.y, '#EF4444');
+            events.impactX = cursor.x;
+            events.impactY = cursor.y;
+            sw.vx = -sw.vx * 0.32;
+            sw.vy = -190;
+            sw.thrownByPlayer = false;
+            sw.hitCooldown = 0.25;
           }
-          addClickRipple(cursor, cursor.x, cursor.y, '#EF4444');
-          events.impactX = cursor.x;
-          events.impactY = cursor.y;
-          sw.vx = -sw.vx * 0.32;
-          sw.vy = -190;
-          sw.thrownByPlayer = false;
-          sw.hitCooldown = 0.25;
         }
       }
 

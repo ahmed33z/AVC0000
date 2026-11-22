@@ -273,10 +273,11 @@ function renderWindowBody(
   ctx.restore();
 }
 
-export function renderWindows(
+export function renderWindowsLayered(
   ctx: CanvasRenderingContext2D,
   world: DesktopWorld,
-  player: Stickman
+  player: Stickman,
+  drawInsideActors: (appId: AppId) => void
 ): void {
   const probePoints = [
     player.points.lHand,
@@ -295,7 +296,7 @@ export function renderWindows(
     ctx.save();
     ctx.globalAlpha = Math.min(1, app.animProgress * 1.25);
 
-    // Fast layered drop shadow
+    // Back pass: drop shadow, outer card, body interior, inner walkable floor sill, and titlebar body/buttons
     roundedRectPath(ctx, r.x + 2, r.y + 8, r.width, r.height, 9);
     ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
     ctx.fill();
@@ -304,25 +305,19 @@ export function renderWindows(
     ctx.fillStyle = '#F8FAFC';
     ctx.fill();
 
-    // Window body content
     renderWindowBody(ctx, app.id, r);
 
-    // Wide solid top Titlebar
+    // Subtle inner-floor walkable sill highlight
+    ctx.fillStyle = app.id === 'terminal' ? 'rgba(52, 211, 153, 0.28)' : 'rgba(148, 163, 184, 0.45)';
+    ctx.fillRect(r.x + 2, r.y + r.height - 3, Math.max(0, r.width - 4), 2.5);
+
+    // Titlebar backdrop (drawn before inside actors so hanging actors from top ledge remain clearly visible)
     ctx.save();
     roundedRectPath(ctx, r.x, r.y, r.width, Math.min(WINDOW_TITLEBAR_HEIGHT, r.height), 8);
     ctx.clip();
     ctx.fillStyle = '#1E293B';
     ctx.fillRect(r.x, r.y, r.width, WINDOW_TITLEBAR_HEIGHT);
-    // Top colored accent rim (makes top walkable ledge unmistakably clear)
-    ctx.fillStyle = app.accent;
-    ctx.fillRect(r.x, r.y, r.width, 4);
     ctx.restore();
-
-    // Window border
-    roundedRectPath(ctx, r.x, r.y, r.width, r.height, 8);
-    ctx.strokeStyle = app.interactionPulse > 0 ? app.accent : 'rgba(148, 163, 184, 0.45)';
-    ctx.lineWidth = app.interactionPulse > 0 ? 2.5 : 1.5;
-    ctx.stroke();
 
     // Titlebar icon & label (leave clear room for - and X buttons)
     if (r.width > 140) {
@@ -412,7 +407,34 @@ export function renderWindows(
     }
 
     ctx.restore();
+
+    // Render actors currently inside this window layer
+    drawInsideActors(app.id);
+
+    // Front pass: top walkable accent ledge rim & crisp outer frame border
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, app.animProgress * 1.25);
+    ctx.save();
+    roundedRectPath(ctx, r.x, r.y, r.width, Math.min(WINDOW_TITLEBAR_HEIGHT, r.height), 8);
+    ctx.clip();
+    ctx.fillStyle = app.accent;
+    ctx.fillRect(r.x, r.y, r.width, 4.5);
+    ctx.restore();
+
+    roundedRectPath(ctx, r.x, r.y, r.width, r.height, 8);
+    ctx.strokeStyle = app.interactionPulse > 0 ? app.accent : 'rgba(148, 163, 184, 0.45)';
+    ctx.lineWidth = app.interactionPulse > 0 ? 2.5 : 1.5;
+    ctx.stroke();
+    ctx.restore();
   }
+}
+
+export function renderWindows(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld,
+  player: Stickman
+): void {
+  renderWindowsLayered(ctx, world, player, () => {});
 }
 
 export function renderStartMenu(

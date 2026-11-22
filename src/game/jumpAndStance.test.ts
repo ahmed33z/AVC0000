@@ -109,7 +109,7 @@ test('holding Jump continuously executes one bounded jump and always returns to 
   // 1. Hold jumpHeld=true from floor, window top, and under window corner across Orange, Blue, Fluid
   const testSpots = [
     { label: 'floor-idle', x: 1120, y: floorY, left: false, right: false },
-    { label: 'paint-corner-under', x: paint.x - 16, y: floorY, left: false, right: true },
+    { label: 'paint-corner-under', x: paint.x - 44, y: floorY, left: false, right: true },
     { label: 'paint-top', x: paint.x + paint.width * 0.5, y: paint.y, left: false, right: false },
     { label: 'left-wall-climb-exhaust', x: 35, y: floorY, left: true, right: false },
     { label: 'right-wall-climb-exhaust', x: 1405, y: floorY, left: false, right: true },
@@ -316,42 +316,42 @@ test('normal landing stays upright while high fall lies flat on ground then stan
     assert.ok(landedFrame >= 0, `${role} must land`);
   }
 
-  // 2. High fall (>= 205px) lies flat on the ground, then pushes up and stands upright smoothly
+  // 2. High fall (>= 205px) lands cleanly upright without lying flat / sleeping on the ground
   for (const role of ['player', 'partner'] as const) {
     const s = createStickman(role, 500, floorY - 320);
     s.grounded = false;
     let landedFrame = -1;
-    let minPelvisHeightDuringLie = Infinity;
-    for (let i = 0; i < 140; i++) {
+    let minPelvisHeightAfterLanding = Infinity;
+    for (let i = 0; i < 120; i++) {
       stepStickmanPhysics(s, world, emptyInput(), dt);
       if (s.grounded && landedFrame < 0) {
         landedFrame = i;
-        assert.ok(s.highFallTimer > 0.9, `${role}: high fall must trigger highFallTimer (${s.highFallTimer})`);
+        assert.equal(s.highFallTimer, 0, `${role}: high fall must NOT trigger lie-flat highFallTimer`);
       }
-      if (landedFrame >= 0 && i >= landedFrame + 10 && i <= landedFrame + 24) {
-        minPelvisHeightDuringLie = Math.min(minPelvisHeightDuringLie, floorY - s.points.pelvis.y);
+      if (landedFrame >= 0) {
+        minPelvisHeightAfterLanding = Math.min(minPelvisHeightAfterLanding, floorY - s.points.pelvis.y);
+        assert.equal(s.highFallTimer, 0, `${role}: highFallTimer must remain 0`);
       }
     }
     assert.ok(landedFrame >= 0, `${role} must land from high fall`);
     assert.ok(
-      minPelvisHeightDuringLie < 18,
-      `${role} should lie flat close to ground during high-fall impact (minHeight=${minPelvisHeightDuringLie.toFixed(1)})`
+      minPelvisHeightAfterLanding >= 24,
+      `${role} must stay upright without lying flat after high fall (minHeight=${minPelvisHeightAfterLanding.toFixed(1)})`
     );
-    assert.equal(s.highFallTimer, 0, `${role} must finish stand-up animation`);
-    assert.ok(floorY - s.points.pelvis.y >= 38, `${role} must stand upright again after high-fall recovery`);
+    // Must be immediately movable on landing without being locked
+    const xBeforeMove = s.points.pelvis.x;
+    for (let i = 0; i < 12; i++) stepStickmanPhysics(s, world, { ...emptyInput(), right: true }, dt);
+    assert.ok(s.points.pelvis.x > xBeforeMove + 15, `${role} must respond immediately to movement after high fall`);
   }
 
-  // 3. Fluid Stick high-fall trigger & recovery
+  // 3. Fluid Stick high-fall lands upright with zero lie-down delay
   const fluid = createFluidStick(500, floorY - 320);
   fluid.grounded = false;
   fluid.fallPeakY = fluid.y;
-  let fluidTriggered = false;
-  for (let i = 0; i < 140; i++) {
+  for (let i = 0; i < 120; i++) {
     stepFluidStick(fluid, world, emptyInput(), dt);
-    if (fluid.highFallTimer > 0.9) fluidTriggered = true;
+    assert.equal(fluid.highFallTimer, 0, 'fluid must never enter high-fall sleep/lie-down state');
   }
-  assert.equal(fluidTriggered, true, 'fluid must trigger highFallTimer after high drop');
-  assert.equal(fluid.highFallTimer, 0, 'fluid must complete stand-up animation');
   assert.equal(fluid.grounded, true);
   assert.equal(fluid.y, floorY - (FLUID_STICK_CONFIG.thighLen + FLUID_STICK_CONFIG.shinLen));
 });
@@ -415,9 +415,7 @@ test('cursor-drawn enemy jumps near a window edge and climbs onto its top surfac
   // Position window top at reachable jump height above floor (155px above floorY)
   const reachWinTopY = floorY - 155;
   paint.currentRect.y = reachWinTopY;
-  paint.targetRect.y = reachWinTopY;
   paint.currentRect.x = 560;
-  paint.targetRect.x = 560;
   paint.currentRect.width = 420;
   paint.currentRect.height = 140;
 
