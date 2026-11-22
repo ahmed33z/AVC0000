@@ -253,6 +253,7 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
     height,
     taskbarHeight: TASKBAR_HEIGHT,
     apps,
+    windowOrder: apps.map((a) => a.id),
     startMenu: {
       isOpen: false,
       animProgress: 0,
@@ -669,13 +670,124 @@ export function updateAppCurrentRect(app: TaskbarApp, width: number, height: num
 export interface SolidBarrierRect extends Rect {
   risingVelocityY: number;
   appId?: AppId;
+  zIndex?: number;
+  animProgress?: number;
+}
+
+export function normalizeWindowOrder(world: DesktopWorld): AppId[] {
+  const known = new Set<AppId>(world.apps.map((a) => a.id));
+  const raw = Array.isArray(world.windowOrder) ? world.windowOrder : [];
+  const order: AppId[] = [];
+  for (const id of raw) {
+    if (known.has(id) && !order.includes(id)) {
+      order.push(id);
+    }
+  }
+  for (const app of world.apps) {
+    if (!order.includes(app.id)) {
+      order.push(app.id);
+    }
+  }
+  world.windowOrder = order;
+  return order;
+}
+
+export function bringWindowToFront(world: DesktopWorld, appId: AppId): void {
+  const order = normalizeWindowOrder(world);
+  const idx = order.indexOf(appId);
+  if (idx !== -1 && idx !== order.length - 1) {
+    order.splice(idx, 1);
+    order.push(appId);
+  }
+}
+
+export function getAppsInZOrder(world: DesktopWorld, topToBottom = false): TaskbarApp[] {
+  const order = normalizeWindowOrder(world);
+  const byId = new Map<AppId, TaskbarApp>(world.apps.map((a) => [a.id, a]));
+  const ordered = order
+    .map((id) => byId.get(id))
+    .filter((a): a is TaskbarApp => Boolean(a));
+  return topToBottom ? ordered.reverse() : ordered;
+}
+
+export function isAppVisiblyOpen(app: TaskbarApp): boolean {
+  return (
+    (app.status === 'open' || app.status === 'opening') &&
+    app.animProgress > 0.35 &&
+    app.currentRect.width > 40 &&
+    app.currentRect.height > 24
+  );
+}
+
+export function isPointOccludedByFrontWindow(
+  world: DesktopWorld,
+  appId: AppId,
+  x: number,
+  y: number,
+  pad = 0
+): boolean {
+  const topToBottom = getAppsInZOrder(world, true);
+  for (const other of topToBottom) {
+    if (other.id === appId) {
+      return false;
+    }
+    if (!isAppVisiblyOpen(other)) continue;
+    if (pointInRect(x, y, other.currentRect, pad)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getTopMostOpenAppAtPoint(
+  world: DesktopWorld,
+  x: number,
+  y: number,
+  pad = 0
+): TaskbarApp | null {
+  const topToBottom = getAppsInZOrder(world, true);
+  for (const app of topToBottom) {
+    if (!isAppVisiblyOpen(app)) continue;
+    if (pointInRect(x, y, app.currentRect, pad)) {
+      return app;
+    }
+  }
+  return null;
+}
+
+export function isRectPointOccludedInSolids(
+  solidRects: SolidBarrierRect[],
+  target: SolidBarrierRect,
+  x: number,
+  y: number,
+  pad = 0
+): boolean {
+  if (!target.appId) return false;
+  const targetZ = target.zIndex ?? -1;
+  for (const other of solidRects) {
+    if (!other.appId || other.appId === target.appId) continue;
+    if ((other.zIndex ?? -1) <= targetZ) continue;
+    if (other.width <= 40 || other.height <= 24) continue;
+    if (other.animProgress !== undefined && other.animProgress <= 0.35) continue;
+    if (
+      x >= other.x - pad &&
+      x <= other.x + other.width + pad &&
+      y >= other.y - pad &&
+      y <= other.y + other.height + pad
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function getActiveSolidRects(world: DesktopWorld, dt = 1 / 60): SolidBarrierRect[] {
   const solids: SolidBarrierRect[] = [];
   const safeDt = Math.max(dt, 0.004);
+  const appsBackToFront = getAppsInZOrder(world, false);
 
-  for (const app of world.apps) {
+  for (let zi = 0; zi < appsBackToFront.length; zi++) {
+    const app = appsBackToFront[zi];
     if (
       (app.status === 'open' || app.status === 'opening') &&
       app.animProgress > 0.08 &&
@@ -688,6 +800,8 @@ export function getActiveSolidRects(world: DesktopWorld, dt = 1 / 60): SolidBarr
         ...app.currentRect,
         risingVelocityY: risingVy,
         appId: app.id,
+        zIndex: zi,
+        animProgress: app.animProgress,
       });
     }
   }
@@ -750,7 +864,14 @@ export function moveWindowByCursor(
   maxSpeed = 760
 ): { dx: number; dy: number; clampedX: boolean; clampedY: boolean } {
   const app = world.apps.find((a) => a.id === appId);
-  if (!app || app.status !== 'open' || app.isMaximized || app.maximizeProgress > 0.1) {
+  if (
+    !app ||
+    app.status !== 'open' ||
+    app.isMaximized ||
+    app.maximizeProgress > 0.1 ||
+    !Number.isFinite(desiredX) ||
+    !Number.isFinite(desiredY)
+  ) {
     return { dx: 0, dy: 0, clampedX: false, clampedY: false };
   }
 
@@ -950,6 +1071,8 @@ export function openAppFromStickman(world: DesktopWorld, appId: AppId): boolean 
   const app = world.apps.find((a) => a.id === appId);
   if (!app) return false;
 
+  bringWindowToFront(world, appId);
+
   if (
     app.status === 'closed' ||
     app.status === 'minimized' ||
@@ -999,6 +1122,7 @@ export function toggleMaximizeAppFromStickman(
   const app = world.apps.find((a) => a.id === appId);
   if (!app) return null;
   if (app.status === 'open' || app.status === 'opening') {
+    bringWindowToFront(world, appId);
     app.isMaximized = !app.isMaximized;
     app.maximizeHitFlash = 1;
     app.interactionPulse = 1;
@@ -1218,6 +1342,10 @@ export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: num
   if (!pointInRect(wx, wy, browserApp.currentRect, 0)) {
     return false;
   }
+  if (isPointOccludedByFrontWindow(world, 'browser', wx, wy)) {
+    return false;
+  }
+  bringWindowToFront(world, 'browser');
   updateBrowserLayoutRects(world);
   const bState = world.browser;
 
@@ -1318,18 +1446,31 @@ export function triggerStickmanInteractions(
 
   const probes = getStickmanProbePoints(stickman);
 
-  // 1. Check Minimize (-), Maximize/Restore ([]), and Close (X) buttons on open windows (pick closest)
-  for (const app of world.apps) {
+  // 1. Check Minimize (-), Maximize/Restore ([]), and Close (X) buttons on open windows (topmost Z-order first, skip occluded buttons)
+  const appsTopToBottom = getAppsInZOrder(world, true);
+  for (const app of appsTopToBottom) {
     if (app.status !== 'open') continue;
     const pad = isActionTrigger ? 20 : 10;
+    const isBtnVisible = (r: Rect) =>
+      r.width > 0 &&
+      !isPointOccludedByFrontWindow(world, app.id, r.x + r.width * 0.5, r.y + r.height * 0.5);
     const candidates: Array<{ kind: 'minimize' | 'maximize' | 'close'; rect: Rect }> = [];
-    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.minimizeButtonRect, pad))) {
+    if (
+      isBtnVisible(app.minimizeButtonRect) &&
+      probes.some((pt) => pointInRect(pt.x, pt.y, app.minimizeButtonRect, pad))
+    ) {
       candidates.push({ kind: 'minimize', rect: app.minimizeButtonRect });
     }
-    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.maximizeButtonRect, pad))) {
+    if (
+      isBtnVisible(app.maximizeButtonRect) &&
+      probes.some((pt) => pointInRect(pt.x, pt.y, app.maximizeButtonRect, pad))
+    ) {
       candidates.push({ kind: 'maximize', rect: app.maximizeButtonRect });
     }
-    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.closeButtonRect, pad))) {
+    if (
+      isBtnVisible(app.closeButtonRect) &&
+      probes.some((pt) => pointInRect(pt.x, pt.y, app.closeButtonRect, pad))
+    ) {
       candidates.push({ kind: 'close', rect: app.closeButtonRect });
     }
 
@@ -1407,18 +1548,31 @@ export function findBestInteractTarget(
   let appId: AppId | undefined;
   let clampInsideX = false;
 
-  // 1. Open windows' (-), ([]), and (X) buttons
-  for (const app of world.apps) {
+  // 1. Open windows' (-), ([]), and (X) buttons (topmost Z-order first, skip occluded buttons)
+  const appsTopToBottom = getAppsInZOrder(world, true);
+  for (const app of appsTopToBottom) {
     if (app.status !== 'open') continue;
     const pad = 34;
+    const isBtnVisible = (r: Rect) =>
+      r.width > 0 &&
+      !isPointOccludedByFrontWindow(world, app.id, r.x + r.width * 0.5, r.y + r.height * 0.5);
     const candidates: Array<{ kind: 'minimize' | 'maximize' | 'close'; rect: Rect }> = [];
-    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.minimizeButtonRect, pad))) {
+    if (
+      isBtnVisible(app.minimizeButtonRect) &&
+      probes.some((pt) => pointInRect(pt.x, pt.y, app.minimizeButtonRect, pad))
+    ) {
       candidates.push({ kind: 'minimize', rect: app.minimizeButtonRect });
     }
-    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.maximizeButtonRect, pad))) {
+    if (
+      isBtnVisible(app.maximizeButtonRect) &&
+      probes.some((pt) => pointInRect(pt.x, pt.y, app.maximizeButtonRect, pad))
+    ) {
       candidates.push({ kind: 'maximize', rect: app.maximizeButtonRect });
     }
-    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.closeButtonRect, pad))) {
+    if (
+      isBtnVisible(app.closeButtonRect) &&
+      probes.some((pt) => pointInRect(pt.x, pt.y, app.closeButtonRect, pad))
+    ) {
       candidates.push({ kind: 'close', rect: app.closeButtonRect });
     }
 

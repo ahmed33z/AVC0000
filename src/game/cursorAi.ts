@@ -1,8 +1,12 @@
 import { stickmanIdToCharacterId } from './characterState';
 import {
+  bringWindowToFront,
   closeAppFromStickman,
   closeContextMenu,
   getActiveSolidRects,
+  getAppsInZOrder,
+  isPointOccludedByFrontWindow,
+  isRectPointOccludedInSolids,
   minimizeAppFromStickman,
   moveWindowByCursor,
   openAppFromStickman,
@@ -587,7 +591,13 @@ function isPlayerNearWindowEdgeTrap(world: DesktopWorld, player: Stickman): {
 }
 
 function chooseOpenWindowForSmash(world: DesktopWorld, player: Stickman): TaskbarApp | null {
-  const openApps = world.apps.filter((a) => a.status === 'open');
+  const openApps = world.apps.filter(
+    (a) =>
+      a.status === 'open' &&
+      !a.isMaximized &&
+      a.maximizeProgress <= 0.1 &&
+      a.id !== player.insideWindowId
+  );
   if (openApps.length === 0) return null;
   const px = player.points.pelvis.x;
   const py = player.points.pelvis.y;
@@ -1032,9 +1042,26 @@ function stepActiveDrawnCreature(
     let groundedNow = false;
     let landedSurface: { appId: AppId; kind: 'top' | 'inner'; surfaceY: number } | null = null;
 
-    if (nextY - headOffset < 8) {
-      nextY = 8 + headOffset;
-      if (vy < 0) vy = 0;
+    let creatureCeilingY = 8;
+    for (const surf of openSurfaces) {
+      if (surf.kind !== 'top' || surf.rect.y >= 95) continue;
+      const sx = clamp(nextX, surf.rect.x + 2, surf.rect.x + surf.rect.width - 2);
+      if (isPointOccludedByFrontWindow(world, surf.appId, sx, surf.rect.y)) continue;
+      if (
+        creature.standingSurface?.appId === surf.appId ||
+        (nextX >= surf.rect.x - 36 &&
+          nextX <= surf.rect.x + surf.rect.width + 36 &&
+          nextY <= surf.rect.y + 72)
+      ) {
+        creatureCeilingY = Math.min(creatureCeilingY, surf.rect.y - (headOffset + footOffset + 12));
+      }
+    }
+
+    if (nextY - headOffset < creatureCeilingY) {
+      if (creatureCeilingY < 8 || vy < 0) {
+        nextY = creatureCeilingY + headOffset;
+        if (vy < 0) vy = 0;
+      }
     }
 
     for (const rect of nonWindowSolids) {
@@ -1059,6 +1086,7 @@ function stepActiveDrawnCreature(
       }
       const overlapX = nextX + halfW - 2 > surf.rect.x && nextX - halfW + 2 < surf.rect.x + surf.rect.width;
       if (!overlapX) continue;
+      if (isPointOccludedByFrontWindow(world, surf.appId, nextX, surf.surfaceY)) continue;
 
       const wasStandingHere =
         creature.standingSurface?.appId === surf.appId &&
@@ -1070,7 +1098,7 @@ function stepActiveDrawnCreature(
         vy >= 0 && prevY + footOffset <= surf.surfaceY + 12 && nextY + footOffset >= surf.surfaceY;
 
       if (wasStandingHere || crossedFromAbove) {
-        if (!landedSurface || surf.surfaceY <= landedSurface.surfaceY) {
+        if (!landedSurface || surf.surfaceY < landedSurface.surfaceY) {
           nextY = surf.surfaceY - footOffset;
           vy = 0;
           groundedNow = true;
@@ -1096,8 +1124,9 @@ function stepActiveDrawnCreature(
     // 4b. When jumping near the top edge of a window (and targeting top), latch onto the ledge and climb onto it smoothly!
     let startedClimb = false;
     if (!creature.grounded && vy > -620 && !nav.shouldDropThrough) {
-      for (const rect of allSolids) {
-        if (!rect.appId || rect.y <= 42) continue;
+      for (let ri = allSolids.length - 1; ri >= 0; ri--) {
+        const rect = allSolids[ri];
+        if (!rect.appId || rect.y <= 0) continue;
         if (nav.targetSurfaceY > rect.y + 12) continue;
         if (creature.standingSurface?.appId === rect.appId) continue;
 
@@ -1110,6 +1139,8 @@ function stepActiveDrawnCreature(
           nextX <= rect.x + rect.width + halfW + 24 &&
           nextX >= rect.x + rect.width - 12;
         if (!nearLeftEdge && !nearRightEdge) continue;
+        const edgeCheckX = nearLeftEdge ? rect.x : rect.x + rect.width;
+        if (isPointOccludedByFrontWindow(world, rect.appId, edgeCheckX, rect.y, 2)) continue;
 
         // Near window top surface: pelvis/chest within grabbing band of rect.y
         if (nextY >= rect.y - footOffset + 2 && nextY <= rect.y + 34) {
@@ -1522,13 +1553,13 @@ export function executeContextMenuOption(
       events.deletedPlayer = true;
       addClickRipple(cursor, bin.rect.x + bin.rect.width * 0.5, bin.rect.y + 24, '#EF4444');
     } else if (cm.targetKind === 'desktop') {
-      const targetWin = world.apps.find((a) => a.status === 'open');
+      const targetWin = getAppsInZOrder(world, true).find((a) => a.status === 'open');
       if (targetWin) minimizeAppFromStickman(world, targetWin.id);
       addClickRipple(cursor, events.impactX, events.impactY, '#38BDF8');
     }
   } else if (optionId === 'delete') {
     // Delete closes an open window on desktop — does NOT eliminate trapped Recycle Bin players
-    const openApp = world.apps.find((a) => a.status === 'open');
+    const openApp = getAppsInZOrder(world, true).find((a) => a.status === 'open');
     if (openApp) {
       closeAppFromStickman(world, openApp.id);
     } else if (trapped) {
@@ -1548,7 +1579,9 @@ export function executeContextMenuOption(
         events
       );
     } else {
-      const closedApp = world.apps.find((a) => a.status === 'closed' || a.status === 'minimized');
+      const closedApp = world.apps.find(
+        (a) => a.id !== 'browser' && (a.status === 'closed' || a.status === 'minimized')
+      );
       if (closedApp) openAppFromStickman(world, closedApp.id);
     }
     addClickRipple(cursor, events.impactX, events.impactY, '#38BDF8');
@@ -2040,7 +2073,10 @@ export function stepCursorAndCreatures(
     if (cursor.decisionCooldown <= 0) {
       const edgeCheck = isPlayerNearWindowEdgeTrap(world, player);
       const smashWindow = chooseOpenWindowForSmash(world, player);
-      const closedApps = world.apps.filter((a) => a.status === 'closed' || a.status === 'minimized');
+      // Only players can launch the Browser — the AI cursor never auto-opens it
+      const closedApps = world.apps.filter(
+        (a) => a.id !== 'browser' && (a.status === 'closed' || a.status === 'minimized')
+      );
       const activeCreatures = creatures.filter((c) => c.status === 'active');
       const eligibleBinVictims = stickmen.filter(
         (s) =>
@@ -2500,7 +2536,7 @@ export function stepCursorAndCreatures(
   } else if (cursor.mode === 'openWindow') {
     cursor.visual = 'pointer';
     const app = world.apps.find((a) => a.id === cursor.targetAppId);
-    if (!app || (app.status !== 'closed' && app.status !== 'minimized')) {
+    if (!app || app.id === 'browser' || (app.status !== 'closed' && app.status !== 'minimized')) {
       cursor.mode = 'stalk';
       cursor.decisionCooldown = 0.4;
     } else {
@@ -2621,11 +2657,13 @@ export function stepCursorAndCreatures(
     }
   } else if (cursor.mode === 'windowGrab') {
     const app = world.apps.find((a) => a.id === cursor.targetAppId);
-    if (!app || app.status !== 'open') {
+    if (!app || app.status !== 'open' || app.isMaximized || app.maximizeProgress > 0.1) {
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
       cursor.mode = 'stalk';
-      cursor.decisionCooldown = 0.4;
+      cursor.windowCooldown = Math.max(cursor.windowCooldown, 1.5);
+      cursor.decisionCooldown = 0.45;
+      cursor.modeTimer = 0;
     } else {
       const gripX = app.currentRect.x + app.currentRect.width * 0.5;
       const gripY = app.currentRect.y + WINDOW_TITLEBAR_HEIGHT * 0.5;
@@ -2639,12 +2677,15 @@ export function stepCursorAndCreatures(
       }
       if (dist < 24) {
         const edgeCheck = isPlayerNearWindowEdgeTrap(world, player);
-        if (!edgeCheck.nearEdge) {
+        if (!edgeCheck.nearEdge || player.insideWindowId === app.id) {
           cursor.visual = 'pointer';
           cursor.grabReachProgress = 0;
           cursor.mode = 'stalk';
+          cursor.windowCooldown = Math.max(cursor.windowCooldown, 1.4);
           cursor.decisionCooldown = 0.5;
+          cursor.modeTimer = 0;
         } else {
+          bringWindowToFront(world, app.id);
           cursor.smashDirection = edgeCheck.edgeSide;
           cursor.smashCount = 0;
           cursor.smashMaxRepeats = 3;
@@ -2655,21 +2696,32 @@ export function stepCursorAndCreatures(
           cursor.modeTimer = 0;
           addClickRipple(cursor, gripX, gripY, app.accent);
         }
-      } else if (cursor.modeTimer > 2.2) {
+      } else if (cursor.modeTimer > 1.8) {
         cursor.visual = 'pointer';
         cursor.grabReachProgress = 0;
         cursor.mode = 'stalk';
+        cursor.windowCooldown = Math.max(cursor.windowCooldown, 1.8);
         cursor.decisionCooldown = 0.5;
+        cursor.modeTimer = 0;
       }
     }
   } else if (cursor.mode === 'windowSmash') {
     cursor.visual = 'grab';
     cursor.grabReachProgress = 1;
     const app = world.apps.find((a) => a.id === cursor.targetAppId);
-    if (!app || app.status !== 'open') {
+    if (
+      !app ||
+      app.status !== 'open' ||
+      app.isMaximized ||
+      app.maximizeProgress > 0.1 ||
+      player.insideWindowId === app.id
+    ) {
       cursor.mode = 'stalk';
       cursor.visual = 'pointer';
-      cursor.decisionCooldown = 0.4;
+      cursor.grabReachProgress = 0;
+      cursor.windowCooldown = Math.max(cursor.windowCooldown, 2.0);
+      cursor.decisionCooldown = 0.5;
+      cursor.modeTimer = 0;
     } else {
       const r = app.currentRect;
       const dir = cursor.smashDirection;
@@ -2685,7 +2737,7 @@ export function stepCursorAndCreatures(
       const desiredX =
         dir === -1
           ? Math.max(minLeftX, pPelvis.x - 42)
-          : Math.min(maxRightEdgeX - r.width, pPelvis.x - r.width + 42);
+          : Math.min(Math.max(10, maxRightEdgeX - r.width), pPelvis.x - r.width + 42);
       const desiredY = clamp(
         pPelvis.y - r.height * 0.52,
         10,
@@ -2696,7 +2748,7 @@ export function stepCursorAndCreatures(
       cursor.x = app.currentRect.x + app.currentRect.width * 0.5;
       cursor.y = app.currentRect.y + WINDOW_TITLEBAR_HEIGHT * 0.5;
 
-      resolveStickmanWorldNow(player, world, clampedDt);
+      resolveStickmanWorldNow(player, world, clampedDt, { appId: app.id, dir });
 
       const nr = app.currentRect;
       const vertAligned =
@@ -2733,9 +2785,9 @@ export function stepCursorAndCreatures(
         cursor.modeTimer = 0;
       } else if (
         cursor.modeTimer > 1.35 ||
-        (Math.abs(moveRes.dx) < 0.2 && cursor.modeTimer > 0.32)
+        (Math.abs(moveRes.dx) < 0.2 && Math.abs(moveRes.dy) < 0.2 && cursor.modeTimer > 0.32)
       ) {
-        if (isPinnedAtEdge && cursor.smashCount < cursor.smashMaxRepeats) {
+        if (isPinnedAtEdge && vertAligned && cursor.smashCount < cursor.smashMaxRepeats) {
           cursor.mode = 'windowWindup';
           cursor.modeTimer = 0;
         } else {
@@ -2744,6 +2796,7 @@ export function stepCursorAndCreatures(
           cursor.grabReachProgress = 0;
           cursor.windowCooldown = 3.2;
           cursor.decisionCooldown = 0.85;
+          cursor.modeTimer = 0;
         }
       }
     }
@@ -2751,11 +2804,19 @@ export function stepCursorAndCreatures(
     cursor.visual = 'grab';
     cursor.grabReachProgress = 1;
     const app = world.apps.find((a) => a.id === cursor.targetAppId);
-    if (!app || app.status !== 'open') {
+    if (
+      !app ||
+      app.status !== 'open' ||
+      app.isMaximized ||
+      app.maximizeProgress > 0.1 ||
+      player.insideWindowId === app.id
+    ) {
       cursor.mode = 'stalk';
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
+      cursor.windowCooldown = Math.max(cursor.windowCooldown, 2.0);
       cursor.decisionCooldown = 0.4;
+      cursor.modeTimer = 0;
     } else {
       const r = app.currentRect;
       const pullBackX = r.x - cursor.smashDirection * 115;
@@ -2787,10 +2848,19 @@ export function stepCursorAndCreatures(
   } else if (cursor.mode === 'clearPaintBlocker') {
     const paint = world.apps.find((a) => a.id === 'paint');
     const blocker = world.apps.find((a) => a.id === cursor.targetAppId);
-    if (!paint || paint.status !== 'open' || !blocker || blocker.status !== 'open') {
-      cursor.mode = 'drawMoveToPaint';
-      cursor.targetAppId = 'paint';
+    if (
+      !paint ||
+      paint.status !== 'open' ||
+      !blocker ||
+      blocker.status !== 'open' ||
+      blocker.isMaximized ||
+      blocker.maximizeProgress > 0.1
+    ) {
+      cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
+      cursor.windowCooldown = Math.max(cursor.windowCooldown, 2.0);
+      cursor.mode = paint && paint.status === 'open' ? 'drawMoveToPaint' : 'stalk';
+      cursor.targetAppId = 'paint';
       cursor.modeTimer = 0;
     } else {
       const pr = paint.currentRect;
@@ -2801,7 +2871,7 @@ export function stepCursorAndCreatures(
         br.y < pr.y + pr.height + 12 &&
         br.y + br.height > pr.y - 12;
 
-      if (!stillOverlaps || cursor.modeTimer > 1.6) {
+      if (!stillOverlaps) {
         cursor.visual = 'pointer';
         cursor.grabReachProgress = 0;
         cursor.mode = 'drawMoveToPaint';
@@ -2820,23 +2890,59 @@ export function stepCursorAndCreatures(
             cursor.grabReachProgress = 0;
           }
           steerCursorToward(cursor, gripX, gripY, world, clampedDt, 880, 3800);
+          if (cursor.modeTimer > 1.3) {
+            cursor.visual = 'pointer';
+            cursor.grabReachProgress = 0;
+            cursor.windowCooldown = Math.max(cursor.windowCooldown, 2.5);
+            bringWindowToFront(world, 'paint');
+            cursor.mode = 'drawMoveToPaint';
+            cursor.targetAppId = 'paint';
+            cursor.modeTimer = 0;
+          }
         } else {
           if (cursor.visual !== 'grab' || (cursor.grabReachProgress ?? 0) < 0.95) {
             cursor.visual = 'grab';
             cursor.grabReachProgress = 1;
             addClickRipple(cursor, gripX, gripY, blocker.accent);
           }
-          // Drag blocker to whichever side of Paint has more free space
-          const spaceLeft = pr.x;
-          const spaceRight = world.width - (pr.x + pr.width);
-          const targetX =
-            spaceLeft >= spaceRight
-              ? Math.max(12, pr.x - br.width - 24)
-              : Math.min(world.width - br.width - 12, pr.x + pr.width + 24);
-          moveWindowByCursor(world, blocker.id, targetX, br.y, clampedDt, 760);
+          // Pick a reachable target on desktop that actually clears Paint (left, right, above, or below)
+          const minBx = 12;
+          const maxBx = Math.max(12, world.width - br.width - 12);
+          const minBy = 12;
+          const maxBy = Math.max(12, world.height - TASKBAR_HEIGHT - br.height - 12);
+          const candidates = [
+            { x: clamp(pr.x - br.width - 20, minBx, maxBx), y: clamp(br.y, minBy, maxBy) },
+            { x: clamp(pr.x + pr.width + 20, minBx, maxBx), y: clamp(br.y, minBy, maxBy) },
+            { x: clamp(br.x, minBx, maxBx), y: clamp(pr.y - br.height - 20, minBy, maxBy) },
+            { x: clamp(br.x, minBx, maxBx), y: clamp(pr.y + pr.height + 20, minBy, maxBy) },
+          ];
+          const clearCand =
+            candidates.find(
+              (c) =>
+                c.x >= pr.x + pr.width + 12 ||
+                c.x + br.width <= pr.x - 12 ||
+                c.y >= pr.y + pr.height + 12 ||
+                c.y + br.height <= pr.y - 12
+            ) ?? candidates[0];
+
+          const moveRes = moveWindowByCursor(world, blocker.id, clearCand.x, clearCand.y, clampedDt, 760);
           cursor.x = blocker.currentRect.x + blocker.currentRect.width * 0.5;
           cursor.y = blocker.currentRect.y + WINDOW_TITLEBAR_HEIGHT * 0.5;
           resolveStickmanWorldNow(player, world, clampedDt);
+
+          const blockedDrag =
+            Math.abs(moveRes.dx) < 0.15 &&
+            Math.abs(moveRes.dy) < 0.15 &&
+            cursor.modeTimer > 0.35;
+          if (cursor.modeTimer > 1.35 || blockedDrag) {
+            cursor.visual = 'pointer';
+            cursor.grabReachProgress = 0;
+            cursor.windowCooldown = Math.max(cursor.windowCooldown, 2.8);
+            bringWindowToFront(world, 'paint');
+            cursor.mode = 'drawMoveToPaint';
+            cursor.targetAppId = 'paint';
+            cursor.modeTimer = 0;
+          }
         }
       }
     }
@@ -2866,8 +2972,10 @@ export function stepCursorAndCreatures(
       cursor.modeTimer = 0;
     } else if (paint.status === 'open') {
       const pr = paint.currentRect;
-      const blocker = world.apps.find((other) => {
-        if (other.id === 'paint' || other.status !== 'open') return false;
+      const appsTopFirst = getAppsInZOrder(world, true);
+      const paintZIndex = appsTopFirst.findIndex((a) => a.id === 'paint');
+      const occludingApps = appsTopFirst.filter((other, zi) => {
+        if (other.id === 'paint' || other.status !== 'open' || zi >= paintZIndex) return false;
         const br = other.currentRect;
         return (
           br.x < pr.x + pr.width + 8 &&
@@ -2876,13 +2984,21 @@ export function stepCursorAndCreatures(
           br.y + br.height > pr.y - 8
         );
       });
-      if (blocker) {
+      const draggableBlocker =
+        cursor.windowCooldown <= 0
+          ? occludingApps.find((o) => !o.isMaximized && o.maximizeProgress <= 0.1)
+          : undefined;
+      if (draggableBlocker) {
         cursor.mode = 'clearPaintBlocker';
-        cursor.targetAppId = blocker.id;
+        cursor.targetAppId = draggableBlocker.id;
         cursor.visual = 'pointer';
         cursor.grabReachProgress = 0;
         cursor.modeTimer = 0;
       } else {
+        if (occludingApps.length > 0) {
+          // If an immovable/maximized window or cooldown-skipped blocker covers Paint, bring Paint to front cleanly
+          bringWindowToFront(world, 'paint');
+        }
         cursor.visual = 'pen';
         cursor.grabReachProgress = 0;
         const { cx, cy } = getPaintCanvasCenter(paint);
@@ -3233,13 +3349,14 @@ export function stepCursorAndCreatures(
       }
     }
 
-    // Drop again if the window beneath a resting sword moved away or closed
+    // Drop again if the window beneath a resting sword moved away, closed, or became occluded
     if (sw.grounded && sw.y < floorY - 8) {
       const stillSupported = solidRects.some(
         (rect) =>
           sw.x >= rect.x + 4 &&
           sw.x <= rect.x + rect.width - 4 &&
-          Math.abs(sw.y - (rect.y - 4)) <= 10
+          Math.abs(sw.y - (rect.y - 4)) <= 10 &&
+          (!rect.appId || !isRectPointOccludedInSolids(solidRects, rect, sw.x, rect.y))
       );
       if (!stillSupported) {
         sw.grounded = false;
@@ -3428,14 +3545,15 @@ export function stepCursorAndCreatures(
         }
       }
 
-      // Thrown sword (both Grab/Throw and Attack, even after bouncing!) touching ANY open/opening window's Close (X) button closes it normally
+      // Thrown sword (both Grab/Throw and Attack, even after bouncing!) touching topmost visible window's Close (X) button closes it normally
       if (sw.thrownByPlayer) {
         let closedWindow = false;
-        for (const app of world.apps) {
+        for (const app of getAppsInZOrder(world, true)) {
           if (app.status !== 'open' && app.status !== 'opening') continue;
           const cb = app.closeButtonRect;
           const closeX = cb.width > 0 ? cb.x + cb.width * 0.5 : app.currentRect.x + app.currentRect.width - 15;
           const closeY = cb.height > 0 ? cb.y + cb.height * 0.5 : app.currentRect.y + 13;
+          if (isPointOccludedByFrontWindow(world, app.id, closeX, closeY)) continue;
           const dirSign = sw.vx >= 0 ? 1 : -1;
           const tipX = sw.x + dirSign * (sw.length * 0.4);
           const distCenter = Math.hypot(sw.x - closeX, sw.y - closeY);
@@ -3644,10 +3762,14 @@ export function stepCursorAndCreatures(
         }
       }
 
-      // Grab/Throw swords collide with windows & barriers; Attack-thrown swords ignore/bypass them completely
+      // Grab/Throw swords collide with topmost visible windows & barriers; Attack-thrown swords ignore/bypass them completely
       if (!bypassBarriers) {
-        for (const rect of solidRects) {
+        for (let ri = solidRects.length - 1; ri >= 0; ri--) {
+          const rect = solidRects[ri];
           if (sw.originWindowId && rect.appId === sw.originWindowId) {
+            continue;
+          }
+          if (rect.appId && isRectPointOccludedInSolids(solidRects, rect, sw.x, sw.y)) {
             continue;
           }
           if (

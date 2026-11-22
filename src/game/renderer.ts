@@ -1,4 +1,4 @@
-import { getActiveBrowserTab, WINDOW_TITLEBAR_HEIGHT } from './desktopState';
+import { getActiveBrowserTab, getAppsInZOrder, WINDOW_TITLEBAR_HEIGHT } from './desktopState';
 import {
   AppId,
   CursorEnemyState,
@@ -577,7 +577,7 @@ export function renderWindowsLayered(
     player.points.head,
   ];
 
-  for (const app of world.apps) {
+  for (const app of getAppsInZOrder(world, false)) {
     if (app.animProgress <= 0.01) continue;
     const r = app.currentRect;
     if (r.width < 24 || r.height < 24) continue;

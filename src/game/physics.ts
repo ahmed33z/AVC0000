@@ -5,6 +5,8 @@ import {
 } from './characterState';
 import {
   getActiveSolidRects,
+  isPointOccludedByFrontWindow,
+  isRectPointOccludedInSolids,
   SolidBarrierRect,
   TASKBAR_HEIGHT,
 } from './desktopState';
@@ -499,8 +501,7 @@ export function resolvePointAgainstRect(
 
 function resolveSegmentMidpointsAgainstRects(
   stickman: Stickman,
-  solidRects: SolidBarrierRect[],
-  solidWindowSides = false
+  solidRects: SolidBarrierRect[]
 ): void {
   const pts = stickman.points;
   const reach = stickman.interactReach;
@@ -525,9 +526,8 @@ function resolveSegmentMidpointsAgainstRects(
     const r = 3.5;
 
     for (const rect of solidRects) {
-      // Windows are navigable 2D layers (Rule A); only Start Menu or explicit Cursor smash keeps solid rect midpoints.
-      // While grabbed by Cursor, bypass all window barriers so windows cannot snag or trap the player.
-      if (rect.appId && (!solidWindowSides || stickman.cursorGrabbed)) {
+      // Desktop windows are always enterable/traversable 2D layers and never solidify into closed boxes.
+      if (rect.appId) {
         continue;
       }
       if (
@@ -582,10 +582,10 @@ export function solveStickmanCollisions(
   worldHeight: number,
   solidRects: SolidBarrierRect[],
   groundFriction = 0.99,
-  options?: { moveDir?: number; solidWindowSides?: boolean }
+  options?: { moveDir?: number; leadingCrushEdge?: { appId: AppId; dir: -1 | 1 } }
 ): CollisionInfo {
   const floorY = worldHeight - TASKBAR_HEIGHT;
-  const solidWindowSides = options?.solidWindowSides ?? false;
+  const leadingCrushEdge = options?.leadingCrushEdge;
   const moveDir = options?.moveDir ?? 0;
 
   const info: CollisionInfo = {
@@ -609,7 +609,7 @@ export function solveStickmanCollisions(
     hitCeiling: false,
   };
 
-  resolveSegmentMidpointsAgainstRects(stickman, solidRects, solidWindowSides);
+  resolveSegmentMidpointsAgainstRects(stickman, solidRects);
 
   const reach = stickman.interactReach;
   const footReachKey: StickPointKey | null =
@@ -632,6 +632,42 @@ export function solveStickmanCollisions(
     Boolean(stickman.hangState?.active) ||
     stickman.hangPullUpTimer > 0 ||
     stickman.wallClingSide !== 0;
+
+  // Allow full headroom to climb onto and stand normally atop windows placed close to the top screen edge
+  let effectiveCeilingY = SCREEN_MARGIN;
+  if (stickman.risingLaunchTimer <= 0 && !stickman.cursorGrabbed) {
+    const pxNow = stickman.points.pelvis.x;
+    const pyNow = stickman.points.pelvis.y;
+    for (const rect of solidRects) {
+      if (!rect.appId || rect.y >= 105 || rect.width <= 40 || rect.height <= 24) continue;
+      const sampleX = clamp(pxNow, rect.x + 2, rect.x + rect.width - 2);
+      if (isRectPointOccludedInSolids(solidRects, rect, sampleX, rect.y)) continue;
+      const standingOnThisTop =
+        stickman.standingSurface?.appId === rect.appId &&
+        stickman.standingSurface.kind === 'top';
+      const climbingThisTop =
+        stickman.ledgeClimbTimer > 0 && Math.abs(stickman.ledgeClimbTopY - rect.y) < 4;
+      const pullingOntoThisTop =
+        stickman.hangPullUpTimer > 0 &&
+        stickman.hangPullUpAppId === rect.appId &&
+        stickman.hangPullUpKind === 'top';
+      const clingingThisTop =
+        stickman.wallClingSide !== 0 &&
+        stickman.wallTopY > 0 &&
+        Math.abs(stickman.wallTopY - rect.y) < 4;
+      const jumpingAboveThisWindow =
+        pxNow >= rect.x - 42 && pxNow <= rect.x + rect.width + 42 && pyNow <= rect.y + 84;
+      if (
+        standingOnThisTop ||
+        climbingThisTop ||
+        pullingOntoThisTop ||
+        clingingThisTop ||
+        jumpingAboveThisWindow
+      ) {
+        effectiveCeilingY = Math.min(effectiveCeilingY, rect.y - 84);
+      }
+    }
+  }
 
   const keys = Object.keys(stickman.points) as StickPointKey[];
   for (const key of keys) {
@@ -669,8 +705,8 @@ export function solveStickmanCollisions(
         continue;
       }
 
-      // Start Menu or Cursor smash keeps full solid-rect physics
-      if (!rect.appId || solidWindowSides) {
+      // Start Menu keeps full solid-rect physics; desktop windows never turn into solid boxes
+      if (!rect.appId) {
         const res = resolvePointAgainstRect(pt, rect, groundFriction);
         const onTopBand =
           pt.x >= rect.x - 4 &&
@@ -682,11 +718,6 @@ export function solveStickmanCollisions(
           info.grounded = true;
           info.standingOnWindow = true;
           info.groundSurfaceY = Math.min(info.groundSurfaceY, rect.y);
-          if (rect.appId) {
-            info.standingWindowId = rect.appId;
-            info.standingSurfaceKind = 'top';
-            info.standingSurfaceY = rect.y;
-          }
         }
 
         if (rect.risingVelocityY < -40 && (res.hitTop || res.hitLeft || res.hitRight)) {
@@ -702,11 +733,6 @@ export function solveStickmanCollisions(
         ) {
           info.touchingLeftWall = true;
           info.leftWallX = rect.x + rect.width;
-          if (rect.appId) {
-            info.hitLeftAppId = rect.appId;
-            info.hitLeftEdgeX = rect.x + rect.width;
-            info.leftWallTopY = rect.y;
-          }
         }
         if (
           (res.hitLeft || (inVertSpan && Math.abs(pt.x - (rect.x - r)) <= 3)) &&
@@ -714,13 +740,34 @@ export function solveStickmanCollisions(
         ) {
           info.touchingRightWall = true;
           info.rightWallX = rect.x;
-          if (rect.appId) {
-            info.hitRightAppId = rect.appId;
-            info.hitRightEdgeX = rect.x;
-            info.rightWallTopY = rect.y;
-          }
         }
         continue;
+      }
+
+      // During an active Cursor edge-smash on this window, only its leading exterior edge pushes an outside target
+      // (never solidifies the window box, never blocks top/bottom/entry, and never ejects anyone inside).
+      if (
+        leadingCrushEdge &&
+        leadingCrushEdge.appId === rect.appId &&
+        stickman.insideWindowId !== rect.appId &&
+        !stickman.cursorGrabbed
+      ) {
+        const inVertSpan = pt.y > rect.y - 4 && pt.y < rect.y + rect.height - 4;
+        if (inVertSpan) {
+          if (leadingCrushEdge.dir === -1 && pelvisRefX <= rect.x + 14) {
+            if (pt.x > rect.x - r && pt.x < rect.x + 38) {
+              const vx = pt.x - pt.prevX;
+              pt.x = rect.x - r;
+              if (vx > 0) pt.prevX = pt.x;
+            }
+          } else if (leadingCrushEdge.dir === 1 && pelvisRefX >= rect.x + rect.width - 14) {
+            if (pt.x < rect.x + rect.width + r && pt.x > rect.x + rect.width - 38) {
+              const vx = pt.x - pt.prevX;
+              pt.x = rect.x + rect.width + r;
+              if (vx < 0) pt.prevX = pt.x;
+            }
+          }
+        }
       }
 
       // Layered Window Surfaces: Top Surface ('top') + usable Inner Floor ('inner')
@@ -743,6 +790,9 @@ export function solveStickmanCollisions(
           }
           const withinX = pt.x >= rect.x - 4 && pt.x <= rect.x + rect.width + 4;
           if (!withinX) continue;
+          if (isRectPointOccludedInSolids(solidRects, rect, pt.x, surf.surfaceY)) {
+            continue;
+          }
 
           if (key === 'lFoot' || key === 'rFoot') {
             const targetFootY = surf.surfaceY - r;
@@ -798,15 +848,26 @@ export function solveStickmanCollisions(
         }
       }
 
-      // Outer Side Edges: ONLY solid when airborne and moving toward the outer edge (for Wall-Cling / Wall-Jump)
-      if (allowAirWindowWall) {
+      // Outer Side Edges: ONLY solid in upper/mid outer wall-cling band when approaching from outside.
+      // Lower side doorway (toward inner floor) and already-inside actors traverse window sides freely.
+      const isDroppingFromWindow =
+        stickman.hangDropAnimTimer > 0 ||
+        (stickman.dropThroughTimer > 0 && stickman.dropThroughAppId === rect.appId);
+      const isInsideThisWindow = stickman.insideWindowId === rect.appId;
+      const doorwayTopY =
+        rect.y + Math.min(rect.height * 0.54, Math.max(112, rect.height - 126));
+      const inUpperOuterBand =
+        stickman.wallClingSide !== 0 || stickman.points.pelvis.y < doorwayTopY;
+      if (allowAirWindowWall && !isDroppingFromWindow && !isInsideThisWindow && inUpperOuterBand) {
         const inVertSpan = pt.y > rect.y - 4 && pt.y < rect.y + rect.height - 6;
         if (inVertSpan) {
           const checkLeftOuter =
-            stickman.wallClingSide === 1 || (moveDir === 1 && pelvisRefX <= rect.x + 12);
+            (stickman.wallClingSide === 1 || (moveDir === 1 && pelvisRefX <= rect.x + 2)) &&
+            !isRectPointOccludedInSolids(solidRects, rect, rect.x, pt.y, 2);
           const checkRightOuter =
-            stickman.wallClingSide === -1 ||
-            (moveDir === -1 && pelvisRefX >= rect.x + rect.width - 12);
+            (stickman.wallClingSide === -1 ||
+              (moveDir === -1 && pelvisRefX >= rect.x + rect.width - 2)) &&
+            !isRectPointOccludedInSolids(solidRects, rect, rect.x + rect.width, pt.y, 2);
 
           if (checkLeftOuter && pt.x > rect.x - r && pt.x < rect.x + 18) {
             const vx = pt.x - pt.prevX;
@@ -888,13 +949,18 @@ export function solveStickmanCollisions(
         info.rightWallX = worldWidth - SCREEN_MARGIN;
       }
     }
-    if (pt.y <= SCREEN_MARGIN + r) {
+    if (pt.y <= effectiveCeilingY + r) {
       const vy = pt.y - pt.prevY;
-      pt.y = SCREEN_MARGIN + r;
-      if (vy < 0) {
-        pt.prevY = pt.y;
-        if (key === 'head' || key === 'neck' || key === 'chest') {
-          info.hitCeiling = true;
+      if (effectiveCeilingY < SCREEN_MARGIN || stickman.risingLaunchTimer > 0 || vy < 0) {
+        pt.y = effectiveCeilingY + r;
+        if (vy < 0) {
+          pt.prevY = pt.y;
+          if (
+            effectiveCeilingY === SCREEN_MARGIN &&
+            (key === 'head' || key === 'neck' || key === 'chest')
+          ) {
+            info.hitCeiling = true;
+          }
         }
       }
     }
@@ -1055,7 +1121,8 @@ export function launchStickmanWithVelocity(
 export function resolveStickmanWorldNow(
   stickman: Stickman,
   world: DesktopWorld,
-  dt: number
+  dt: number,
+  leadingCrushEdge?: { appId: AppId; dir: -1 | 1 }
 ): CollisionInfo {
   const solidRects = getActiveSolidRects(world, dt);
   let info: CollisionInfo = {
@@ -1081,7 +1148,7 @@ export function resolveStickmanWorldNow(
   for (let i = 0; i < 3; i++) {
     solveConstraints(stickman, i % 2 === 1);
     info = solveStickmanCollisions(stickman, world.width, world.height, solidRects, 0.92, {
-      solidWindowSides: !stickman.cursorGrabbed,
+      leadingCrushEdge,
     });
   }
   return info;
@@ -1121,6 +1188,9 @@ function hasWallStillBeside(
   for (const rect of solidRects) {
     const edge = side === -1 ? rect.x + rect.width : rect.x;
     if (Math.abs(edge - wallEdgeX) <= 10) {
+      if (rect.appId && isRectPointOccludedInSolids(solidRects, rect, edge, pts.pelvis.y, 2)) {
+        continue;
+      }
       if (bodyBottom > rect.y + 2 && bodyTop < rect.y + rect.height - 4) {
         return true;
       }
@@ -1139,6 +1209,9 @@ function getWallTopYBeside(
   for (const rect of solidRects) {
     const edge = side === -1 ? rect.x + rect.width : rect.x;
     if (Math.abs(edge - wallEdgeX) <= 12) {
+      if (rect.appId && isRectPointOccludedInSolids(solidRects, rect, edge, pelvisY, 2)) {
+        continue;
+      }
       if (pelvisY + 24 >= rect.y && pelvisY - 48 <= rect.y + rect.height) {
         if (bestTopY === 0 || rect.y < bestTopY) {
           bestTopY = rect.y;
@@ -1568,7 +1641,7 @@ export function stepStickmanPhysics(
       stickman.standingSurface.appId,
       stickman.standingSurface.kind
     );
-    if (surf) {
+    if (surf && !isPointOccludedByFrontWindow(world, surf.appId, stickman.points.pelvis.x, surf.surfaceY)) {
       const anchorX = clamp(stickman.points.pelvis.x, surf.minX, surf.maxX);
       stickman.hangState = {
         active: true,
@@ -2363,7 +2436,7 @@ export function stepStickmanPhysics(
       events.jumped = true;
     } else if (stickman.wallClingSide !== 0) {
       const side = stickman.wallClingSide as -1 | 1;
-      if (stickman.wallNearLedge && stickman.wallTopY > SCREEN_MARGIN + 20 && moveDir === side) {
+      if (stickman.wallNearLedge && stickman.wallTopY > 0 && moveDir === side) {
         // Jump + move toward barrier while near top surface: climb smoothly onto the top surface
         stickman.ledgeClimbTimer = 0.58;
         stickman.ledgeClimbDuration = 0.58;
@@ -3932,6 +4005,9 @@ export function stepStickmanPhysics(
         ) {
           continue;
         }
+        if (isPointOccludedByFrontWindow(world, s.appId, pts.pelvis.x, s.surfaceY)) {
+          continue;
+        }
         if (footY <= s.surfaceY + 3) continue; // Feet already cleared surface -> lands on top
         // While still rising quickly, only catch if feet won't clear surfaceY at remaining jump velocity
         if (postAirVy < -140 && footY <= s.surfaceY + 26) continue;
@@ -4058,7 +4134,7 @@ export function stepStickmanPhysics(
       if (stickman.wallClingSide !== 0) {
         const side = stickman.wallClingSide as -1 | 1;
         const nearTop =
-          stickman.wallTopY > SCREEN_MARGIN + 20 &&
+          stickman.wallTopY > 0 &&
           pts.head.y <= stickman.wallTopY + 36 &&
           pts.pelvis.y >= stickman.wallTopY - 14;
         stickman.wallNearLedge = nearTop;

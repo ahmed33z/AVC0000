@@ -6,8 +6,10 @@ import { soundEngine } from './game/audio';
 import { CHARACTER_ORDER } from './game/characterState';
 import { triggerContextMenuOption } from './game/cursorAi';
 import {
+  bringWindowToFront,
   closeAppFromStickman,
   closeContextMenu,
+  getAppsInZOrder,
   handleBrowserPointClick,
   layoutDesktopWorld,
   minimizeAppFromStickman,
@@ -363,9 +365,9 @@ export default function App() {
         return;
       }
 
-      // Check open windows' titlebar buttons (topmost in render order first = reverse array)
-      for (let i = world.apps.length - 1; i >= 0; i--) {
-        const app = world.apps[i];
+      // Check open windows in topmost-first Z-order (occluded background windows cannot be clicked through)
+      const appsTopToBottom = getAppsInZOrder(world, true);
+      for (const app of appsTopToBottom) {
         if (app.status !== 'open' || app.animProgress < 0.5) continue;
         if (pointInRect(pt.x, pt.y, app.closeButtonRect, 2)) {
           if (closeAppFromStickman(world, app.id)) {
@@ -385,12 +387,13 @@ export default function App() {
           }
           return;
         }
-      }
-
-      // Check interactive Browser window controls (tabs, nav, refresh, quick-links)
-      if (handleBrowserPointClick(world, pt.x, pt.y)) {
-        soundEngine.play('startToggle');
-        return;
+        if (pointInRect(pt.x, pt.y, app.currentRect, 0)) {
+          bringWindowToFront(world, app.id);
+          if (app.id === 'browser' && handleBrowserPointClick(world, pt.x, pt.y)) {
+            soundEngine.play('startToggle');
+          }
+          return;
+        }
       }
 
       // Toggle taskbar Wi-Fi connection icon for online/offline testing

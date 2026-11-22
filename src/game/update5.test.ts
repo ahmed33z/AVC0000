@@ -62,8 +62,8 @@ function createAwakeSwordsman(
 
 test('New Req 1: Slowed hang/climb/drop transitions & rapid Jump mashing cannot chain-climb stacked windows instantly', () => {
   const world = createDesktopWorld(1440, 900);
-  openAppFromStickman(world, 'paint');
   openAppFromStickman(world, 'browser');
+  openAppFromStickman(world, 'paint');
   for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
 
   const paint = world.apps.find((a) => a.id === 'paint')!;

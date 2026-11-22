@@ -409,6 +409,7 @@ export interface DesktopWorld {
   height: number;
   taskbarHeight: number;
   apps: TaskbarApp[];
+  windowOrder: AppId[];
   startMenu: StartMenuState;
   systemMetrics: SystemMetricsState;
   contextMenu: ContextMenuState;

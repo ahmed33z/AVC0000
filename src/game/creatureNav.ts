@@ -1,4 +1,4 @@
-import { SolidBarrierRect } from './desktopState';
+import { isRectPointOccludedInSolids, SolidBarrierRect } from './desktopState';
 import { AppId, DrawnCreatureState } from './types';
 import { INNER_FLOOR_INSET, isInnerFloorUsable, WindowSurfaceKind } from './windowLayers';
 
@@ -110,13 +110,15 @@ function isTakeoffClearOfCeilings(
 function findSupportingSurfaceIndex(
   x: number,
   feetY: number,
-  surfaces: NavSurface[]
+  surfaces: NavSurface[],
+  solidRects: SolidBarrierRect[]
 ): number {
   let bestIdx = 0;
   let bestDist = Infinity;
   for (let i = 0; i < surfaces.length; i++) {
     const s = surfaces[i];
     if (x < s.minX - 18 || x > s.maxX + 18) continue;
+    if (s.rect && isRectPointOccludedInSolids(solidRects, s.rect, x, s.y)) continue;
     const dy = Math.abs(feetY - s.y);
     if (dy <= 16 && dy < bestDist) {
       bestDist = dy;
@@ -131,6 +133,7 @@ function findSupportingSurfaceIndex(
   for (let i = 0; i < surfaces.length; i++) {
     const s = surfaces[i];
     if (x < s.minX - 18 || x > s.maxX + 18) continue;
+    if (s.rect && isRectPointOccludedInSolids(solidRects, s.rect, x, s.y)) continue;
     if (s.y >= feetY - 8 && s.y < belowY) {
       belowY = s.y;
       belowIdx = i;
@@ -169,8 +172,8 @@ export function planCreatureRoute(
   solidRects: SolidBarrierRect[],
   worldWidth: number
 ): CreatureNavDecision {
-  const startIdx = findSupportingSurfaceIndex(creatureX, creatureFeetY, surfaces);
-  const goalIdx = findSupportingSurfaceIndex(targetX, targetFeetY, surfaces);
+  const startIdx = findSupportingSurfaceIndex(creatureX, creatureFeetY, surfaces, solidRects);
+  const goalIdx = findSupportingSurfaceIndex(targetX, targetFeetY, surfaces, solidRects);
   const startSurf = surfaces[startIdx];
   const goalSurf = surfaces[goalIdx];
   const floorY = surfaces[0]?.y ?? creatureFeetY;
@@ -207,11 +210,13 @@ export function planCreatureRoute(
         const takeoffOffset = isInnerTarget ? 26 : 36;
         const excludeTo = isInnerTarget ? b.appId : null;
         const extraInnerCost = isInnerTarget ? 110 : 0;
+        const minGap = isInnerTarget ? 4 : 14;
 
         // Left-side takeoff outside B's overhang
         const idealLeftTakeoff = b.rect.x - takeoffOffset;
         const leftTakeoff = clamp(idealLeftTakeoff, a.minX, a.maxX);
         const leftGap = b.rect.x - leftTakeoff;
+        const leftLandX = clamp(b.rect.x + 22, b.minX, b.maxX);
         const leftFloorOk =
           a.appId !== null ||
           i !== startIdx ||
@@ -221,15 +226,16 @@ export function planCreatureRoute(
           leftFloorOk &&
           leftTakeoff >= 20 &&
           leftTakeoff <= worldWidth - 20 &&
-          leftGap >= 14 &&
+          leftGap >= minGap &&
           leftGap <= 135 &&
+          !isRectPointOccludedInSolids(solidRects, b.rect, leftLandX, b.y) &&
           isTakeoffClearOfCeilings(leftTakeoff, a.y, b.y, solidRects, a.appId, excludeTo)
         ) {
           adj[i].push({
             toIndex: j,
             type: 'jump',
             takeoffX: leftTakeoff,
-            landX: clamp(b.rect.x + 22, b.minX, b.maxX),
+            landX: leftLandX,
             cost: 80 + rise * 0.6 + leftGap * 0.5 + extraInnerCost,
           });
         }
@@ -238,6 +244,7 @@ export function planCreatureRoute(
         const idealRightTakeoff = b.rect.x + b.rect.width + takeoffOffset;
         const rightTakeoff = clamp(idealRightTakeoff, a.minX, a.maxX);
         const rightGap = rightTakeoff - (b.rect.x + b.rect.width);
+        const rightLandX = clamp(b.rect.x + b.rect.width - 22, b.minX, b.maxX);
         const rightFloorOk =
           a.appId !== null ||
           i !== startIdx ||
@@ -247,15 +254,16 @@ export function planCreatureRoute(
           rightFloorOk &&
           rightTakeoff >= 20 &&
           rightTakeoff <= worldWidth - 20 &&
-          rightGap >= 14 &&
+          rightGap >= minGap &&
           rightGap <= 135 &&
+          !isRectPointOccludedInSolids(solidRects, b.rect, rightLandX, b.y) &&
           isTakeoffClearOfCeilings(rightTakeoff, a.y, b.y, solidRects, a.appId, excludeTo)
         ) {
           adj[i].push({
             toIndex: j,
             type: 'jump',
             takeoffX: rightTakeoff,
-            landX: clamp(b.rect.x + b.rect.width - 22, b.minX, b.maxX),
+            landX: rightLandX,
             cost: 80 + rise * 0.6 + rightGap * 0.5 + extraInnerCost,
           });
         }
@@ -268,39 +276,48 @@ export function planCreatureRoute(
         const canDropThrough =
           (a.kind === 'inner' && (targetUnderOverlap || goalIdx === j)) ||
           (a.kind === 'top' &&
-            ((b.appId === a.appId && b.kind === 'inner' && goalIdx === j) ||
-              targetUnderOverlap));
+            ((b.appId === a.appId && b.kind === 'inner') || targetUnderOverlap));
         if (overlapMax >= overlapMin + 8 && canDropThrough) {
           const preferredDropX = clamp(targetX, overlapMin, overlapMax);
-          adj[i].push({
-            toIndex: j,
-            type: 'dropThrough',
-            takeoffX: preferredDropX,
-            landX: preferredDropX,
-            cost: 28 + (b.y - a.y) * 0.18,
-          });
+          const landingVisible =
+            !b.rect || !isRectPointOccludedInSolids(solidRects, b.rect, preferredDropX, b.y);
+          if (landingVisible) {
+            adj[i].push({
+              toIndex: j,
+              type: 'dropThrough',
+              takeoffX: preferredDropX,
+              landX: preferredDropX,
+              cost: 28 + (b.y - a.y) * 0.18,
+            });
+          }
         }
 
         // 2. Walk off left or right edge of A onto lower surface B
         const dropLeftX = a.rect.x - 16;
         if (dropLeftX >= b.minX - 6 && dropLeftX <= b.maxX + 6 && dropLeftX >= 20) {
-          adj[i].push({
-            toIndex: j,
-            type: 'drop',
-            takeoffX: dropLeftX,
-            landX: clamp(dropLeftX, b.minX, b.maxX),
-            cost: 50 + (b.y - a.y) * 0.25,
-          });
+          const landLeftX = clamp(dropLeftX, b.minX, b.maxX);
+          if (!b.rect || !isRectPointOccludedInSolids(solidRects, b.rect, landLeftX, b.y)) {
+            adj[i].push({
+              toIndex: j,
+              type: 'drop',
+              takeoffX: dropLeftX,
+              landX: landLeftX,
+              cost: 50 + (b.y - a.y) * 0.25,
+            });
+          }
         }
         const dropRightX = a.rect.x + a.rect.width + 16;
         if (dropRightX >= b.minX - 6 && dropRightX <= b.maxX + 6 && dropRightX <= worldWidth - 20) {
-          adj[i].push({
-            toIndex: j,
-            type: 'drop',
-            takeoffX: dropRightX,
-            landX: clamp(dropRightX, b.minX, b.maxX),
-            cost: 50 + (b.y - a.y) * 0.25,
-          });
+          const landRightX = clamp(dropRightX, b.minX, b.maxX);
+          if (!b.rect || !isRectPointOccludedInSolids(solidRects, b.rect, landRightX, b.y)) {
+            adj[i].push({
+              toIndex: j,
+              type: 'drop',
+              takeoffX: dropRightX,
+              landX: landRightX,
+              cost: 50 + (b.y - a.y) * 0.25,
+            });
+          }
         }
       }
     }

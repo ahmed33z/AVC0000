@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  bringWindowToFront,
   createDesktopWorld,
   executeInteractTarget,
   getActiveBrowserTab,
@@ -10,6 +11,7 @@ import {
   stepDesktopWorld,
   TASKBAR_HEIGHT,
   toggleMaximizeAppFromStickman,
+  triggerStickmanInteractions,
   tryStartStickmanInteract,
 } from './desktopState';
 import {
@@ -447,5 +449,209 @@ test('Authentic Browser window supports interactive tabs, Back/Forward history, 
   assert.equal(handleBrowserPointClick(world, retryBtn.x + retryBtn.width * 0.5, retryBtn.y + retryBtn.height * 0.5), true);
   assert.equal(world.systemMetrics.wifiConnected, true);
 });
+
+test('Maximized and enlarged Browser windows allow full side entry/exit and top->inner->floor drop-through', () => {
+  const world = createDesktopWorld(1440, 900);
+  const floorY = world.height - TASKBAR_HEIGHT;
+  openAppFromStickman(world, 'browser');
+  for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
+  toggleMaximizeAppFromStickman(world, 'browser');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+
+  const browser = world.apps.find((a) => a.id === 'browser')!;
+  const maxRect = browser.currentRect;
+  const maxInnerY = maxRect.y + maxRect.height - 3;
+
+  // 1. Player outside left edge on desktop floor jumps RIGHT into maximized window -> enters freely & lands on inner floor
+  const jumperIn = createStickman('player', maxRect.x - 36, floorY);
+  let enteredMax = false;
+  for (let i = 0; i < 65; i++) {
+    const inp =
+      i === 2
+        ? { ...emptyInput(), right: true, jumpPressed: true, jumpHeld: true }
+        : { ...emptyInput(), right: true, jumpHeld: i >= 2 && i < 18 };
+    stepStickmanPhysics(jumperIn, world, inp, 1 / 60);
+    if (
+      jumperIn.grounded &&
+      jumperIn.standingSurface?.appId === 'browser' &&
+      jumperIn.standingSurface?.kind === 'inner'
+    ) {
+      enteredMax = true;
+      break;
+    }
+  }
+  assert.equal(enteredMax, true, 'Player jumping from desktop floor must enter maximized window side onto inner floor');
+  assert.equal(jumperIn.insideWindowId, 'browser');
+
+  // 2. Player inside maximized window walks OUT past the right side -> exits freely and lands on desktop floor
+  const exiter = createStickman('player', maxRect.x + maxRect.width - 32, maxInnerY);
+  for (let i = 0; i < 5; i++) stepStickmanPhysics(exiter, world, emptyInput(), 1 / 60);
+  assert.equal(exiter.standingSurface?.appId, 'browser');
+  let exitedWindowSide = false;
+  let landedDesktopFloor = false;
+  for (let i = 0; i < 70; i++) {
+    const pastSide = exiter.points.pelvis.x > maxRect.x + maxRect.width + 8;
+    if (pastSide) exitedWindowSide = true;
+    stepStickmanPhysics(exiter, world, pastSide ? emptyInput() : { ...emptyInput(), right: true }, 1 / 60);
+    if (exitedWindowSide && exiter.grounded && exiter.standingSurface === null) {
+      landedDesktopFloor = true;
+      break;
+    }
+  }
+  assert.equal(exitedWindowSide, true, 'Player must walk/exit freely past the side of maximized window');
+  assert.equal(landedDesktopFloor, true, 'Player exiting maximized window must land on desktop floor');
+  assert.equal(exiter.insideWindowId, null);
+
+  // 2b. Restore Browser to normal enlarged size and verify jumping IN from left side onto inner floor & walking OUT right side
+  toggleMaximizeAppFromStickman(world, 'browser');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+  const normRect = browser.currentRect;
+  const normInnerY = normRect.y + normRect.height - 3;
+  const sideJumper = createStickman('player', normRect.x - 36, normInnerY + 62);
+  sideJumper.grounded = false;
+  sideJumper.coyoteTimer = 0.12;
+  let enteredNormal = false;
+  for (let i = 0; i < 60; i++) {
+    const inp =
+      i === 0
+        ? { ...emptyInput(), right: true, jumpPressed: true, jumpHeld: true }
+        : { ...emptyInput(), right: true, jumpHeld: i < 14 };
+    stepStickmanPhysics(sideJumper, world, inp, 1 / 60);
+    if (
+      sideJumper.grounded &&
+      sideJumper.standingSurface?.appId === 'browser' &&
+      sideJumper.standingSurface?.kind === 'inner'
+    ) {
+      enteredNormal = true;
+      break;
+    }
+  }
+  assert.equal(enteredNormal, true, 'Player jumping into enlarged Browser side must enter onto inner floor');
+
+  let exitedNormal = false;
+  for (let i = 0; i < 120; i++) {
+    stepStickmanPhysics(sideJumper, world, { ...emptyInput(), right: true }, 1 / 60);
+    if (sideJumper.points.pelvis.x > normRect.x + normRect.width + 20 && sideJumper.standingSurface === null) {
+      exitedNormal = true;
+      break;
+    }
+  }
+  assert.equal(exitedNormal, true, 'Player walking out right side of enlarged Browser must exit freely');
+  toggleMaximizeAppFromStickman(world, 'browser');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+
+  // 3. Player on top of maximized window drops cleanly: top -> hang -> inner -> hang -> desktop floor
+  const dropper = createStickman('player', maxRect.x + maxRect.width * 0.5, maxRect.y);
+  for (let i = 0; i < 6; i++) stepStickmanPhysics(dropper, world, emptyInput(), 1 / 60);
+  assert.equal(dropper.standingSurface?.kind, 'top');
+
+  stepStickmanPhysics(dropper, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
+  for (let i = 0; i < 34; i++) stepStickmanPhysics(dropper, world, emptyInput(), 1 / 60);
+  assert.equal(dropper.hangState?.kind, 'top');
+
+  stepStickmanPhysics(dropper, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
+  for (let i = 0; i < 85; i++) stepStickmanPhysics(dropper, world, emptyInput(), 1 / 60);
+  assert.equal(dropper.grounded, true);
+  assert.equal(dropper.standingSurface?.kind, 'inner');
+
+  stepStickmanPhysics(dropper, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
+  for (let i = 0; i < 34; i++) stepStickmanPhysics(dropper, world, emptyInput(), 1 / 60);
+  assert.equal(dropper.hangState?.kind, 'inner');
+
+  stepStickmanPhysics(dropper, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
+  for (let i = 0; i < 45; i++) stepStickmanPhysics(dropper, world, emptyInput(), 1 / 60);
+  assert.equal(dropper.grounded, true);
+  assert.equal(dropper.standingSurface, null);
+  assert.equal(dropper.insideWindowId, null);
+});
+
+test('Overlapping windows enforce top-most Z-order only physics and button interaction', () => {
+  const world = createDesktopWorld(1440, 900);
+  const floorY = world.height - TASKBAR_HEIGHT;
+  openAppFromStickman(world, 'paint');
+  openAppFromStickman(world, 'browser');
+  for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
+
+  // Maximize Browser on top of Paint so Paint is occluded behind Browser
+  toggleMaximizeAppFromStickman(world, 'browser');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+
+  const paint = world.apps.find((a) => a.id === 'paint')!;
+  const browser = world.apps.find((a) => a.id === 'browser')!;
+  const paintTopCx = paint.currentRect.x + paint.currentRect.width * 0.5;
+  const browserInnerY = browser.currentRect.y + browser.currentRect.height - 3;
+
+  // 1. Falling inside Browser right above Paint's occluded top surface must pass through Paint and land on Browser's inner floor!
+  const player = createStickman('player', paintTopCx, paint.currentRect.y - 36);
+  player.grounded = false;
+  for (let i = 0; i < 80; i++) {
+    stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+  }
+  assert.equal(player.grounded, true);
+  assert.equal(player.standingSurface?.appId, 'browser', 'Occluded Paint surface behind Browser must NOT catch player');
+  assert.equal(player.standingSurface?.kind, 'inner');
+  assert.ok(Math.abs(player.standingSurface!.surfaceY - browserInnerY) < 2);
+
+  // 2. Trying to interact with Paint's occluded Close (X) button behind Browser must NOT close Paint
+  const cb = paint.closeButtonRect;
+  const buttonTester = createStickman('player', cb.x + cb.width * 0.5, cb.y + 38);
+  const occludedFeedback = triggerStickmanInteractions(world, buttonTester, true, false);
+  assert.equal(occludedFeedback.closedAppId, null, 'Occluded background Close button must NOT trigger');
+  assert.equal(paint.status, 'open');
+
+  // 3. Bringing Paint to the front reverses Z-order: now Paint's Close (X) and surfaces are top-most and active!
+  bringWindowToFront(world, 'paint');
+  const frontFeedback = triggerStickmanInteractions(world, buttonTester, true, false);
+  assert.equal(frontFeedback.closedAppId, 'paint', 'Frontmost Paint Close button must work once brought to front');
+
+  // Reopen Paint in front over Browser and verify player lands on Paint top now!
+  openAppFromStickman(world, 'paint');
+  for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
+  const p2 = createStickman('player', paintTopCx, paint.currentRect.y - 24);
+  p2.grounded = false;
+  for (let i = 0; i < 45; i++) stepStickmanPhysics(p2, world, emptyInput(), 1 / 60);
+  assert.equal(p2.grounded, true);
+  assert.equal(p2.standingSurface?.appId, 'paint', 'Paint brought to front must exert top surface physics');
+  assert.ok(p2.points.pelvis.y < floorY);
+});
+
+test('AI cursor never auto-opens Browser, while player taskbar interaction opens Browser', () => {
+  const world = createDesktopWorld(1440, 900);
+  const floorY = world.height - TASKBAR_HEIGHT;
+  const browser = world.apps.find((a) => a.id === 'browser')!;
+  assert.equal(browser.status, 'minimized');
+
+  // Keep other apps open so Browser is the ONLY closed/minimized app available
+  openAppFromStickman(world, 'notepad');
+  openAppFromStickman(world, 'paint');
+  openAppFromStickman(world, 'terminal');
+  for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
+
+  const player = createStickman('player', 900, floorY);
+  const cursor = createCursorEnemy(world.width, world.height);
+  const creatures: DrawnCreatureState[] = [];
+
+  // Run many stalk decision cycles where only Browser is minimized/closed
+  for (let step = 0; step < 300; step++) {
+    cursor.mode = 'stalk';
+    cursor.decisionCooldown = 0;
+    cursor.grabCooldown = 5;
+    cursor.drawCooldown = 5;
+    cursor.windowCooldown = 5;
+    cursor.startTrapCooldown = 5;
+    cursor.binCooldown = 5;
+    stepCursorAndCreatures(cursor, creatures, world, player, 1 / 60, false, [], player, undefined, [player]);
+    assert.notEqual(cursor.mode, 'openWindow', 'AI cursor must never enter openWindow mode for Browser');
+    assert.equal(browser.status, 'minimized', 'Browser must remain unopened by AI cursor');
+  }
+
+  // Player pressing/activating the Browser icon on the taskbar opens Browser cleanly
+  const tb = browser.taskbarRect;
+  const activator = createStickman('player', tb.x + tb.width * 0.5, floorY);
+  const fb = triggerStickmanInteractions(world, activator, true, false);
+  assert.equal(fb.openedAppId, 'browser');
+  assert.equal(browser.status, 'opening');
+});
+
 
 

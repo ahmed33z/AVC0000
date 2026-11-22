@@ -1,4 +1,8 @@
-import { TASKBAR_HEIGHT } from './desktopState';
+import {
+  getAppsInZOrder,
+  isPointOccludedByFrontWindow,
+  TASKBAR_HEIGHT,
+} from './desktopState';
 import { AppId, DesktopWorld, Rect } from './types';
 
 export type WindowSurfaceKind = 'top' | 'inner';
@@ -24,7 +28,7 @@ export function isInnerFloorUsable(innerY: number, floorY: number): boolean {
 export function getOpenWindowSurfaces(world: DesktopWorld): WindowSurface[] {
   const surfaces: WindowSurface[] = [];
   const floorY = world.height - TASKBAR_HEIGHT;
-  for (const app of world.apps) {
+  for (const app of getAppsInZOrder(world, true)) {
     if (
       (app.status === 'open' || app.status === 'opening') &&
       app.animProgress > 0.35 &&
@@ -133,8 +137,8 @@ export function resolveInsideWindowId(
     return standingSurface.kind === 'inner' ? standingSurface.appId : null;
   }
 
-  // Airborne inside an open window's body cavity (e.g. just jumped off inner floor or dropped from top hang)
-  for (const app of world.apps) {
+  // Airborne inside an open window's body cavity (topmost Z-order window wins)
+  for (const app of getAppsInZOrder(world, true)) {
     if ((app.status !== 'open' && app.status !== 'opening') || app.animProgress <= 0.35) continue;
     const r = app.currentRect;
     if (
@@ -151,7 +155,7 @@ export function resolveInsideWindowId(
 }
 
 /**
- * Returns the next lower solid surface Y beneath (x, fromY) so hanging legs can tuck cleanly above it.
+ * Returns the next lower visible solid surface Y beneath (x, fromY) so hanging legs can tuck cleanly above it.
  */
 export function findNextSurfaceBelow(
   world: DesktopWorld,
@@ -166,6 +170,7 @@ export function findNextSurfaceBelow(
   for (const s of surfaces) {
     if (s.appId === ignoreAppId && s.kind === ignoreKind) continue;
     if (x >= s.rect.x - 4 && x <= s.rect.x + s.rect.width + 4 && s.surfaceY > fromY + 6) {
+      if (isPointOccludedByFrontWindow(world, s.appId, x, s.surfaceY)) continue;
       if (s.surfaceY < bestY) {
         bestY = s.surfaceY;
       }
