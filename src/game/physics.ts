@@ -196,6 +196,9 @@ export function createStickman(
     squashX: 1,
     squashY: 1,
     trail: [],
+    trappedInBin: false,
+    eliminated: false,
+    superPowerTimer: 0,
   };
 }
 
@@ -1231,6 +1234,55 @@ export function stepStickmanPhysics(
   if (stickman.hurtTimer > 0) stickman.hurtTimer = Math.max(0, stickman.hurtTimer - clampedDt);
   if (stickman.hurtFlash > 0) stickman.hurtFlash = Math.max(0, stickman.hurtFlash - clampedDt * 2.5);
   if (stickman.invulnTimer > 0) stickman.invulnTimer = Math.max(0, stickman.invulnTimer - clampedDt);
+  if (stickman.superPowerTimer && stickman.superPowerTimer > 0) {
+    stickman.superPowerTimer = Math.max(0, stickman.superPowerTimer - clampedDt);
+  }
+
+  if (stickman.eliminated) {
+    stickman.cursorGrabbed = false;
+    stickman.trappedInBin = false;
+    stickman.hangState = null;
+    stickman.wallClingSide = 0;
+    stickman.grounded = false;
+    return events;
+  }
+
+  if (stickman.trappedInBin) {
+    const bin = world.recycleBin.rect;
+    const shakeX =
+      world.recycleBin.shakeTimer > 0 ? Math.sin(world.recycleBin.shakeTimer * 65) * 4.5 : 0;
+    const cx = bin.x + bin.width * 0.5 + shakeX;
+    const rimY = bin.y + 16;
+    const ptsBin = stickman.points;
+    const snap = (k: StickPointKey, x: number, y: number) => {
+      ptsBin[k].x = x;
+      ptsBin[k].y = y;
+      ptsBin[k].prevX = x;
+      ptsBin[k].prevY = y;
+    };
+    snap('head', cx, rimY - 12);
+    snap('neck', cx, rimY - 2);
+    snap('chest', cx, rimY + 9);
+    snap('pelvis', cx, rimY + 22);
+    snap('lElbow', cx - 10, rimY + 3);
+    snap('lHand', cx - 15, rimY - 2);
+    snap('rElbow', cx + 10, rimY + 3);
+    snap('rHand', cx + 15, rimY - 2);
+    snap('lKnee', cx - 6, rimY + 32);
+    snap('lFoot', cx - 7, rimY + 41);
+    snap('rKnee', cx + 6, rimY + 32);
+    snap('rFoot', cx + 7, rimY + 41);
+    stickman.grounded = false;
+    stickman.cursorGrabbed = false;
+    stickman.wallClingSide = 0;
+    stickman.hangState = null;
+    stickman.standingSurface = null;
+    stickman.insideWindowId = null;
+    stickman.swordThrowAiming = false;
+    stickman.pose = 'hurt';
+    stickman.actionState = 'hurt';
+    return events;
+  }
 
   const downJustPressed = Boolean(input.downPressed) || (input.down && !stickman.prevDownHeld);
   stickman.prevDownHeld = input.down;
@@ -2271,9 +2323,12 @@ export function stepStickmanPhysics(
   const idleAdjustBlend = clamp((stickman.idleSettleTimer - 0.5) / 0.25, 0, 1);
 
   // Handle direct Jump or controlled Fancy-Pants Wall Jump between barriers
+  const superBoost = (stickman.superPowerTimer ?? 0) > 0;
+  const speedMult = superBoost ? 1.24 : 1;
+  const jumpMult = superBoost ? 1.14 : 1;
   if (stickman.jumpBufferTimer > 0 && canAct) {
     if (stickman.coyoteTimer > 0 && pelvisVy >= -140) {
-      launchStickmanUpward(stickman, JUMP_VY, subDt, false);
+      launchStickmanUpward(stickman, JUMP_VY * jumpMult, subDt, false);
       if (moveDir !== 0) {
         stickman.facing = moveDir as 1 | -1;
       }
@@ -2375,7 +2430,7 @@ export function stepStickmanPhysics(
 
     // 1. Controlled horizontal locomotion & immediate idle settling
     if (stickman.dashTimer <= 0 && stickman.wallClingSide === 0) {
-      const targetVx = moveDir * (stickman.grounded ? MAX_RUN_SPEED : MAX_AIR_SPEED);
+      const targetVx = moveDir * (stickman.grounded ? MAX_RUN_SPEED * speedMult : MAX_AIR_SPEED * speedMult);
       const accel = stickman.grounded ? GROUND_ACCEL : AIR_ACCEL;
       const canSteer =
         moveDir !== 0 &&
@@ -2451,12 +2506,12 @@ export function stepStickmanPhysics(
         : stickman.cursorGrabbed || stickman.launchGraceTimer > 0
           ? 960
           : stickman.grounded
-            ? MAX_RUN_SPEED + 60
+            ? MAX_RUN_SPEED * speedMult + 60
             : stickman.wallJumpLockTimer > 0
               ? WALL_JUMP_VX + 35
-              : MAX_AIR_SPEED + 35) * subDt;
+              : MAX_AIR_SPEED * speedMult + 35) * subDt;
     const allowSuperUp =
-      stickman.risingLaunchTimer > 0 || stickman.launchGraceTimer > 0 || stickman.cursorGrabbed;
+      stickman.risingLaunchTimer > 0 || stickman.launchGraceTimer > 0 || stickman.cursorGrabbed || superBoost;
     const maxUpVy = (allowSuperUp ? 2200 : Math.abs(JUMP_VY)) * subDt;
     const maxDownVy = 760 * subDt;
 

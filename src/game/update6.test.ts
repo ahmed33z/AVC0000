@@ -13,7 +13,6 @@ import {
   finalizeCreatureStep,
   stepCursorAndCreatures,
 } from './cursorAi';
-import { createFluidStick, stepFluidStick } from './fluidStick';
 import { createStickman, stepStickmanPhysics } from './physics';
 import { DrawnCreatureState, InputState } from './types';
 
@@ -103,18 +102,6 @@ test('Req 1: Hanging with sword lowers sword arm when stationary and raises BOTH
       Math.abs(player.points.rHand.y - movingHangY) < 12,
     `Both arms must stay raised at bar height (${movingHangY}) while moving: L=${player.points.lHand.y}, R=${player.points.rHand.y}`
   );
-
-  // Verify FluidStick mirrors stationary -> moving hang transitions cleanly
-  const fluid = createFluidStick(startX, paint.currentRect.y);
-  fluid.hasSword = true;
-  fluid.facing = 1;
-  for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 36; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  assert.equal(fluid.hangState?.active, true);
-  assert.ok((fluid.hangState?.shimmyActiveBlend ?? 1) < 0.05);
-  for (let i = 0; i < 20; i++) stepFluidStick(fluid, world, { ...emptyInput(), right: true }, 1 / 60);
-  assert.ok((fluid.hangState?.shimmyActiveBlend ?? 0) > 0.7);
 });
 
 test('Req 2a: Grab/Throw sword collides & bounces on barriers/windows, while still damaging enemies and closing X post-bounce', () => {
@@ -194,7 +181,7 @@ test('Req 2a: Grab/Throw sword collides & bounces on barriers/windows, while sti
   );
 });
 
-test('Req 2b: Attack throw bypasses window barriers, flies straight, damages enemies behind barriers, and closes X (Stickman + FluidStick)', () => {
+test('Req 2b: Attack throw bypasses window barriers, follows subtle gravity arc, damages enemies behind barriers, and closes X', () => {
   const world = createDesktopWorld(1440, 900);
   openAppFromStickman(world, 'paint');
   openAppFromStickman(world, 'notepad');
@@ -206,18 +193,18 @@ test('Req 2b: Attack throw bypasses window barriers, flies straight, damages ene
   const browser = world.apps.find((a) => a.id === 'browser')!;
   const floorY = world.height - TASKBAR_HEIGHT;
 
-  // Position Paint at right-mid height (unclamped) so its X button sits at lineY (~494)
+  // Position Paint at right-upper-mid height so its X button sits at lineY (~274) with room below for arc
   paint.pushOffsetX = 1040 - paint.currentRect.x;
-  paint.dragOffsetY = 480 - paint.currentRect.y;
+  paint.dragOffsetY = 260 - paint.currentRect.y;
   for (let i = 0; i < 4; i++) stepDesktopWorld(world, 1 / 60);
   const lineY = paint.closeButtonRect.y + paint.closeButtonRect.height * 0.5;
 
   // Position Notes on the left directly across lineY as a tall window barrier
   notes.pushOffsetX = 320 - notes.currentRect.x;
   notes.dragOffsetY = (lineY - 60) - notes.currentRect.y;
-  // Position Browser past Notes as a platform whose top surface sits right below lineY
+  // Position Browser past Notes along the subtle downward arc (~108px drop by x=900)
   browser.pushOffsetX = 680 - browser.currentRect.x;
-  browser.dragOffsetY = (lineY + 24) - browser.currentRect.y;
+  browser.dragOffsetY = (lineY + 125) - browser.currentRect.y;
   for (let i = 0; i < 4; i++) stepDesktopWorld(world, 1 / 60);
 
   const player = createStickman('player', 200, floorY);
@@ -267,18 +254,29 @@ test('Req 2b: Attack throw bypasses window barriers, flies straight, damages ene
   assert.equal(cursor.droppedSwords.length, 1);
   const atkSword = cursor.droppedSwords[0];
   assert.equal(atkSword.bypassBarriers, true);
-  assert.equal(atkSword.vy, 0, 'Attack-thrown sword flies straight along aim vector with zero gravity drop');
+  assert.ok(atkSword.vx > 620, `Horizontal launch velocity follows aim vector (1, 0), got vx=${atkSword.vx}`);
+  assert.ok(
+    Math.abs(atkSword.vy - (1850 * 0.10) / 60) < 0.01,
+    `First tick applies subtle downward gravity (expected ~3.08, got ${atkSword.vy})`
+  );
 
   // Step flight across Notes barrier -> enemyBehind -> Paint X button
+  // Position Paint slightly lower to align with the subtle downward gravity arc
+  const distToPaint = paint.closeButtonRect.x + paint.closeButtonRect.width * 0.5 - atkSword.x;
+  const approxFlightTime = distToPaint / 630;
+  const expectedDrop = 0.5 * 1850 * 0.10 * approxFlightTime * approxFlightTime;
+  paint.dragOffsetY += expectedDrop;
+  for (let i = 0; i < 4; i++) stepDesktopWorld(world, 1 / 60);
+
   let passedNotes = false;
   let hitEnemy = false;
   let closedPaint = false;
   for (let i = 0; i < 145; i++) {
     stepCursorAndCreatures(cursor, creatures, world, player, 1 / 60, false, [], player);
-    if (atkSword.x > notes.currentRect.x + notes.currentRect.width + 20) {
+    if (!passedNotes && atkSword.x > notes.currentRect.x + notes.currentRect.width + 20) {
       passedNotes = true;
       assert.equal(atkSword.hasBounced, false, 'Attack-thrown sword must not bounce off Notes barrier');
-      assert.equal(atkSword.vy, 0, 'Attack-thrown sword must maintain straight trajectory through barrier');
+      assert.ok(atkSword.vy > 0, `Attack-thrown sword must gain subtle downward arc from gravity (vy=${atkSword.vy})`);
     }
     if (enemyBehind.hp < 70) hitEnemy = true;
     if (paint.status === 'closing' || paint.status === 'closed') {
@@ -288,48 +286,10 @@ test('Req 2b: Attack throw bypasses window barriers, flies straight, damages ene
   }
   assert.equal(passedNotes, true, 'Sword passed straight through Notes barrier');
   assert.equal(hitEnemy, true, 'Sword damaged enemy on the other side of barrier');
-  assert.equal(closedPaint, true, 'Sword closed Paint via X button after flying through barrier');
-
-  // Verify FluidStick Attack throw also spawns bypassBarriers: true straight sword while quick-tap still melee attacks
-  const fluid = createFluidStick(240, floorY);
-  fluid.hasSword = true;
-  fluid.facing = 1;
-  const cursor2 = createCursorEnemy(world.width, world.height);
-  cursor2.mode = 'drawing';
-  const tapEv = stepFluidStick(
-    fluid,
-    world,
-    { ...emptyInput(), attackPressed: true, attackHeld: true, throwChargeTime: 0.02 },
-    1 / 60,
-    cursor2,
-    []
-  );
-  assert.equal(tapEv.attacked, true);
-  assert.equal(fluid.hasSword, true, 'Quick Attack tap keeps sword for melee slash');
-
-  const releaseEv = stepFluidStick(
-    fluid,
-    world,
-    {
-      ...emptyInput(),
-      attackHeld: false,
-      attackThrowReleased: true,
-      throwAimX: 1,
-      throwAimY: 0,
-      throwChargeTime: 0.2,
-    },
-    1 / 60,
-    cursor2,
-    []
-  );
-  assert.equal(releaseEv.threwSword, true);
-  assert.equal(fluid.hasSword, false);
-  assert.equal(cursor2.droppedSwords.length, 1);
-  assert.equal(cursor2.droppedSwords[0].bypassBarriers, true);
-  assert.equal(cursor2.droppedSwords[0].vy, 0);
+  assert.equal(closedPaint, true, 'Sword closed Paint via X button after arcing through barrier');
 });
 
-test('Req 3: Wall-cling sword attack actively swings sword arm while keeping wall grip stable (Stickman + FluidStick)', () => {
+test('Req 3: Wall-cling sword attack actively swings sword arm while keeping wall grip stable', () => {
   const world = createDesktopWorld(1440, 900);
   openAppFromStickman(world, 'paint');
   for (let i = 0; i < 45; i++) stepDesktopWorld(world, 1 / 60);
@@ -373,34 +333,6 @@ test('Req 3: Wall-cling sword attack actively swings sword arm while keeping wal
   }
   assert.ok(maxHandY - minHandY > 15, `Sword hand must swing through clear vertical arc, got dy=${maxHandY - minHandY}`);
   assert.ok(maxHandX - minHandX > 10, `Sword hand must swing through clear horizontal arc, got dx=${maxHandX - minHandX}`);
-
-  // FluidStick wall-cling sword attack hits enemy outward while remaining wall-clung
-  const fluid = createFluidStick(paint.currentRect.x - 14, paint.currentRect.y + 80);
-  fluid.grounded = false;
-  fluid.hasSword = true;
-  fluid.wallClingSide = 1;
-  fluid.wallEdgeX = paint.currentRect.x;
-  fluid.wallTopY = paint.currentRect.y;
-  fluid.facing = -1;
-  const cursor = createCursorEnemy(world.width, world.height);
-  const enemy = createAwakeSwordsman(paint, player, fluid.x - 42, fluid.y - 16, 60);
-  const fStartEv = stepFluidStick(
-    fluid,
-    world,
-    { ...emptyInput(), attackPressed: true },
-    1 / 60,
-    cursor,
-    [enemy]
-  );
-  assert.equal(fStartEv.attacked, true);
-  assert.equal(fluid.wallClingSide, 1);
-  let fluidHit = false;
-  for (let i = 0; i < 14; i++) {
-    const fEv = stepFluidStick(fluid, world, emptyInput(), 1 / 60, cursor, [enemy]);
-    assert.equal(fluid.wallClingSide, 1, 'FluidStick stays wall-clung during sword attack');
-    if (fEv.hitCreature) fluidHit = true;
-  }
-  assert.equal(fluidHit, true, 'FluidStick wall-cling sword slash must strike enemies outward');
 });
 
 test('Update7 Req 1: Sword throw requires hold >= 0.20s (quick taps do not throw) and uses restored calmer throw power', () => {
@@ -463,58 +395,9 @@ test('Update7 Req 1: Sword throw requires hold >= 0.20s (quick taps do not throw
     Math.hypot(cursor.droppedSwords[0].vx, cursor.droppedSwords[0].vy) <= 700,
     `Restored throw speed must be calmer (<=700), got ${Math.hypot(cursor.droppedSwords[0].vx, cursor.droppedSwords[0].vy)}`
   );
-
-  // 2. FluidStick: quick taps on Grab/Throw and Attack do NOT throw; hold release throws at restored speed
-  const fluid = createFluidStick(300, floorY);
-  fluid.hasSword = true;
-  fluid.facing = 1;
-  const cursor2 = createCursorEnemy(world.width, world.height);
-  cursor2.mode = 'drawing';
-
-  const fQuickPick = stepFluidStick(
-    fluid,
-    world,
-    { ...emptyInput(), pickThrowPressed: true, pickThrowThrowReleased: true, pickThrowChargeTime: 0.05 },
-    1 / 60,
-    cursor2,
-    []
-  );
-  assert.equal(fQuickPick.threwSword, false, 'FluidStick quick Grab/Throw tap must not throw');
-  assert.equal(fluid.hasSword, true);
-
-  const fQuickAtk = stepFluidStick(
-    fluid,
-    world,
-    { ...emptyInput(), attackPressed: true, attackThrowReleased: true, throwChargeTime: 0.05 },
-    1 / 60,
-    cursor2,
-    []
-  );
-  assert.equal(fQuickAtk.threwSword, false, 'FluidStick quick Attack tap must not throw');
-  assert.equal(fQuickAtk.attacked, true, 'Quick Attack tap still performs melee slash');
-  assert.equal(fluid.hasSword, true);
-
-  // Hold Grab/Throw >= 0.20s and release -> launches sword after windup
-  stepFluidStick(
-    fluid,
-    world,
-    { ...emptyInput(), pickThrowThrowReleased: true, pickThrowChargeTime: 0.25, throwAimX: 1, throwAimY: 0 },
-    1 / 60,
-    cursor2,
-    []
-  );
-  for (let i = 0; i < 12; i++) {
-    stepFluidStick(fluid, world, emptyInput(), 1 / 60, cursor2, []);
-  }
-  assert.equal(fluid.hasSword, false);
-  assert.equal(cursor2.droppedSwords.length, 1);
-  assert.ok(
-    Math.hypot(cursor2.droppedSwords[0].vx, cursor2.droppedSwords[0].vy) <= 700,
-    `FluidStick throw speed must be restored/calmer (<=700), got ${Math.hypot(cursor2.droppedSwords[0].vx, cursor2.droppedSwords[0].vy)}`
-  );
 });
 
-test('Update7 Req 2: Hanging with a sword alternates between sword strikes and leg kicks while staying in HANGING (Stickman + FluidStick)', () => {
+test('Update7 Req 2: Hanging with a sword alternates between sword strikes and leg kicks while staying in HANGING', () => {
   const world = createDesktopWorld(1440, 900);
   openAppFromStickman(world, 'paint');
   for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
@@ -549,34 +432,6 @@ test('Update7 Req 2: Hanging with a sword alternates between sword strikes and l
     }
   }
   assert.deepEqual(stickmanModes, ['sword', 'kick', 'sword', 'kick'], 'Stickman must alternate sword strikes and leg kicks while hanging with sword');
-
-  // 2. FluidStick hanging with sword alternates sword strikes & leg kicks
-  const fluid = createFluidStick(startX, paint.currentRect.y);
-  fluid.hasSword = true;
-  fluid.facing = 1;
-  for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 36; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  assert.equal(fluid.hangState?.active, true);
-
-  const fluidModes: Array<'sword' | 'kick'> = [];
-  for (let atk = 0; atk < 4; atk++) {
-    const ev = stepFluidStick(fluid, world, { ...emptyInput(), attackPressed: true }, 1 / 60);
-    assert.equal(ev.attacked, true);
-    assert.equal(fluid.hangState?.active, true, 'FluidStick must remain suspended in HANGING during attack');
-    if (fluid.attackTimer > 0) {
-      assert.equal(fluid.hangKickTimer, 0);
-      fluidModes.push('sword');
-    } else if (fluid.hangKickTimer > 0) {
-      assert.equal(fluid.attackTimer, 0);
-      fluidModes.push('kick');
-    }
-    for (let f = 0; f < 22; f++) {
-      stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-      assert.equal(fluid.hangState?.active, true, 'FluidStick must stay hanging unless Down is pressed');
-    }
-  }
-  assert.deepEqual(fluidModes, ['sword', 'kick', 'sword', 'kick'], 'FluidStick must alternate sword strikes and leg kicks while hanging with sword');
 });
 
 test('Update8: Sword throw follows player facing/aimed direction (no enemy snap), uses reduced speed, and limits excessive bouncing', () => {
@@ -612,7 +467,7 @@ test('Update8: Sword throw follows player facing/aimed direction (no enemy snap)
   const launchSpeed = Math.hypot(sw.vx, sw.vy);
   assert.ok(launchSpeed >= 610 && launchSpeed <= 650, `Slightly increased throw speed expected (~630), got ${launchSpeed}`);
 
-  // 2. Diagonal chosen aim throws strictly along chosen vector (Stickman + FluidStick)
+  // 2. Diagonal chosen aim throws strictly along chosen vector
   cursor.droppedSwords.length = 0;
   player.hasSword = true;
   stepCursorAndCreatures(
@@ -630,24 +485,6 @@ test('Update8: Sword throw follows player facing/aimed direction (no enemy snap)
   const expectedMag = Math.hypot(1, -0.5);
   assert.ok(Math.abs(aimedSw.vx / 630 - 1 / expectedMag) < 0.02);
   assert.ok(Math.abs(aimedSw.vy / 630 - -0.5 / expectedMag) < 0.02);
-
-  // FluidStick facing left with enemy on right throws strictly left at ~630 speed
-  const fluid = createFluidStick(600, floorY);
-  fluid.hasSword = true;
-  fluid.facing = -1;
-  const cursor2 = createCursorEnemy(world.width, world.height);
-  cursor2.mode = 'drawing';
-  stepFluidStick(
-    fluid,
-    world,
-    { ...emptyInput(), pickThrowThrowReleased: true, pickThrowChargeTime: 0.25, throwAimX: 0, throwAimY: 0 },
-    1 / 60,
-    cursor2,
-    [enemyBehind]
-  );
-  for (let i = 0; i < 12; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60, cursor2, [enemyBehind]);
-  assert.equal(cursor2.droppedSwords.length, 1);
-  assert.ok(cursor2.droppedSwords[0].vx < -550, 'FluidStick neutral throw facing left must launch strictly left');
 
   // 3. Bounce limit & lower retention: after 1 bounce off a wall, a 2nd wall impact drops horizontally instead of rebounding excessively
   cursor.droppedSwords.length = 0;
@@ -722,60 +559,7 @@ test('Update9: Sword throw launches along actual aimed angle (including upward/d
   assert.ok(Math.abs(upSw.vx) < 20, `Upward throw vx must stay near 0, got ${upSw.vx}`);
   assert.ok(upSw.vy < -600, `Upward throw vy must launch straight upward (~-630), got ${upSw.vy}`);
 
-  // 2. FluidStick aims straight UP (0, -1) via Grab/Throw, then releases with aimX:0, aimY:0 (verifies 0 || facing bug is fixed)
-  const fluid = createFluidStick(700, floorY);
-  fluid.hasSword = true;
-  fluid.facing = 1;
-  const cursor2 = createCursorEnemy(world.width, world.height);
-  cursor2.mode = 'drawing';
-  stepFluidStick(
-    fluid,
-    world,
-    { ...emptyInput(), pickThrowHeld: true, pickThrowChargeTime: 0.25, throwAimX: 0, throwAimY: -1 },
-    1 / 60,
-    cursor2,
-    []
-  );
-  stepFluidStick(
-    fluid,
-    world,
-    { ...emptyInput(), pickThrowThrowReleased: true, pickThrowChargeTime: 0.27, throwAimX: 0, throwAimY: 0 },
-    1 / 60,
-    cursor2,
-    []
-  );
-  for (let i = 0; i < 12; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60, cursor2, []);
-  assert.equal(cursor2.droppedSwords.length, 1);
-  const fUpSw = cursor2.droppedSwords[0];
-  assert.ok(Math.abs(fUpSw.vx) < 20, `FluidStick upward throw vx must stay near 0 (not snap to facing), got ${fUpSw.vx}`);
-  assert.ok(fUpSw.vy < -550, `FluidStick upward throw vy must launch upward, got ${fUpSw.vy}`);
-
-  // 3. FluidStick angled up-left (-1, -1) Attack-throw release
-  fluid.hasSword = true;
-  fluid.facing = 1;
-  cursor2.droppedSwords.length = 0;
-  stepFluidStick(
-    fluid,
-    world,
-    { ...emptyInput(), attackHeld: true, throwChargeTime: 0.24, throwAimX: -1, throwAimY: -1 },
-    1 / 60,
-    cursor2,
-    []
-  );
-  stepFluidStick(
-    fluid,
-    world,
-    { ...emptyInput(), attackThrowReleased: true, throwChargeTime: 0.26, throwAimX: 0, throwAimY: 0 },
-    1 / 60,
-    cursor2,
-    []
-  );
-  assert.equal(cursor2.droppedSwords.length, 1);
-  const fDiag = cursor2.droppedSwords[0];
-  const diagExpected = -630 / Math.SQRT2;
-  assert.ok(Math.abs(fDiag.vx - diagExpected) < 5 && Math.abs(fDiag.vy - diagExpected) < 5, `Expected ~${diagExpected.toFixed(1)}, got (${fDiag.vx}, ${fDiag.vy})`);
-
-  // 4. Unarmed ground attack must NOT emit player-colored trail orbs
+  // 2. Unarmed ground attack must NOT emit player-colored trail orbs
   const attacker = createStickman('player', 500, floorY);
   for (let i = 0; i < 5; i++) stepStickmanPhysics(attacker, world, emptyInput(), 1 / 60);
   attacker.trail.length = 0;

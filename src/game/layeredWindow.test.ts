@@ -14,7 +14,6 @@ import {
   finalizeCreatureStep,
   stepCursorAndCreatures,
 } from './cursorAi';
-import { createFluidStick, stepFluidStick } from './fluidStick';
 import { createStickman, stepStickmanPhysics } from './physics';
 import { InputState } from './types';
 import { findWindowSurface, getOpenWindowSurfaces } from './windowLayers';
@@ -44,7 +43,7 @@ function stepOpenWindow(w: number, h: number, appId: 'notepad' | 'paint' | 'brow
   return { world, app, floorY: world.height - TASKBAR_HEIGHT };
 }
 
-test('Rule A: Stickman and FluidStick walk freely along inner floor and exit into open air under gravity', () => {
+test('Rule A: Stickman walks freely along inner floor and exits into open air under gravity', () => {
   const { world, app, floorY } = stepOpenWindow(1280, 760, 'paint');
   const innerY = app.currentRect.y + app.currentRect.height - 3;
 
@@ -59,18 +58,6 @@ test('Rule A: Stickman and FluidStick walk freely along inner floor and exit int
   assert.ok(player.points.pelvis.x > app.currentRect.x + app.currentRect.width + 20, 'Stickman exits right border smoothly');
   assert.equal(player.insideWindowId, null, 'Outside window resets insideWindowId to null');
   assert.ok(Math.max(player.points.lFoot.y, player.points.rFoot.y) >= floorY - 8, 'Falls down to desktop floor after exiting');
-
-  // FluidStick stands inside near left border and walks out into open air
-  const fluid = createFluidStick(app.currentRect.x + 45, innerY);
-  for (let i = 0; i < 4; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  assert.equal(fluid.insideWindowId, 'paint', 'FluidStick on Paint inner floor has insideWindowId === paint');
-
-  for (let i = 0; i < 80; i++) {
-    stepFluidStick(fluid, world, { ...emptyInput(), left: true }, 1 / 60);
-  }
-  assert.ok(fluid.x < app.currentRect.x - 20, 'FluidStick exits left border smoothly');
-  assert.equal(fluid.insideWindowId, null);
-  assert.ok(fluid.y + 36 >= floorY - 6, 'FluidStick drops to desktop floor under gravity');
 });
 
 test('Rule B (High Jump): Jumping below lower Paint window (1280x760) lands smoothly on inner floor', () => {
@@ -92,22 +79,6 @@ test('Rule B (High Jump): Jumping below lower Paint window (1280x760) lands smoo
   assert.equal(settledOnInner, true, 'Stickman high jump should land on Paint inner floor');
   assert.equal(player.insideWindowId, 'paint');
   assert.ok(Math.abs(Math.max(player.points.lFoot.y, player.points.rFoot.y) - innerY) < 12);
-
-  // FluidStick (max jump ~102px): lower Paint 32px so inner floor sits ~91px above floorY (within high-jump foot clearance)
-  app.dragOffsetY += 32;
-  for (let i = 0; i < 4; i++) stepDesktopWorld(world, 1 / 60);
-  const fluid = createFluidStick(startX, floorY);
-  let fluidLandedInner = false;
-  for (let i = 0; i < 70; i++) {
-    const inp = i === 0 ? { ...emptyInput(), jumpPressed: true, jumpHeld: true } : { ...emptyInput(), jumpHeld: true };
-    stepFluidStick(fluid, world, inp, 1 / 60);
-    if (fluid.grounded && fluid.standingSurface?.kind === 'inner' && fluid.standingSurface.appId === 'paint') {
-      fluidLandedInner = true;
-      break;
-    }
-  }
-  assert.equal(fluidLandedInner, true, 'FluidStick high jump should land on Paint inner floor');
-  assert.equal(fluid.insideWindowId, 'paint');
 });
 
 test('Rule B (Mid Jump) + Rule C: Reaching higher inner floor (1440x900) enters HANGING state, pauses gravity, Jump pulls in, Down drops', () => {
@@ -149,32 +120,9 @@ test('Rule B (Mid Jump) + Rule C: Reaching higher inner floor (1440x900) enters 
   assert.equal(player.grounded, true);
   assert.equal(player.standingSurface?.kind, 'inner');
   assert.equal(player.insideWindowId, 'paint');
-
-  // Test FluidStick mid-jump catch -> Down drops cleanly back to desktop floor
-  const fluid = createFluidStick(startX, floorY);
-  let fluidHung = false;
-  for (let i = 0; i < 75; i++) {
-    const inp = i === 0 ? { ...emptyInput(), jumpPressed: true, jumpHeld: true } : { ...emptyInput(), jumpHeld: i < 18 };
-    stepFluidStick(fluid, world, inp, 1 / 60);
-    if (fluid.hangState?.active && fluid.hangState.kind === 'inner') {
-      fluidHung = true;
-      break;
-    }
-  }
-  assert.equal(fluidHung, true, 'FluidStick mid-jump should hang on Paint inner floor');
-  for (let i = 0; i < 24; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  const fluidHangY = fluid.y;
-  for (let i = 0; i < 40; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  assert.ok(Math.abs(fluid.y - fluidHangY) < 3, 'FluidStick gravity paused in HANGING');
-
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 48; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  assert.equal(fluid.hangState, null);
-  assert.equal(fluid.grounded, true);
-  assert.equal(fluid.standingSurface, null, 'Dropping from inner-floor hang lands on desktop floor');
 });
 
-test('Rule D & Rule C cascade: Window Top -> Hang Top -> (Jump back / Down to Inner) -> Hang Inner -> Down to Floor (Stickman + FluidStick)', () => {
+test('Rule D & Rule C cascade: Window Top -> Hang Top -> (Jump back / Down to Inner) -> Hang Inner -> Down to Floor', () => {
   const { world, app, floorY } = stepOpenWindow(1440, 900, 'paint');
   const cx = app.currentRect.x + app.currentRect.width * 0.5;
   const topY = app.currentRect.y;
@@ -221,32 +169,6 @@ test('Rule D & Rule C cascade: Window Top -> Hang Top -> (Jump back / Down to In
   assert.equal(blue.standingSurface, null);
   assert.equal(blue.insideWindowId, null);
   assert.ok(Math.max(blue.points.lFoot.y, blue.points.rFoot.y) >= floorY - 8);
-
-  // 2. FluidStick full cascade
-  const fluid = createFluidStick(cx, topY);
-  for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  assert.equal(fluid.standingSurface?.kind, 'top');
-
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 34; i++) stepFluidStick(fluid, world, { ...emptyInput(), down: true }, 1 / 60);
-  assert.equal(fluid.hangState?.active, true);
-  assert.equal(fluid.hangState?.kind, 'top');
-  assert.equal(fluid.insideWindowId, 'paint');
-
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 55; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  assert.equal(fluid.grounded, true);
-  assert.equal(fluid.standingSurface?.kind, 'inner');
-
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 34; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  assert.equal(fluid.hangState?.kind, 'inner');
-
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 55; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  assert.equal(fluid.grounded, true);
-  assert.equal(fluid.standingSurface, null);
-  assert.ok(fluid.y + 36 >= floorY - 6);
 });
 
 test('Existing Wall-Cling / Wall-Jump remains intact on airborne outer window edges', () => {
@@ -270,23 +192,6 @@ test('Existing Wall-Cling / Wall-Jump remains intact on airborne outer window ed
   assert.equal(stickClung, true, 'Stickman airborne move toward outer window wall must still trigger wall-cling');
   const stickWj = stepStickmanPhysics(player, world, { ...emptyInput(), jumpPressed: true, jumpHeld: true }, 1 / 60);
   assert.equal(stickWj.wallJumped, true, 'Stickman wall-jump from outer window edge must remain intact');
-
-  // 2. FluidStick jumping airborne toward outer left wall of Paint
-  const fluid = createFluidStick(app.currentRect.x - 42, startY);
-  fluid.grounded = false;
-  fluid.vy = -120;
-  let clung = false;
-  for (let i = 0; i < 25; i++) {
-    stepFluidStick(fluid, world, { ...emptyInput(), right: true }, 1 / 60);
-    if (fluid.wallClingSide === 1) {
-      clung = true;
-      break;
-    }
-  }
-  assert.equal(clung, true, 'FluidStick airborne move toward outer window wall must still trigger wall-cling');
-
-  const wjEv = stepFluidStick(fluid, world, { ...emptyInput(), jumpPressed: true, jumpHeld: true }, 1 / 60);
-  assert.equal(wjEv.wallJumped, true, 'FluidStick wall-jump from outer window edge must remain intact');
 });
 
 test('Update 1: Jumping upward from inside a window catches the top roof underside in HANGING cleanly (Jump pulls up, Down drops)', () => {
@@ -313,31 +218,6 @@ test('Update 1: Jumping upward from inside a window catches the top roof undersi
   for (let i = 0; i < 46; i++) stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
   assert.equal(player.grounded, true);
   assert.equal(player.standingSurface?.kind, 'top');
-
-  // FluidStick jumping upward from inside raised Notepad (usable inner floor clearance >= 72px) catches top hang
-  const { world: w2, app: notepad } = stepOpenWindow(1280, 760, 'notepad');
-  notepad.dragOffsetY -= 80;
-  for (let i = 0; i < 4; i++) stepDesktopWorld(w2, 1 / 60);
-  const nCx = notepad.currentRect.x + notepad.currentRect.width * 0.5;
-  const nInnerY = notepad.currentRect.y + notepad.currentRect.height - 3;
-  const fluid = createFluidStick(nCx, nInnerY);
-  for (let i = 0; i < 4; i++) stepFluidStick(fluid, w2, emptyInput(), 1 / 60);
-  let fluidCaughtTop = false;
-  for (let i = 0; i < 55; i++) {
-    const inp = i === 0 ? { ...emptyInput(), jumpPressed: true, jumpHeld: true } : { ...emptyInput(), jumpHeld: true };
-    stepFluidStick(fluid, w2, inp, 1 / 60);
-    if (fluid.hangState?.active && fluid.hangState.kind === 'top' && fluid.hangState.appId === 'notepad') {
-      fluidCaughtTop = true;
-      break;
-    }
-  }
-  assert.equal(fluidCaughtTop, true, 'FluidStick jumping upward from inside raised Notepad must catch top roof underside');
-
-  // Down drops off top hang onto raised Notepad inner floor
-  stepFluidStick(fluid, w2, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 45; i++) stepFluidStick(fluid, w2, emptyInput(), 1 / 60);
-  assert.equal(fluid.grounded, true);
-  assert.equal(fluid.standingSurface?.kind, 'inner');
 });
 
 test('Update 2: Crouch-to-hang animation and Left/Right shimmy while hanging without breaking hang', () => {
@@ -370,18 +250,6 @@ test('Update 2: Crouch-to-hang animation and Left/Right shimmy while hanging wit
     assert.equal(player.hangState?.active, true, 'Pressing Left in HANGING must not break hang');
   }
   assert.ok(player.hangState!.anchorX < rightAnchorX - 25, 'Hang anchorX must move left during shimmy');
-
-  // 2. FluidStick crouch-to-hang + shimmy
-  const fluid = createFluidStick(cx, topY);
-  for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 34; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  const fluidStartX = fluid.hangState!.anchorX;
-  for (let i = 0; i < 20; i++) {
-    stepFluidStick(fluid, world, { ...emptyInput(), right: true }, 1 / 60);
-    assert.equal(fluid.hangState?.active, true, 'FluidStick shimmy must preserve HANGING');
-  }
-  assert.ok(fluid.hangState!.anchorX > fluidStartX + 20);
 });
 
 test('Req 1: Reverted grounded taskbar foot-activate keeps upright head, natural arms, and clean foot reach', () => {
@@ -525,17 +393,6 @@ test('Polish Req 2: Pull-up from HANGING drives lead leg/knee onto ledge first b
   for (let i = 0; i < 30; i++) stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
   assert.equal(player.grounded, true);
   assert.equal(player.standingSurface?.kind, 'top');
-
-  // FluidStick pull-up duration check
-  const fluid = createFluidStick(cx, topY);
-  for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 34; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  stepFluidStick(fluid, world, { ...emptyInput(), jumpPressed: true, jumpHeld: true }, 1 / 60);
-  assert.equal(fluid.hangPullUpDuration, 0.68);
-  for (let i = 0; i < 46; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  assert.equal(fluid.grounded, true);
-  assert.equal(fluid.standingSurface?.kind, 'top');
 });
 
 test('Polish Req 3: Wall-clinging near top outer window edge keeps legs below top corner without premature planting', () => {
@@ -568,19 +425,6 @@ test('Polish Req 3: Wall-clinging near top outer window edge keeps legs below to
   // Wall-jump still works from near-top cling!
   const wj = stepStickmanPhysics(player, world, { ...emptyInput(), jumpPressed: true, jumpHeld: true }, 1 / 60);
   assert.equal(wj.wallJumped, true, 'Wall-jump from near-top cling must remain intact');
-
-  // FluidStick near-top wall-cling keeps pelvis/legs safely below top edge
-  const fluid = createFluidStick(wallX - 28, topY + 26);
-  fluid.grounded = false;
-  fluid.vy = -80;
-  for (let i = 0; i < 18; i++) {
-    stepFluidStick(fluid, world, { ...emptyInput(), right: true }, 1 / 60);
-    if (fluid.wallClingSide === 1 && fluid.wallNearLedge) break;
-  }
-  assert.equal(fluid.wallClingSide, 1);
-  assert.equal(fluid.wallNearLedge, true);
-  stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  assert.ok(fluid.y >= topY + 10, `FluidStick pelvis stays slightly lower than top edge (y=${fluid.y.toFixed(1)}, topY=${topY})`);
 });
 
 test('Polish Req 4: Window inner floor close to desktop floor (< 72px) is ignored for catching, hanging, and standing', () => {
@@ -608,22 +452,13 @@ test('Polish Req 4: Window inner floor close to desktop floor (< 72px) is ignore
   assert.equal(player.standingSurface, null, 'Stickman must bypass cramped inner floor and land on desktop floor');
   assert.ok(Math.max(player.points.lFoot.y, player.points.rFoot.y) >= floorY - 8);
 
-  // 3. Lowered Paint dragged down close to desktop floor also ignores inner floor for both Stickman and FluidStick
+  // 3. Lowered Paint dragged down close to desktop floor also ignores inner floor for Stickman
   openAppFromStickman(world, 'paint');
   for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
   const paint = world.apps.find((a) => a.id === 'paint')!;
   paint.dragOffsetY += 95;
   for (let i = 0; i < 4; i++) stepDesktopWorld(world, 1 / 60);
   assert.equal(findWindowSurface(world, 'paint', 'inner'), null);
-
-  const fluid = createFluidStick(paint.currentRect.x + paint.currentRect.width * 0.5, paint.currentRect.y);
-  for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 34; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 55; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  assert.equal(fluid.grounded, true);
-  assert.equal(fluid.standingSurface, null, 'FluidStick must ignore lowered Paint inner floor and land on desktop floor');
 });
 
 test('Req 2: Holding a sword hangs cleanly with one free hand while keeping sword in the other hand', () => {
@@ -656,15 +491,6 @@ test('Req 2: Holding a sword hangs cleanly with one free hand while keeping swor
   player.hasSword = false;
   stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
   assert.ok(Math.abs(player.points.lHand.y - hangY) < 4.5 && Math.abs(player.points.rHand.y - hangY) < 4.5, 'Without sword, both hands grip the bar');
-
-  // 4. FluidStick keeps sword while hanging cleanly
-  const fluid = createFluidStick(cx, topY);
-  fluid.hasSword = true;
-  for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 34; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  assert.equal(fluid.hangState?.active, true);
-  assert.equal(fluid.hasSword, true);
 });
 
 test('Req 3: Smooth leg-kick while HANGING stays suspended, hits enemies, and interrupts Paint drawing', () => {
@@ -734,51 +560,6 @@ test('Req 3: Smooth leg-kick while HANGING stays suspended, hits enemies, and in
     assert.equal(player.hangState?.active, true);
     stepStickmanPhysics(player, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
     assert.equal(player.hangState, null, 'Down must still release hang cleanly');
-  }
-
-  // Case B: FluidStick hanging kick stays suspended and interrupts active Cursor drawing in Paint
-  {
-    const { world, app } = stepOpenWindow(1440, 900, 'paint');
-    const cx = app.currentRect.x + app.currentRect.width * 0.5;
-    const fluid = createFluidStick(cx - 24, app.currentRect.y);
-    for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-    stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-    for (let i = 0; i < 34; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-    assert.equal(fluid.hangState?.active, true);
-
-    const cursor = createCursorEnemy(1440, 900);
-    cursor.mode = 'drawMoveToPaint';
-    cursor.targetAppId = 'paint';
-    cursor.x = app.currentRect.x + app.currentRect.width * 0.5;
-    cursor.y = app.currentRect.y + app.currentRect.height * 0.55;
-    const creatures: any[] = [];
-    const dummyPlayer = createStickman('player', 100, world.height - TASKBAR_HEIGHT);
-    for (let i = 0; i < 40; i++) stepCursorAndCreatures(cursor, creatures, world, dummyPlayer, 1 / 60, false);
-    assert.equal(cursor.mode, 'drawing');
-
-    // Align hanging FluidStick facing Cursor inside Paint and kick
-    fluid.hangState!.anchorX = cursor.x - 24;
-    fluid.facing = 1;
-    const fEv = stepFluidStick(fluid, world, { ...emptyInput(), attackPressed: true }, 1 / 60, cursor, creatures);
-    assert.equal(fEv.attacked, true);
-    assert.ok(fluid.hangKickTimer > 0.2);
-    assert.equal(fluid.hangState?.active, true);
-
-    const cEv = stepCursorAndCreatures(cursor, creatures, world, dummyPlayer, 1 / 60, false, [
-      {
-        x: fluid.x,
-        y: fluid.y,
-        facing: fluid.facing,
-        insideWindowId: fluid.insideWindowId,
-        hasSword: fluid.hasSword,
-        isPunching: false,
-        isSwingingSword: false,
-        isHangKicking: fluid.hangKickTimer > 0.04,
-        kickFootX: fluid.x + fluid.facing * 26,
-        kickFootY: fluid.y + 8,
-      },
-    ]);
-    assert.equal(cEv.interruptedDrawing, true, 'FluidStick hanging leg-kick must interrupt Paint drawing');
   }
 });
 
@@ -889,16 +670,5 @@ test('Req 5: Moving while HANGING ramps sway & shimmy smoothly with momentum and
   }
   assert.equal(player.hangState!.shimmyPhase ?? 0, phaseAtEdge, 'At ledge maxX boundary, shimmy must not cycle in place');
   assert.ok((player.hangState!.shimmyActiveBlend ?? 1) < 0.1, 'At ledge maxX boundary, shimmy blend settles smoothly');
-
-  // 2. FluidStick smooth moving-while-hanging check
-  const fluid = createFluidStick(cx, topY);
-  for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 34; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  stepFluidStick(fluid, world, { ...emptyInput(), left: true }, 1 / 60);
-  const fluidFirstBlend = fluid.hangState!.shimmyActiveBlend ?? 0;
-  assert.ok(fluidFirstBlend > 0 && fluidFirstBlend < 0.45);
-  for (let i = 0; i < 18; i++) stepFluidStick(fluid, world, { ...emptyInput(), left: true }, 1 / 60);
-  assert.ok((fluid.hangState!.swayAngle ?? 0) > 0.04, 'FluidStick body trails smoothly with leftward hang momentum');
 });
 

@@ -4,18 +4,26 @@ import { SettingsModal } from './components/SettingsModal';
 import { PlayableCharacterId, TitleOverlay } from './components/TitleOverlay';
 import { soundEngine } from './game/audio';
 import { CHARACTER_ORDER } from './game/characterState';
-import { layoutDesktopWorld } from './game/desktopState';
-import { renderFluidStick } from './game/fluidStick';
+import { triggerContextMenuOption } from './game/cursorAi';
+import {
+  closeContextMenu,
+  layoutDesktopWorld,
+  openContextMenu,
+  pointInRect,
+  updateContextMenuHover,
+} from './game/desktopState';
 import {
   clearAllRawInputs,
   createRawInputSnapshot,
   RawInputSnapshot,
 } from './game/inputController';
 import {
+  renderContextMenu,
   renderCursorEnemy,
   renderDesktopBackground,
   renderDrawnCreatures,
   renderParticles,
+  renderRecycleBin,
   renderStartMenu,
   renderStickman,
   renderTaskbar,
@@ -244,6 +252,107 @@ export default function App() {
     rt.rawInput.clearTouchAimAfterFrame = false;
   }, []);
 
+  const toWorldPoint = useCallback((clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    const rt = runtimeRef.current;
+    if (!canvas || !rt) return null;
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (clientX - rect.left - rt.viewOffsetX) / Math.max(0.01, rt.viewScale),
+      y: (clientY - rect.top - rt.viewOffsetY) / Math.max(0.01, rt.viewScale),
+    };
+  }, []);
+
+  const handleCanvasContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      e.preventDefault();
+      if (phaseRef.current !== 'playing' || isSettingsOpenRef.current) return;
+      const rt = runtimeRef.current;
+      const pt = toWorldPoint(e.clientX, e.clientY);
+      if (!rt || !pt) return;
+
+      const bin = rt.sim.world.recycleBin;
+      const onBin = pointInRect(pt.x, pt.y, bin.rect, 6);
+      openContextMenu(
+        rt.sim.world,
+        pt.x,
+        pt.y,
+        onBin ? 'recycleBin' : 'desktop',
+        onBin ? bin.trappedCharacterId : null
+      );
+      soundEngine.play('startToggle');
+    },
+    [toWorldPoint]
+  );
+
+  const handleCanvasMouseMove = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      if (phaseRef.current !== 'playing' || isSettingsOpenRef.current) return;
+      const rt = runtimeRef.current;
+      if (!rt || !rt.sim.world.contextMenu.isOpen) return;
+      if (rt.sim.cursor.mode === 'binMenuNavigate') return;
+      const pt = toWorldPoint(e.clientX, e.clientY);
+      if (!pt) return;
+      updateContextMenuHover(rt.sim.world, pt.x, pt.y);
+    },
+    [toWorldPoint]
+  );
+
+  const handleCanvasMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      if (e.button !== 0 || phaseRef.current !== 'playing' || isSettingsOpenRef.current) return;
+      const rt = runtimeRef.current;
+      if (!rt || !rt.sim.world.contextMenu.isOpen) return;
+      const pt = toWorldPoint(e.clientX, e.clientY);
+      if (!pt) return;
+
+      const cm = rt.sim.world.contextMenu;
+      const clickedItem = cm.items.find((item) => pointInRect(pt.x, pt.y, item.rect, 0));
+      if (clickedItem) {
+        const activeActor = getActiveStickmanActor(rt.sim, activeCharacterRef.current);
+        triggerContextMenuOption(
+          rt.sim.world,
+          clickedItem.id,
+          [rt.sim.player, rt.sim.redPlayer, rt.sim.partner],
+          rt.sim.cursor,
+          rt.sim.creatures,
+          activeActor,
+          {
+            grabbedPlayer: false,
+            threwPlayer: false,
+            openedAppId: null,
+            toggledStartMenu: false,
+            smashedPlayer: false,
+            crushedAtEdge: false,
+            startedDrawing: false,
+            completedStep: false,
+            awakenedCreature: false,
+            interruptedDrawing: false,
+            creatureHitPlayer: false,
+            creatureDispelled: false,
+            playerHitCreature: false,
+            pickedUpSword: false,
+            threwSword: false,
+            capturedInBin: false,
+            openedContextMenu: false,
+            menuOptionTriggered: null,
+            deletedPlayer: false,
+            rescuedPlayer: false,
+            hitRecycleBin: false,
+            promotedPlayer: false,
+            cursorDistracted: false,
+            impactX: pt.x,
+            impactY: pt.y,
+          }
+        );
+        soundEngine.play('startToggle');
+      } else {
+        closeContextMenu(rt.sim.world);
+      }
+    },
+    [toWorldPoint]
+  );
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -344,29 +453,31 @@ export default function App() {
         return;
       }
 
-      // Live in-game 4-character control switching (Tab or 1 / 2 / 3 / 4)
+      // Live in-game character control switching (Tab or 1 / 2 / 3)
       if (!e.repeat && phaseRef.current === 'playing') {
         if (e.code === 'Tab') {
           e.preventDefault();
           const idx = CHARACTER_ORDER.indexOf(activeCharacterRef.current);
-          const next = CHARACTER_ORDER[(idx + 1) % CHARACTER_ORDER.length];
-          handleSelectCharacter(next);
+          for (let offset = 1; offset <= CHARACTER_ORDER.length; offset++) {
+            const candidate = CHARACTER_ORDER[(idx + offset) % CHARACTER_ORDER.length];
+            const candActor = getActiveStickmanActor(rt.sim, candidate);
+            if (!candActor.eliminated) {
+              handleSelectCharacter(candidate);
+              break;
+            }
+          }
           return;
         }
-        if (e.code === 'Digit1') {
+        if (e.code === 'Digit1' && !rt.sim.player.eliminated) {
           handleSelectCharacter('orange');
           return;
         }
-        if (e.code === 'Digit2') {
+        if (e.code === 'Digit2' && !rt.sim.redPlayer.eliminated) {
           handleSelectCharacter('red');
           return;
         }
-        if (e.code === 'Digit3') {
+        if (e.code === 'Digit3' && !rt.sim.partner.eliminated) {
           handleSelectCharacter('blue');
-          return;
-        }
-        if (e.code === 'Digit4') {
-          handleSelectCharacter('fluid');
           return;
         }
       }
@@ -421,12 +532,22 @@ export default function App() {
         soundEngine.play(stepResult.sounds[i]);
       }
 
+      let resolvedActiveChar = activeCharacterRef.current;
+      const currentActor = getActiveStickmanActor(sim, resolvedActiveChar);
+      if (currentActor.eliminated) {
+        const fallback = CHARACTER_ORDER.find((id) => !getActiveStickmanActor(sim, id).eliminated);
+        if (fallback) {
+          resolvedActiveChar = fallback;
+          handleSelectCharacter(fallback);
+        }
+      }
+
       const shouldRender = phaseRef.current !== 'paused' || !rt.pausedRendered || sim.trauma > 0;
       if (shouldRender) {
         if (phaseRef.current === 'paused') {
           rt.pausedRendered = true;
         }
-        const focusActor = getActiveStickmanActor(sim, activeChar);
+        const focusActor = getActiveStickmanActor(sim, resolvedActiveChar);
         ctx.save();
         if (rt.viewOffsetX > 0 || rt.viewOffsetY > 0) {
           ctx.save();
@@ -441,45 +562,38 @@ export default function App() {
         }
 
         renderDesktopBackground(ctx, sim.world.width, sim.world.height, sim.elapsed);
+        renderRecycleBin(ctx, sim.world, sim.elapsed);
         renderWindowsLayered(ctx, sim.world, focusActor, (appId) => {
-          if (sim.partner.insideWindowId === appId) {
+          if (sim.partner.insideWindowId === appId && !sim.partner.eliminated) {
             renderStickman(ctx, sim.partner, sim.elapsed);
           }
-          if (sim.fluidStick.insideWindowId === appId) {
-            renderFluidStick(ctx, sim.fluidStick, sim.elapsed);
-          }
-          if (sim.redPlayer.insideWindowId === appId) {
+          if (sim.redPlayer.insideWindowId === appId && !sim.redPlayer.eliminated) {
             renderStickman(ctx, sim.redPlayer, sim.elapsed);
           }
-          if (sim.player.insideWindowId === appId) {
+          if (sim.player.insideWindowId === appId && !sim.player.eliminated) {
             renderStickman(ctx, sim.player, sim.elapsed);
           }
         });
         renderDrawnCreatures(ctx, sim.creatures);
         renderStartMenu(ctx, sim.world);
         renderTaskbar(ctx, sim.world, focusActor);
-        if (!sim.partner.insideWindowId) {
+        if (!sim.partner.insideWindowId && !sim.partner.eliminated) {
           renderStickman(ctx, sim.partner, sim.elapsed);
         }
-        if (!sim.fluidStick.insideWindowId) {
-          renderFluidStick(ctx, sim.fluidStick, sim.elapsed);
-        }
-        if (!sim.redPlayer.insideWindowId) {
+        if (!sim.redPlayer.insideWindowId && !sim.redPlayer.eliminated) {
           renderStickman(ctx, sim.redPlayer, sim.elapsed);
         }
-        if (!sim.player.insideWindowId) {
+        if (!sim.player.insideWindowId && !sim.player.eliminated) {
           renderStickman(ctx, sim.player, sim.elapsed);
         }
+        renderContextMenu(ctx, sim.world);
         renderCursorEnemy(ctx, sim.cursor, focusActor);
         renderParticles(ctx, sim.particles);
         ctx.restore();
       }
 
-      const hudActor =
-        activeChar === 'fluid'
-          ? sim.fluidStick
-          : getActiveStickmanActor(sim, activeChar);
-      const hudKey = `${phaseRef.current}|${activeChar}|${sim.world.openCount}|${sim.world.closedCount}|${hudActor.hp}`;
+      const hudActor = getActiveStickmanActor(sim, resolvedActiveChar);
+      const hudKey = `${phaseRef.current}|${resolvedActiveChar}|${sim.world.openCount}|${sim.world.closedCount}|${hudActor.hp}`;
       if (hudKey !== rt.lastHudKey) {
         rt.lastHudKey = hudKey;
         document.body.dataset.openWindows = String(sim.world.openCount);
@@ -521,6 +635,9 @@ export default function App() {
       <canvas
         ref={canvasRef}
         data-testid="game-canvas"
+        onContextMenu={handleCanvasContextMenu}
+        onMouseMove={handleCanvasMouseMove}
+        onMouseDown={handleCanvasMouseDown}
         className="block h-full w-full"
       />
 

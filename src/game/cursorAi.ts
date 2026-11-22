@@ -1,10 +1,16 @@
+import { stickmanIdToCharacterId } from './characterState';
 import {
   closeAppFromStickman,
+  closeContextMenu,
   getActiveSolidRects,
+  minimizeAppFromStickman,
   moveWindowByCursor,
   openAppFromStickman,
+  openContextMenu,
+  pointInRect,
   TASKBAR_HEIGHT,
   triggerStartMenuByCursor,
+  updateContextMenuHover,
   WINDOW_TITLEBAR_HEIGHT,
 } from './desktopState';
 import {
@@ -20,6 +26,7 @@ import {
 } from './physics';
 import {
   AppId,
+  ContextMenuOptionId,
   CursorEnemyState,
   DesktopWorld,
   DrawnCreatureKind,
@@ -72,6 +79,11 @@ export function createCursorEnemy(worldWidth: number, worldHeight: number): Curs
     trail: [],
     ripples: [],
     droppedSwords: [],
+    binCooldown: 3.5,
+    targetStickmanId: null,
+    distractedTargetId: null,
+    distractedTimer: 0,
+    menuHoverTimer: 0,
   };
 }
 
@@ -630,6 +642,7 @@ export interface SwordControlInput {
 }
 
 export interface CombatAttackerProbe {
+  id?: 'player' | 'red' | 'partner';
   x: number;
   y: number;
   facing: -1 | 1;
@@ -641,6 +654,7 @@ export interface CombatAttackerProbe {
   isHangKicking?: boolean;
   kickFootX?: number;
   kickFootY?: number;
+  superPowered?: boolean;
 }
 
 export interface CursorAndCreaturesEvents {
@@ -659,6 +673,14 @@ export interface CursorAndCreaturesEvents {
   playerHitCreature: boolean;
   pickedUpSword: boolean;
   threwSword: boolean;
+  capturedInBin: boolean;
+  openedContextMenu: boolean;
+  menuOptionTriggered: ContextMenuOptionId | null;
+  deletedPlayer: boolean;
+  rescuedPlayer: boolean;
+  hitRecycleBin: boolean;
+  promotedPlayer: boolean;
+  cursorDistracted: boolean;
   impactX: number;
   impactY: number;
 }
@@ -1216,6 +1238,9 @@ function stepActiveDrawnCreature(
   }
 
   if (hitByPlayerDmg > 0) {
+    if ((player.superPowerTimer ?? 0) > 0) {
+      hitByPlayerDmg = Math.round(hitByPlayerDmg * 1.6);
+    }
     creature.hp -= hitByPlayerDmg;
     creature.hitFlash = 1;
     events.playerHitCreature = true;
@@ -1264,6 +1289,188 @@ function stepActiveDrawnCreature(
   return true;
 }
 
+function findStickmanById(
+  stickmen: Stickman[],
+  id: 'player' | 'red' | 'partner' | null | undefined
+): Stickman | undefined {
+  if (!id) return undefined;
+  return stickmen.find((s) => s.id === id && !s.eliminated);
+}
+
+function findStickmanByCharacterId(
+  stickmen: Stickman[],
+  charId: string | null | undefined
+): Stickman | undefined {
+  if (!charId) return undefined;
+  return stickmen.find((s) => stickmanIdToCharacterId(s.id) === charId && !s.eliminated);
+}
+
+export function hitRecycleBin(
+  world: DesktopWorld,
+  stickmen: Stickman[],
+  cursor: CursorEnemyState,
+  power: number,
+  impactX: number,
+  impactY: number,
+  dt: number,
+  events: CursorAndCreaturesEvents
+): boolean {
+  const bin = world.recycleBin;
+  if (!bin.trappedCharacterId || bin.hitCooldown > 0) return false;
+
+  bin.hitCooldown = 0.14;
+  bin.rescueHits += Math.max(1, power);
+  bin.shakeTimer = 0.34;
+  bin.hitFlash = 1;
+  events.hitRecycleBin = true;
+  events.impactX = impactX;
+  events.impactY = impactY;
+  addClickRipple(cursor, impactX, impactY, '#FBBF24');
+
+  if (bin.rescueHits >= bin.hitsRequired) {
+    const trapped = findStickmanByCharacterId(stickmen, bin.trappedCharacterId);
+    bin.trappedCharacterId = null;
+    bin.rescueHits = 0;
+    bin.ejectAnimTimer = 0.45;
+    if (world.contextMenu.isOpen && world.contextMenu.targetKind === 'recycleBin') {
+      closeContextMenu(world);
+    }
+    if (trapped) {
+      trapped.trappedInBin = false;
+      trapped.cursorGrabbed = false;
+      const ejectDir: -1 | 1 = bin.rect.x < world.width * 0.5 ? 1 : -1;
+      const ejectX = bin.rect.x + bin.rect.width * 0.5 + ejectDir * 24;
+      const ejectY = bin.rect.y - 10;
+      const dx = ejectX - trapped.points.pelvis.x;
+      const dy = ejectY - trapped.points.pelvis.y;
+      for (const k of Object.keys(trapped.points) as Array<keyof typeof trapped.points>) {
+        trapped.points[k].x += dx;
+        trapped.points[k].y += dy;
+        trapped.points[k].prevX = trapped.points[k].x;
+        trapped.points[k].prevY = trapped.points[k].y;
+      }
+      launchStickmanWithVelocity(trapped, ejectDir * 270, -480, Math.max(dt, 1 / 60), false);
+      trapped.invulnTimer = Math.max(trapped.invulnTimer, 0.75);
+      trapped.launchGraceTimer = 0.35;
+    }
+    if (
+      cursor.mode === 'binRightClick' ||
+      cursor.mode === 'binMenuNavigate' ||
+      cursor.mode === 'binGrabCarry'
+    ) {
+      cursor.mode = 'stalk';
+      cursor.visual = 'pointer';
+      cursor.binCooldown = 6.5;
+      cursor.decisionCooldown = 0.9;
+      cursor.modeTimer = 0;
+    }
+    events.rescuedPlayer = true;
+    addClickRipple(cursor, bin.rect.x + bin.rect.width * 0.5, bin.rect.y + 12, '#34D399');
+  }
+  return true;
+}
+
+export function triggerContextMenuOption(
+  world: DesktopWorld,
+  optionId: ContextMenuOptionId,
+  stickmen: Stickman[],
+  cursor: CursorEnemyState,
+  _creatures: DrawnCreatureState[],
+  triggeringStickman: Stickman | null,
+  events: CursorAndCreaturesEvents
+): boolean {
+  const cm = world.contextMenu;
+  if (!cm.isOpen) return false;
+  const item = cm.items.find((it) => it.id === optionId);
+  if (!item) return false;
+
+  item.hitFlash = 1;
+  cm.lastTriggeredId = optionId;
+  cm.lastTriggeredFlash = 0.65;
+  events.menuOptionTriggered = optionId;
+  events.impactX = item.rect.x + item.rect.width * 0.5;
+  events.impactY = item.rect.y + item.rect.height * 0.5;
+
+  const bin = world.recycleBin;
+  const trapped = findStickmanByCharacterId(stickmen, bin.trappedCharacterId);
+
+  if (optionId === 'delete') {
+    const victim =
+      trapped ?? findStickmanByCharacterId(stickmen, cm.targetCharacterId) ?? null;
+    if (victim && (cm.targetKind === 'recycleBin' || victim.trappedInBin)) {
+      if (victim.hasSword) {
+        victim.hasSword = false;
+        spawnDroppedSword(
+          cursor,
+          bin.rect.x + bin.rect.width * 0.5,
+          bin.rect.y + 14,
+          95,
+          -200,
+          0.25,
+          false
+        );
+      }
+      victim.trappedInBin = false;
+      victim.cursorGrabbed = false;
+      victim.eliminated = true;
+      victim.hp = 0;
+      bin.trappedCharacterId = null;
+      bin.rescueHits = 0;
+      bin.shakeTimer = 0.3;
+      bin.hitFlash = 1;
+      events.deletedPlayer = true;
+      addClickRipple(cursor, bin.rect.x + bin.rect.width * 0.5, bin.rect.y + 24, '#EF4444');
+    } else if (cm.targetKind === 'desktop') {
+      const openApp = world.apps.find((a) => a.status === 'open');
+      if (openApp) closeAppFromStickman(world, openApp.id);
+    }
+  } else if (optionId === 'recycle') {
+    if (trapped && triggeringStickman && triggeringStickman !== trapped) {
+      // Rescuer hit Recycle in menu: eject trapped player out of bin!
+      hitRecycleBin(
+        world,
+        stickmen,
+        cursor,
+        bin.hitsRequired,
+        events.impactX,
+        events.impactY,
+        1 / 60,
+        events
+      );
+    } else {
+      const targetWin = world.apps.find((a) => a.status === 'open');
+      if (targetWin) {
+        minimizeAppFromStickman(world, targetWin.id);
+      }
+    }
+    addClickRipple(cursor, events.impactX, events.impactY, '#38BDF8');
+  } else if (optionId === 'promote') {
+    const recipient =
+      triggeringStickman ??
+      findStickmanByCharacterId(stickmen, cm.targetCharacterId) ??
+      stickmen.find((s) => !s.eliminated && !s.trappedInBin) ??
+      stickmen[0];
+    if (recipient && !recipient.eliminated) {
+      recipient.superPowerTimer = 12;
+      recipient.hp = Math.min(recipient.maxHp, recipient.hp + 35);
+      recipient.coopBoostFlash = 1;
+      events.promotedPlayer = true;
+      addClickRipple(
+        cursor,
+        recipient.points.pelvis.x,
+        recipient.points.pelvis.y,
+        '#FBBF24'
+      );
+    }
+  } else {
+    // Reserved <empty> slot: harmlessly flashes and cancels menu
+    addClickRipple(cursor, events.impactX, events.impactY, '#94A3B8');
+  }
+
+  closeContextMenu(world);
+  return true;
+}
+
 export function stepCursorAndCreatures(
   cursor: CursorEnemyState,
   creatures: DrawnCreatureState[],
@@ -1273,7 +1480,8 @@ export function stepCursorAndCreatures(
   pickThrowInput: boolean | SwordControlInput = false,
   extraAttackers: CombatAttackerProbe[] = [],
   swordActor?: Stickman,
-  attackThrowInput?: SwordControlInput
+  attackThrowInput?: SwordControlInput,
+  allStickmen?: Stickman[]
 ): CursorAndCreaturesEvents {
   const events: CursorAndCreaturesEvents = {
     grabbedPlayer: false,
@@ -1291,10 +1499,19 @@ export function stepCursorAndCreatures(
     playerHitCreature: false,
     pickedUpSword: false,
     threwSword: false,
+    capturedInBin: false,
+    openedContextMenu: false,
+    menuOptionTriggered: null,
+    deletedPlayer: false,
+    rescuedPlayer: false,
+    hitRecycleBin: false,
+    promotedPlayer: false,
+    cursorDistracted: false,
     impactX: cursor.x,
     impactY: cursor.y,
   };
 
+  const stickmen = allStickmen && allStickmen.length > 0 ? allStickmen : [player];
   const clampedDt = Math.min(dt, 0.05);
   cursor.hoverPhase += clampedDt * 3.1;
   cursor.modeTimer += clampedDt;
@@ -1304,6 +1521,12 @@ export function stepCursorAndCreatures(
   if (cursor.startTrapCooldown > 0) cursor.startTrapCooldown = Math.max(0, cursor.startTrapCooldown - clampedDt);
   if (cursor.drawCooldown > 0) cursor.drawCooldown = Math.max(0, cursor.drawCooldown - clampedDt);
   if (cursor.smashCooldown > 0) cursor.smashCooldown = Math.max(0, cursor.smashCooldown - clampedDt);
+  if (cursor.binCooldown && cursor.binCooldown > 0) {
+    cursor.binCooldown = Math.max(0, cursor.binCooldown - clampedDt);
+  }
+  if (cursor.distractedTimer && cursor.distractedTimer > 0) {
+    cursor.distractedTimer = Math.max(0, cursor.distractedTimer - clampedDt);
+  }
   if (cursor.stunTimer > 0) cursor.stunTimer = Math.max(0, cursor.stunTimer - clampedDt);
 
   for (let i = cursor.ripples.length - 1; i >= 0; i--) {
@@ -1317,23 +1540,33 @@ export function stepCursorAndCreatures(
   const solidRects = getActiveSolidRects(world, clampedDt);
   const floorY = world.height - TASKBAR_HEIGHT;
 
-  const playerKickFoot = player.facing === 1 ? player.points.rFoot : player.points.lFoot;
-  const attackers: CombatAttackerProbe[] = [
-    {
-      x: pPelvis.x,
-      y: pPelvis.y,
-      facing: player.facing,
-      insideWindowId: player.insideWindowId,
-      hasSword: player.hasSword,
-      isPunching: player.attackTimer > 0.04,
-      isSwingingSword: player.swordSwingTimer > 0.04,
-      isDashing: player.dashTimer > 0,
-      isHangKicking: player.hangKickTimer > 0.04,
-      kickFootX: playerKickFoot.x,
-      kickFootY: playerKickFoot.y,
-    },
-    ...extraAttackers,
-  ];
+  const stickmanProbes: CombatAttackerProbe[] = stickmen
+    .filter((s) => !s.eliminated && !s.trappedInBin)
+    .map((s) => {
+      const kf = s.facing === 1 ? s.points.rFoot : s.points.lFoot;
+      return {
+        id: s.id,
+        x: s.points.pelvis.x,
+        y: s.points.pelvis.y,
+        facing: s.facing,
+        insideWindowId: s.insideWindowId,
+        hasSword: s.hasSword,
+        isPunching: s.attackTimer > 0.04,
+        isSwingingSword: s.swordSwingTimer > 0.04,
+        isDashing: s.dashTimer > 0,
+        isHangKicking: s.hangKickTimer > 0.04,
+        kickFootX: kf.x,
+        kickFootY: kf.y,
+        superPowered: (s.superPowerTimer ?? 0) > 0,
+      };
+    });
+
+  const attackers: CombatAttackerProbe[] = [...stickmanProbes];
+  for (const ex of extraAttackers) {
+    if (!attackers.some((a) => Math.hypot(a.x - ex.x, a.y - ex.y) < 4)) {
+      attackers.push(ex);
+    }
+  }
 
   // Strikes from inside Paint interrupt Cursor drawing (hitting Cursor OR the in-progress drawing)
   const isCursorDrawingMode = cursor.mode === 'drawing' || cursor.mode === 'drawMoveToPaint';
@@ -1409,6 +1642,91 @@ export function stepCursorAndCreatures(
     }
   }
 
+  // Melee / sword swing / kick interacting directly with Open Context Menu options & Recycle Bin
+  for (const atk of attackers) {
+    const attacking =
+      atk.isSwingingSword || atk.isPunching || Boolean(atk.isDashing) || Boolean(atk.isHangKicking);
+    if (!attacking) continue;
+    const atkStickman = findStickmanById(stickmen, atk.id) ?? player;
+    const reachDist = atk.isSwingingSword ? 40 : 24;
+    const strikeX = atk.isHangKicking
+      ? (atk.kickFootX ?? atk.x + atk.facing * 22)
+      : atk.x + atk.facing * reachDist;
+    const strikeY = atk.isHangKicking ? (atk.kickFootY ?? atk.y + 6) : atk.y - 6;
+
+    if (world.contextMenu.isOpen) {
+      for (const item of world.contextMenu.items) {
+        if (
+          pointInRect(strikeX, strikeY, item.rect, 10) ||
+          pointInRect(atk.x, atk.y, item.rect, 8)
+        ) {
+          triggerContextMenuOption(world, item.id, stickmen, cursor, creatures, atkStickman, events);
+          if (cursor.mode === 'binMenuNavigate' || cursor.mode === 'binRightClick') {
+            cursor.mode = 'stalk';
+            cursor.visual = 'pointer';
+            cursor.decisionCooldown = 0.8;
+          }
+          break;
+        }
+      }
+    }
+
+    if (world.recycleBin.trappedCharacterId && world.recycleBin.hitCooldown <= 0) {
+      const pad = atk.isSwingingSword ? 26 : 16;
+      if (
+        pointInRect(strikeX, strikeY, world.recycleBin.rect, pad) ||
+        pointInRect(atk.x, atk.y, world.recycleBin.rect, pad)
+      ) {
+        hitRecycleBin(
+          world,
+          stickmen,
+          cursor,
+          atk.superPowered ? 2 : 1,
+          world.recycleBin.rect.x + world.recycleBin.rect.width * 0.5,
+          world.recycleBin.rect.y + world.recycleBin.rect.height * 0.5,
+          clampedDt,
+          events
+        );
+      }
+    }
+  }
+
+  const triggerCursorHitAndDistraction = (
+    attackerId: 'player' | 'red' | 'partner' | undefined,
+    fromX: number,
+    stunSec = 0.52
+  ) => {
+    const wasBinOrMenuFlow =
+      cursor.mode === 'binGrabApproach' ||
+      cursor.mode === 'binGrabCarry' ||
+      cursor.mode === 'binRightClick' ||
+      cursor.mode === 'binMenuNavigate' ||
+      world.recycleBin.trappedCharacterId !== null;
+
+    for (const s of stickmen) {
+      s.cursorGrabbed = false;
+    }
+
+    cursor.stunTimer = stunSec;
+    cursor.vx = (cursor.x >= fromX ? 1 : -1) * 340;
+    cursor.vy = -220;
+    cursor.visual = 'pointer';
+
+    if (wasBinOrMenuFlow) {
+      cursor.mode = 'distractedChase';
+      cursor.distractedTargetId = attackerId ?? player.id;
+      cursor.distractedTimer = 5.2;
+      cursor.modeTimer = 0;
+      events.cursorDistracted = true;
+    } else if (cursor.mode === 'grabCarry' || cursor.mode === 'windowSmash') {
+      cursor.mode = 'stalk';
+      cursor.modeTimer = 0;
+    }
+    addClickRipple(cursor, cursor.x, cursor.y, '#EF4444');
+    events.impactX = cursor.x;
+    events.impactY = cursor.y;
+  };
+
   // Melee / sword swing / hanging-kick hitting Cursor outside drawing mode
   if (cursor.stunTimer <= 0 && cursor.mode !== 'drawing' && cursor.mode !== 'drawMoveToPaint') {
     for (const atk of attackers) {
@@ -1422,17 +1740,7 @@ export function stepCursorAndCreatures(
         (atk.isPunching && distCursorBody < 42) ||
         (atk.isHangKicking && distCursorKick < 48)
       ) {
-        cursor.stunTimer = 0.52;
-        cursor.vx = (cursor.x >= atk.x ? 1 : -1) * 340;
-        cursor.vy = -220;
-        if (cursor.mode === 'grabCarry' || cursor.mode === 'windowSmash') {
-          cursor.mode = 'stalk';
-          cursor.visual = 'pointer';
-          player.cursorGrabbed = false;
-        }
-        addClickRipple(cursor, cursor.x, cursor.y, '#EF4444');
-        events.impactX = cursor.x;
-        events.impactY = cursor.y;
+        triggerCursorHitAndDistraction(atk.id, atk.x, 0.52);
         break;
       }
     }
@@ -1461,15 +1769,34 @@ export function stepCursorAndCreatures(
       const smashWindow = chooseOpenWindowForSmash(world, player);
       const closedApps = world.apps.filter((a) => a.status === 'closed' || a.status === 'minimized');
       const activeCreatures = creatures.filter((c) => c.status === 'active');
+      const eligibleBinVictims = stickmen.filter(
+        (s) => !s.eliminated && !s.trappedInBin && !s.cursorGrabbed
+      );
 
-      // 1. Open Start Menu trap if player is near Start zone
-      if (isPlayerNearStartTrapZone(world, player) && cursor.startTrapCooldown <= 0) {
+      // 0. If someone is trapped in Recycle Bin and cursor is no longer distracted, return to Delete them
+      if (world.recycleBin.trappedCharacterId && (cursor.distractedTimer ?? 0) <= 0) {
+        cursor.mode = 'binRightClick';
+        cursor.modeTimer = 0;
+      } else if (isPlayerNearStartTrapZone(world, player) && cursor.startTrapCooldown <= 0) {
+        // 1. Open Start Menu trap if player is near Start zone
         cursor.mode = 'openStartTrap';
         cursor.modeTimer = 0;
       } else if (edgeCheck.nearEdge && smashWindow && cursor.windowCooldown <= 0 && Math.random() < 0.48) {
         // 2. With a controlled chance, grab an open window to crush player near screen edge
         cursor.mode = 'windowGrab';
         cursor.targetAppId = smashWindow.id;
+        cursor.modeTimer = 0;
+      } else if (
+        !world.recycleBin.trappedCharacterId &&
+        (cursor.binCooldown ?? 0) <= 0 &&
+        cursor.grabCooldown <= 0 &&
+        eligibleBinVictims.length > 0 &&
+        Math.random() < 0.38
+      ) {
+        // 2b. Capture a player and drag them to the Recycle Bin
+        const chosen = eligibleBinVictims[Math.floor(Math.random() * eligibleBinVictims.length)];
+        cursor.targetStickmanId = chosen.id;
+        cursor.mode = 'binGrabApproach';
         cursor.modeTimer = 0;
       } else if (
         cursor.drawCooldown <= 0 &&
@@ -1480,7 +1807,7 @@ export function stepCursorAndCreatures(
         cursor.mode = 'drawMoveToPaint';
         cursor.targetAppId = 'paint';
         cursor.modeTimer = 0;
-      } else if (cursor.grabCooldown <= 0 && !player.cursorGrabbed) {
+      } else if (cursor.grabCooldown <= 0 && !player.cursorGrabbed && !player.eliminated && !player.trappedInBin) {
         // 5. Swoop down to grab player's legs and throw them
         cursor.mode = 'grabApproach';
         cursor.modeTimer = 0;
@@ -1494,6 +1821,197 @@ export function stepCursorAndCreatures(
         cursor.modeTimer = 0;
       } else {
         cursor.decisionCooldown = 0.5;
+      }
+    }
+  } else if (cursor.mode === 'binGrabApproach') {
+    cursor.visual = 'pointer';
+    const victim = findStickmanById(stickmen, cursor.targetStickmanId) ?? player;
+    if (victim.eliminated || victim.trappedInBin) {
+      cursor.mode = 'stalk';
+      cursor.decisionCooldown = 0.4;
+    } else {
+      const dL = Math.hypot(victim.points.lFoot.x - cursor.x, victim.points.lFoot.y - cursor.y);
+      const dR = Math.hypot(victim.points.rFoot.x - cursor.x, victim.points.rFoot.y - cursor.y);
+      const limbKey: 'lFoot' | 'rFoot' = dL <= dR ? 'lFoot' : 'rFoot';
+      const limbPt = victim.points[limbKey];
+
+      const dist = steerCursorToward(cursor, limbPt.x, limbPt.y, world, clampedDt, 760, 3400);
+      if (dist < 28 && victim.dashTimer <= 0 && victim.hurtTimer <= 0) {
+        cursor.mode = 'binGrabCarry';
+        cursor.visual = 'grab';
+        cursor.targetStickmanId = victim.id;
+        cursor.grabbedLimb = limbKey;
+        cursor.grabHoldTime = 0;
+        cursor.modeTimer = 0;
+        victim.cursorGrabbed = true;
+        victim.wallClingSide = 0;
+        victim.wallClingTimer = 0;
+        victim.hangState = null;
+        victim.hangPullUpTimer = 0;
+        victim.ledgeClimbTimer = 0;
+        victim.hangKickTimer = 0;
+        victim.standingSurface = null;
+        victim.insideWindowId = null;
+        victim.grounded = false;
+        addClickRipple(cursor, limbPt.x, limbPt.y, '#F97316');
+        events.grabbedPlayer = true;
+        events.impactX = limbPt.x;
+        events.impactY = limbPt.y;
+      } else if (cursor.modeTimer > 2.6) {
+        cursor.mode = 'stalk';
+        cursor.binCooldown = 2.5;
+        cursor.decisionCooldown = 0.5;
+      }
+    }
+  } else if (cursor.mode === 'binGrabCarry') {
+    cursor.visual = 'grab';
+    cursor.grabHoldTime += clampedDt;
+    const victim = findStickmanById(stickmen, cursor.targetStickmanId) ?? player;
+    if (victim.eliminated || victim.trappedInBin) {
+      victim.cursorGrabbed = false;
+      cursor.mode = 'stalk';
+      cursor.visual = 'pointer';
+      cursor.decisionCooldown = 0.5;
+    } else {
+      victim.cursorGrabbed = true;
+      const bin = world.recycleBin.rect;
+      const binDropX = bin.x + bin.width * 0.5;
+      const binDropY = bin.y - 8;
+      const isInitialLift = cursor.grabHoldTime < 0.22;
+      const targetX = isInitialLift ? cursor.x : binDropX;
+      const targetY = isInitialLift ? Math.min(cursor.y, binDropY + 30) : binDropY;
+      const dist = steerCursorToward(
+        cursor,
+        targetX,
+        targetY,
+        world,
+        clampedDt,
+        isInitialLift ? 1180 : 680,
+        5200
+      );
+
+      const grabbedPt = victim.points[cursor.grabbedLimb];
+      const pullDx = clamp(cursor.x - grabbedPt.x, -44, 44);
+      const pullDy = clamp(cursor.y - grabbedPt.y, -48, 48);
+      const allKeys = Object.keys(victim.points) as Array<keyof typeof victim.points>;
+      for (const k of allKeys) {
+        const weight = k === cursor.grabbedLimb ? 0.94 : 0.78;
+        victim.points[k].x += pullDx * weight;
+        victim.points[k].y += pullDy * weight;
+        victim.points[k].prevX = victim.points[k].x;
+        victim.points[k].prevY = victim.points[k].y;
+      }
+      resolveStickmanWorldNow(victim, world, clampedDt);
+
+      if ((cursor.grabHoldTime >= 0.4 && dist < 28) || cursor.grabHoldTime >= 2.8) {
+        victim.cursorGrabbed = false;
+        victim.trappedInBin = true;
+        world.recycleBin.trappedCharacterId = stickmanIdToCharacterId(victim.id);
+        world.recycleBin.rescueHits = 0;
+        world.recycleBin.shakeTimer = 0.32;
+        world.recycleBin.hitFlash = 0.85;
+        addClickRipple(cursor, binDropX, bin.y + 18, '#F97316');
+        events.capturedInBin = true;
+        events.impactX = binDropX;
+        events.impactY = bin.y + 18;
+
+        cursor.mode = 'binRightClick';
+        cursor.visual = 'pointer';
+        cursor.modeTimer = 0;
+      }
+    }
+  } else if (cursor.mode === 'binRightClick') {
+    cursor.visual = 'pointer';
+    if (!world.recycleBin.trappedCharacterId) {
+      cursor.mode = 'stalk';
+      cursor.decisionCooldown = 0.5;
+    } else {
+      const bin = world.recycleBin.rect;
+      const clickX = bin.x + bin.width * 0.6;
+      const clickY = bin.y + bin.height * 0.45;
+      const dist = steerCursorToward(cursor, clickX, clickY, world, clampedDt, 640, 2800);
+      if (dist < 18 && cursor.modeTimer >= 0.14) {
+        openContextMenu(
+          world,
+          bin.x + bin.width + 6,
+          bin.y + 10,
+          'recycleBin',
+          world.recycleBin.trappedCharacterId
+        );
+        addClickRipple(cursor, clickX, clickY, '#38BDF8');
+        events.openedContextMenu = true;
+        events.impactX = clickX;
+        events.impactY = clickY;
+        cursor.mode = 'binMenuNavigate';
+        cursor.modeTimer = 0;
+        cursor.menuHoverTimer = 0;
+      } else if (cursor.modeTimer > 3.2) {
+        cursor.mode = 'stalk';
+        cursor.decisionCooldown = 0.5;
+      }
+    }
+  } else if (cursor.mode === 'binMenuNavigate') {
+    cursor.visual = 'pointer';
+    if (!world.contextMenu.isOpen || !world.recycleBin.trappedCharacterId) {
+      cursor.mode = 'stalk';
+      cursor.decisionCooldown = 0.5;
+    } else {
+      const delItem = world.contextMenu.items.find((it) => it.id === 'delete');
+      if (!delItem) {
+        closeContextMenu(world);
+        cursor.mode = 'stalk';
+        cursor.decisionCooldown = 0.5;
+      } else if (cursor.modeTimer >= 0.22) {
+        const tx = delItem.rect.x + delItem.rect.width * 0.35;
+        const ty = delItem.rect.y + delItem.rect.height * 0.5;
+        steerCursorToward(cursor, tx, ty, world, clampedDt, 175, 1600);
+        const hoverIdx = updateContextMenuHover(world, cursor.x, cursor.y);
+        if (hoverIdx >= 0 && world.contextMenu.items[hoverIdx]?.id === 'delete') {
+          cursor.menuHoverTimer = (cursor.menuHoverTimer ?? 0) + clampedDt;
+          if (cursor.menuHoverTimer >= 0.34) {
+            triggerContextMenuOption(world, 'delete', stickmen, cursor, creatures, null, events);
+            cursor.mode = 'stalk';
+            cursor.binCooldown = 6.5;
+            cursor.grabCooldown = 2.6;
+            cursor.decisionCooldown = 1.0;
+            cursor.modeTimer = 0;
+          }
+        }
+      }
+    }
+  } else if (cursor.mode === 'distractedChase') {
+    cursor.visual = 'pointer';
+    const target =
+      findStickmanById(stickmen, cursor.distractedTargetId) ??
+      stickmen.find((s) => !s.eliminated && !s.trappedInBin) ??
+      player;
+    if (!target || target.eliminated || (cursor.distractedTimer ?? 0) <= 0) {
+      if (world.recycleBin.trappedCharacterId) {
+        cursor.mode = 'binRightClick';
+      } else {
+        cursor.mode = 'stalk';
+      }
+      cursor.modeTimer = 0;
+      cursor.decisionCooldown = 0.4;
+    } else {
+      const tPelvis = target.points.pelvis;
+      const dist = steerCursorToward(
+        cursor,
+        tPelvis.x + Math.sin(cursor.hoverPhase * 1.6) * 44,
+        tPelvis.y - 34,
+        world,
+        clampedDt,
+        690,
+        3000
+      );
+      if (dist < 42 && cursor.grabCooldown <= 0 && cursor.modeTimer > 0.35 && !target.trappedInBin) {
+        const pushDir: -1 | 1 = tPelvis.x >= cursor.x ? 1 : -1;
+        launchStickmanWithVelocity(target, pushDir * 330, -250, clampedDt, false);
+        cursor.grabCooldown = 1.6;
+        addClickRipple(cursor, tPelvis.x, tPelvis.y, '#EF4444');
+        events.smashedPlayer = true;
+        events.impactX = tPelvis.x;
+        events.impactY = tPelvis.y;
       }
     }
   } else if (cursor.mode === 'openStartTrap') {
@@ -2222,7 +2740,7 @@ export function stepCursorAndCreatures(
       const isThrown = Boolean(sw.thrownByPlayer);
       const bypassBarriers = Boolean(sw.bypassBarriers);
       const gravScale =
-        bypassBarriers && !sw.hasBounced ? 0 : isThrown ? (sw.hasBounced ? 0.48 : 0.22) : 0.72;
+        bypassBarriers && !sw.hasBounced ? 0.10 : isThrown ? (sw.hasBounced ? 0.48 : 0.22) : 0.72;
       sw.vy += GRAVITY * gravScale * clampedDt;
       const prevSwX = sw.x;
       const prevSwY = sw.y;
@@ -2271,6 +2789,77 @@ export function stepCursorAndCreatures(
         sw.angle = Math.atan2(sw.vy, sw.vx);
       } else {
         sw.angle += (sw.vx >= 0 ? 1 : -1) * (isThrown ? 18 : 4) * clampedDt;
+      }
+
+      // Update menu hover strictly to cursor position (never pre-highlight!)
+      if (world.contextMenu.isOpen) {
+        updateContextMenuHover(world, cursor.x, cursor.y);
+      }
+
+      // Thrown sword (both Grab/Throw and Attack, even after bouncing!) touching open right-click Context Menu options triggers that option immediately
+      if (sw.thrownByPlayer && world.contextMenu.isOpen && (sw.hitCooldown ?? 0) <= 0) {
+        const dirSign = sw.vx >= 0 ? 1 : -1;
+        const tipX = sw.x + dirSign * (sw.length * 0.4);
+        for (const item of world.contextMenu.items) {
+          if (
+            pointInRect(sw.x, sw.y, item.rect, 6) ||
+            pointInRect(tipX, sw.y, item.rect, 6)
+          ) {
+            triggerContextMenuOption(
+              world,
+              item.id,
+              stickmen,
+              cursor,
+              creatures,
+              swordUser,
+              events
+            );
+            if (cursor.mode === 'binMenuNavigate' || cursor.mode === 'binRightClick') {
+              cursor.mode = 'stalk';
+              cursor.visual = 'pointer';
+              cursor.decisionCooldown = 0.8;
+            }
+            sw.hitCooldown = 0.2;
+            break;
+          }
+        }
+      }
+
+      // Thrown sword hitting Recycle Bin when a player is trapped inside shakes & damages the bin toward rescue
+      if (
+        sw.thrownByPlayer &&
+        world.recycleBin.trappedCharacterId &&
+        (sw.hitCooldown ?? 0) <= 0
+      ) {
+        const dirSign = sw.vx >= 0 ? 1 : -1;
+        const tipX = sw.x + dirSign * (sw.length * 0.4);
+        if (
+          pointInRect(sw.x, sw.y, world.recycleBin.rect, 10) ||
+          pointInRect(tipX, sw.y, world.recycleBin.rect, 10)
+        ) {
+          const hitPwr = (swordUser.superPowerTimer ?? 0) > 0 ? 2 : 1;
+          if (
+            hitRecycleBin(
+              world,
+              stickmen,
+              cursor,
+              hitPwr,
+              sw.x,
+              sw.y,
+              clampedDt,
+              events
+            )
+          ) {
+            sw.hitCooldown = 0.22;
+            if (!bypassBarriers) {
+              const bounces = sw.bounceCount ?? 0;
+              sw.vx = bounces < 1 ? -sw.vx * 0.36 : sw.vx * 0.25;
+              sw.vy = -85;
+              sw.bounceCount = bounces + 1;
+              sw.hasBounced = true;
+            }
+          }
+        }
       }
 
       // Thrown sword (both Grab/Throw and Attack, even after bouncing!) touching ANY open/opening window's Close (X) button closes it normally
@@ -2392,7 +2981,7 @@ export function stepCursorAndCreatures(
           if (minD < 36) {
             const subDt = clampedDt / 3;
             const pushDir: -1 | 1 = sw.vx >= 0 ? 1 : -1;
-            c.hp -= 42;
+            c.hp -= (swordUser.superPowerTimer ?? 0) > 0 ? 68 : 42;
             c.hitFlash = 1;
             for (let pi = 0; pi < c.points.length; pi++) {
               if (!c.drawnPointMask[pi]) continue;
@@ -2438,7 +3027,7 @@ export function stepCursorAndCreatures(
           }
         }
 
-        // Thrown sword hitting Cursor directly (and interrupting drawing if inside Paint)
+        // Thrown sword hitting Cursor directly (interrupts drawing OR distracts Cursor during Recycle Bin flow)
         if (!hitSomething && cursor.stunTimer <= 0 && Math.hypot(sw.x - cursor.x, sw.y - cursor.y) < 36) {
           if (cursor.mode === 'drawing' || cursor.mode === 'drawMoveToPaint') {
             if (swInsidePaint) {
@@ -2469,17 +3058,9 @@ export function stepCursorAndCreatures(
               sw.hitCooldown = 0.18;
             }
           } else {
-            cursor.stunTimer = 0.52;
+            triggerCursorHitAndDistraction(swordUser.id, sw.x, 0.52);
             cursor.vx = (sw.vx >= 0 ? 1 : -1) * 270;
             cursor.vy = -180;
-            if (cursor.mode === 'grabCarry' || cursor.mode === 'windowSmash') {
-              cursor.mode = 'stalk';
-              cursor.visual = 'pointer';
-              player.cursorGrabbed = false;
-            }
-            addClickRipple(cursor, cursor.x, cursor.y, '#EF4444');
-            events.impactX = cursor.x;
-            events.impactY = cursor.y;
             if (!bypassBarriers) {
               const bounces = sw.bounceCount ?? 0;
               if (bounces < 1) {

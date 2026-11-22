@@ -1,4 +1,14 @@
-import { AppId, DesktopWorld, InteractReachState, Rect, Stickman, TaskbarApp } from './types';
+import {
+  AppId,
+  CharacterId,
+  ContextMenuItem,
+  ContextMenuOptionId,
+  DesktopWorld,
+  InteractReachState,
+  Rect,
+  Stickman,
+  TaskbarApp,
+} from './types';
 
 export const TASKBAR_HEIGHT = 54;
 export const WINDOW_TITLEBAR_HEIGHT = 40;
@@ -179,6 +189,36 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
     },
     openCount: 0,
     closedCount: 0,
+    systemMetrics: {
+      cpuUsage: 18,
+      temperatureC: 42,
+      cpuIconRect: { x: 0, y: 0, width: 58, height: 32 },
+      tempIconRect: { x: 0, y: 0, width: 60, height: 32 },
+    },
+    contextMenu: {
+      isOpen: false,
+      x: 0,
+      y: 0,
+      width: 214,
+      height: 152,
+      targetKind: 'desktop',
+      targetCharacterId: null,
+      hoveredIndex: -1,
+      items: [],
+      autoCloseTimer: 0,
+      lastTriggeredId: null,
+      lastTriggeredFlash: 0,
+    },
+    recycleBin: {
+      rect: { x: 24, y: 82, width: 58, height: 64 },
+      trappedCharacterId: null,
+      rescueHits: 0,
+      hitsRequired: 3,
+      hitCooldown: 0,
+      shakeTimer: 0,
+      hitFlash: 0,
+      ejectAnimTimer: 0,
+    },
   };
 
   layoutDesktopWorld(world, width, height);
@@ -270,12 +310,12 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
     height: startSize,
   };
 
-  const trayReserve = compact ? 74 : 118;
-  const availableW = Math.max(180, width - (startX + startSize + 14) - trayReserve);
+  const trayReserve = compact ? 156 : 218;
+  const availableW = Math.max(160, width - (startX + startSize + 14) - trayReserve);
   const gap = compact ? 6 : 10;
   const slotW = clamp(
     (availableW - gap * (world.apps.length - 1)) / world.apps.length,
-    44,
+    40,
     compact ? 92 : 126
   );
 
@@ -290,6 +330,25 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
     cursorX += slotW + gap;
   }
 
+  // Bottom-right taskbar system tray CPU (%) & Temperature (°C) icon rects (to the left of the clock)
+  const clockReserve = compact ? 54 : 68;
+  const iconH = 32;
+  const iconY = barY + (world.taskbarHeight - iconH) * 0.5;
+  const tempW = compact ? 48 : 62;
+  const cpuW = compact ? 46 : 58;
+  const tempX = width - clockReserve - tempW - 6;
+  const cpuX = tempX - cpuW - 6;
+  world.systemMetrics.tempIconRect = { x: tempX, y: iconY, width: tempW, height: iconH };
+  world.systemMetrics.cpuIconRect = { x: cpuX, y: iconY, width: cpuW, height: iconH };
+
+  // Top-left corner Recycle Bin desktop icon (clear of HUD utility bar and windows)
+  world.recycleBin.rect = {
+    x: 24,
+    y: Math.min(82, Math.max(66, Math.round(height * 0.105))),
+    width: 58,
+    height: 64,
+  };
+
   const menuW = compact ? 196 : 228;
   const menuH = 216;
   const menuX = 12;
@@ -300,6 +359,111 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
   for (const app of world.apps) {
     updateAppCurrentRect(app, width, height);
   }
+}
+
+const CONTEXT_MENU_DEFINITIONS: Array<{
+  id: ContextMenuOptionId;
+  label: string;
+  isEmptySlot: boolean;
+}> = [
+  { id: 'delete', label: 'Delete', isEmptySlot: false },
+  { id: 'recycle', label: 'Recycle', isEmptySlot: false },
+  { id: 'promote', label: 'Give Super Power / Promote', isEmptySlot: false },
+  { id: 'empty1', label: '<empty>', isEmptySlot: true },
+  { id: 'empty2', label: '<empty>', isEmptySlot: true },
+];
+
+export function openContextMenu(
+  world: DesktopWorld,
+  rawX: number,
+  rawY: number,
+  targetKind: 'desktop' | 'recycleBin' | 'stickman' = 'desktop',
+  targetCharacterId: CharacterId | null = null
+): void {
+  const menuW = 218;
+  const rowH = 28;
+  const padY = 5;
+  const sepGap = 7;
+  const menuH = padY * 2 + CONTEXT_MENU_DEFINITIONS.length * rowH + sepGap;
+
+  const x = clamp(rawX, 8, Math.max(8, world.width - menuW - 8));
+  const y = clamp(rawY, 8, Math.max(8, world.height - world.taskbarHeight - menuH - 8));
+
+  const items: ContextMenuItem[] = CONTEXT_MENU_DEFINITIONS.map((def, idx) => {
+    const extraSep = def.isEmptySlot ? sepGap : 0;
+    return {
+      id: def.id,
+      label: def.label,
+      isEmptySlot: def.isEmptySlot,
+      rect: {
+        x: x + 2,
+        y: y + padY + idx * rowH + extraSep,
+        width: menuW - 4,
+        height: rowH,
+      },
+      hitFlash: 0,
+    };
+  });
+
+  world.contextMenu = {
+    isOpen: true,
+    x,
+    y,
+    width: menuW,
+    height: menuH,
+    targetKind,
+    targetCharacterId,
+    hoveredIndex: -1,
+    items,
+    autoCloseTimer: 7.5,
+    lastTriggeredId: world.contextMenu.lastTriggeredId,
+    lastTriggeredFlash: world.contextMenu.lastTriggeredFlash,
+  };
+}
+
+export function closeContextMenu(world: DesktopWorld): void {
+  world.contextMenu.isOpen = false;
+  world.contextMenu.hoveredIndex = -1;
+  world.contextMenu.autoCloseTimer = 0;
+}
+
+export function updateContextMenuHover(
+  world: DesktopWorld,
+  cursorX: number,
+  cursorY: number
+): number {
+  const cm = world.contextMenu;
+  if (!cm.isOpen) {
+    cm.hoveredIndex = -1;
+    return -1;
+  }
+  let found = -1;
+  for (let i = 0; i < cm.items.length; i++) {
+    const r = cm.items[i].rect;
+    if (cursorX >= r.x && cursorX <= r.x + r.width && cursorY >= r.y && cursorY <= r.y + r.height) {
+      found = i;
+      break;
+    }
+  }
+  cm.hoveredIndex = found;
+  return found;
+}
+
+export function stepSystemMetrics(
+  world: DesktopWorld,
+  activeCreatureCount: number,
+  isCursorBusy: boolean,
+  dt: number
+): void {
+  const targetCpu = clamp(
+    14 + world.openCount * 8 + activeCreatureCount * 15 + (isCursorBusy ? 7 : 0),
+    8,
+    100
+  );
+  const targetTemp = clamp(38 + targetCpu * 0.34, 34, 105);
+  const alpha = 1 - Math.exp(-Math.max(0.001, dt) * 1.4);
+  world.systemMetrics.cpuUsage += (targetCpu - world.systemMetrics.cpuUsage) * alpha;
+  world.systemMetrics.temperatureC += (targetTemp - world.systemMetrics.temperatureC) * alpha;
 }
 
 export function updateAppCurrentRect(app: TaskbarApp, width: number, height: number): void {
@@ -575,6 +739,28 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
   updateStartMenuCurrentRect(world);
 
   world.openCount = openCount;
+
+  // Recycle Bin timers
+  const bin = world.recycleBin;
+  if (bin.hitCooldown > 0) bin.hitCooldown = Math.max(0, bin.hitCooldown - dt);
+  if (bin.shakeTimer > 0) bin.shakeTimer = Math.max(0, bin.shakeTimer - dt);
+  if (bin.hitFlash > 0) bin.hitFlash = Math.max(0, bin.hitFlash - dt * 4.5);
+  if (bin.ejectAnimTimer > 0) bin.ejectAnimTimer = Math.max(0, bin.ejectAnimTimer - dt);
+
+  // Context Menu timers & flash decay
+  const cm = world.contextMenu;
+  if (cm.lastTriggeredFlash > 0) {
+    cm.lastTriggeredFlash = Math.max(0, cm.lastTriggeredFlash - dt * 2.5);
+  }
+  for (const item of cm.items) {
+    if (item.hitFlash > 0) item.hitFlash = Math.max(0, item.hitFlash - dt * 4);
+  }
+  if (cm.isOpen && cm.autoCloseTimer > 0) {
+    cm.autoCloseTimer = Math.max(0, cm.autoCloseTimer - dt);
+    if (cm.autoCloseTimer <= 0) {
+      closeContextMenu(world);
+    }
+  }
 }
 
 export function openAppFromStickman(world: DesktopWorld, appId: AppId): boolean {

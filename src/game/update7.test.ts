@@ -6,7 +6,6 @@ import {
   stepDesktopWorld,
   TASKBAR_HEIGHT,
 } from './desktopState';
-import { createFluidStick, stepFluidStick } from './fluidStick';
 import { createStickman, stepStickmanPhysics } from './physics';
 import {
   cloneDefaultControls,
@@ -126,43 +125,6 @@ test('Pressing Down while wall-clinging smoothly releases Stickman off the wall 
     stickman.points.pelvis.y > releaseStartY + 12,
     'Stickman must drop downward smoothly after releasing wall-cling'
   );
-});
-
-test('Pressing Down while wall-clinging smoothly releases FluidStick off the wall without exhausting wall', () => {
-  const world = createDesktopWorld(1280, 720);
-  const browser = world.apps.find((a) => a.id === 'browser')!;
-  openAppFromStickman(world, browser.id);
-  for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
-
-  const wallX = browser.currentRect.x;
-  const wallMidY = browser.currentRect.y + browser.currentRect.height * 0.5;
-  const fluid = createFluidStick(wallX - 18, wallMidY + 35);
-  fluid.grounded = false;
-  fluid.y = wallMidY;
-  fluid.vy = 20;
-
-  for (let i = 0; i < 25; i++) {
-    stepFluidStick(fluid, world, { ...emptyInput(), right: true }, 1 / 60);
-    if (fluid.wallClingSide === 1) break;
-  }
-  assert.equal(fluid.wallClingSide, 1, 'Precondition: FluidStick must be clinging to wall');
-
-  stepFluidStick(
-    fluid,
-    world,
-    { ...emptyInput(), right: true, down: true, downPressed: true },
-    1 / 60
-  );
-  assert.ok(fluid.wallReleaseTimer > 0, 'FluidStick must start smooth release animation on Down');
-  assert.equal(fluid.wallReleaseFromDown, true);
-
-  const startY = fluid.y;
-  for (let i = 0; i < 30; i++) {
-    stepFluidStick(fluid, world, { ...emptyInput(), right: true, down: true }, 1 / 60);
-  }
-  assert.equal(fluid.wallClingSide, 0, 'FluidStick must detach cleanly after release');
-  assert.equal(fluid.wallExhaustedSide, 0, 'Manual Down drop must not mark wall exhausted');
-  assert.ok(fluid.y > startY + 20, 'FluidStick must drop smoothly downward');
 });
 
 test('Settings support remapping controls, restoring defaults, and toggling Attack-button sword throw', () => {

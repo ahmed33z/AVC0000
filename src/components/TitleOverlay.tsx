@@ -19,7 +19,6 @@ const CHARACTER_RING_CLASSES: Record<CharacterId, string> = {
   orange: 'border-orange-400 bg-orange-500/20 text-orange-100',
   red: 'border-red-400 bg-red-500/20 text-red-100',
   blue: 'border-sky-400 bg-sky-500/20 text-sky-100',
-  fluid: 'border-emerald-400 bg-emerald-500/20 text-emerald-100',
 };
 
 const CHARACTER_OPTIONS = CHARACTER_ORDER.map((id) => {
@@ -109,7 +108,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             اختر الشخصية التي تتحكم بها
           </p>
           <div
-            className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+            className="grid grid-cols-3 gap-2"
             role="radiogroup"
             aria-label="اختيار الشخصية"
           >

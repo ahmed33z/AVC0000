@@ -344,7 +344,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
           </div>
 
-          {/* Live 4-Character Control Switcher (1 / 2 / 3 / 4 or Tab) */}
+          {/* Live Character Control Switcher (1 / 2 / 3 or Tab) */}
           <div
             className="pointer-events-auto flex items-center gap-1 rounded-lg border border-slate-700/70 p-1 shadow-lg"
             style={{ backgroundColor: 'rgba(11, 19, 32, 0.86)' }}
@@ -356,7 +356,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               const ch = {
                 id,
                 key: String(idx + 1),
-                label: id === 'fluid' ? 'Fluid' : profile.label,
+                label: profile.label,
                 color: profile.color,
                 hollow: profile.headStyle === 'hollow',
               };

@@ -27,17 +27,9 @@ export const CHARACTER_VISUAL_PROFILES: Record<CharacterId, CharacterVisualProfi
     accentColor: '#E0F2FE',
     headStyle: 'solid',
   },
-  fluid: {
-    id: 'fluid',
-    label: 'Fluid Stick',
-    color: '#10B981',
-    accentColor: '#D1FAE5',
-    headStyle: 'solid',
-    headOutline: '#059669',
-  },
 };
 
-export const CHARACTER_ORDER: readonly CharacterId[] = ['orange', 'red', 'blue', 'fluid'];
+export const CHARACTER_ORDER: readonly CharacterId[] = ['orange', 'red', 'blue'];
 
 export function getCharacterVisualProfile(id: CharacterId): CharacterVisualProfile {
   return CHARACTER_VISUAL_PROFILES[id];
@@ -83,37 +75,6 @@ export function resolveStickmanActionState(
   if (stickman.pushingSide !== 0) return 'push';
   if (!stickman.grounded) return vy < 0 ? 'jump' : 'fall';
   if (Math.abs(vx) > 28) return 'run';
-  return 'idle';
-}
-
-export interface FluidActionStateInput {
-  vx: number;
-  vy: number;
-  grounded: boolean;
-  wallClingSide: -1 | 0 | 1;
-  wallReleaseTimer: number;
-  pushingSide: -1 | 0 | 1;
-  attackTimer: number;
-  hangKickTimer: number;
-  throwTimer: number;
-  swordThrowAiming: boolean;
-  hangState: { active: boolean } | null;
-  hangPullUpTimer: number;
-}
-
-export function resolveFluidStickActionState(
-  stick: FluidActionStateInput
-): CharacterActionState {
-  if (stick.swordThrowAiming) return 'aim_throw';
-  if (stick.throwTimer > 0) return 'throw';
-  if (stick.hangState?.active || stick.hangPullUpTimer > 0) return 'hang';
-  if (stick.attackTimer > 0 || stick.hangKickTimer > 0) return 'attack';
-  if (stick.wallClingSide !== 0) {
-    return stick.wallReleaseTimer > 0 ? 'wall_drop' : 'wall_cling';
-  }
-  if (stick.pushingSide !== 0) return 'push';
-  if (!stick.grounded) return stick.vy < 0 ? 'jump' : 'fall';
-  if (Math.abs(stick.vx) > 20) return 'run';
   return 'idle';
 }
 

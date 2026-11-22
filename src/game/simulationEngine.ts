@@ -9,11 +9,11 @@ import {
   createDesktopWorld,
   executeInteractTarget,
   stepDesktopWorld,
+  stepSystemMetrics,
   StickmanWorldFeedback,
   TASKBAR_HEIGHT,
   tryStartStickmanInteract,
 } from './desktopState';
-import { createFluidStick, FluidStickState, stepFluidStick } from './fluidStick';
 import {
   clearRawInputEdges,
   createInputChargeState,
@@ -45,7 +45,6 @@ export interface SimulationState {
   player: Stickman;
   redPlayer: Stickman;
   partner: Stickman;
-  fluidStick: FluidStickState;
   cursor: CursorEnemyState;
   creatures: DrawnCreatureState[];
   particles: Particle[];
@@ -90,7 +89,6 @@ export function createSimulationState(width: number, height: number): Simulation
     player: createStickman('player', Math.min(width * 0.28, 300), floorY),
     redPlayer: createStickman('red', Math.min(width * 0.38, 410), floorY),
     partner: createStickman('partner', Math.min(width * 0.62, 760), floorY),
-    fluidStick: createFluidStick(Math.min(width * 0.45, 520), floorY),
     cursor: createCursorEnemy(width, height),
     creatures: [],
     particles: createParticlePool(),
@@ -110,7 +108,6 @@ export function resetSimulationState(sim: SimulationState, width: number, height
   sim.player = createStickman('player', Math.min(width * 0.28, 300), floorY);
   sim.redPlayer = createStickman('red', Math.min(width * 0.38, 410), floorY);
   sim.partner = createStickman('partner', Math.min(width * 0.62, 760), floorY);
-  sim.fluidStick = createFluidStick(Math.min(width * 0.45, 520), floorY);
   sim.cursor = createCursorEnemy(width, height);
   sim.creatures = [];
   sim.hitstop = 0;
@@ -127,6 +124,7 @@ export function resizeSimulationActors(
   if (Math.abs(deltaY) <= 1) return;
 
   [sim.player, sim.redPlayer, sim.partner].forEach((st) => {
+    if (st.eliminated || st.trappedInBin) return;
     if (st.grounded) {
       (Object.keys(st.points) as Array<keyof typeof st.points>).forEach((k) => {
         st.points[k].y += deltaY;
@@ -134,9 +132,6 @@ export function resizeSimulationActors(
       });
     }
   });
-  if (sim.fluidStick.grounded) {
-    sim.fluidStick.y += deltaY;
-  }
 }
 
 export function spawnBurst(
@@ -237,26 +232,19 @@ export function stepFixedSimulationTick(
     stepStickmanPhysics(sim.player, sim.world, IDLE_INPUT, dt, sim.partner);
     stepStickmanPhysics(sim.redPlayer, sim.world, IDLE_INPUT, dt, sim.partner);
     stepStickmanPhysics(sim.partner, sim.world, IDLE_INPUT, dt, sim.player);
-    stepFluidStick(sim.fluidStick, sim.world, IDLE_INPUT, dt);
     return;
   }
 
   if (phase !== 'playing') return;
 
   const activeStickman = getActiveStickmanActor(sim, activeCharacter);
-  const isStickmanSwordUser =
-    activeCharacter === 'orange' || activeCharacter === 'red' || activeCharacter === 'blue';
-  const activeHasSword = isStickmanSwordUser
-    ? activeStickman.hasSword
-    : sim.fluidStick.hasSword;
-
   const resolved = resolvePlayerInputIntent(
     rawInput,
     sim.inputCharge,
     controls,
     allowAttackThrow,
-    isStickmanSwordUser,
-    activeHasSword,
+    true,
+    activeStickman.hasSword,
     dt
   );
   // Consume discrete tap edges only when an actual fixed physics tick executes
@@ -264,7 +252,7 @@ export function stepFixedSimulationTick(
 
   stepDesktopWorld(sim.world, dt);
 
-  if (resolved.intent.interactPressed && isStickmanSwordUser) {
+  if (resolved.intent.interactPressed) {
     tryStartStickmanInteract(sim.world, activeStickman);
   }
 
@@ -292,74 +280,28 @@ export function stepFixedSimulationTick(
     sim.player
   );
 
-  const fEvents = stepFluidStick(
-    sim.fluidStick,
-    sim.world,
-    activeCharacter === 'fluid' ? resolved.intent : IDLE_INPUT,
-    dt,
-    sim.cursor,
-    sim.creatures
-  );
-
-  if (fEvents.jumped) sounds.push('jump');
-  if (fEvents.wallJumped) sounds.push('wallJump');
-  if (fEvents.landed) sounds.push('land');
-  if (fEvents.attacked) sounds.push(sim.fluidStick.hasSword ? 'swordSwing' : 'attack');
-  if (fEvents.pickedUpSword) {
-    sounds.push('swordPickup');
-    spawnBurst(sim, sim.fluidStick.x, sim.fluidStick.y - 10, 8, '#10B981', 150, 'spark');
-  }
-  if (fEvents.threwSword) {
-    sounds.push('swordSwing');
-    spawnBurst(
-      sim,
-      sim.fluidStick.x + sim.fluidStick.facing * 16,
-      sim.fluidStick.y - 18,
-      6,
-      '#94A3B8',
-      140,
-      'spark'
-    );
-  }
-  if (fEvents.hitCreature) {
-    // Hit particles on drawn enemies remain disabled as requested
-    sim.hitstop = 0.03;
-    sim.trauma = Math.min(1, sim.trauma + 0.16);
-  }
-  if (fEvents.openedAppId) sounds.push('windowOpen');
-  if (fEvents.closedAppId) sounds.push('windowClose');
-  if (fEvents.minimizedAppId || fEvents.toggledStartMenu) sounds.push('startToggle');
-
-  const cursorTargetStickman = isStickmanSwordUser ? activeStickman : sim.player;
   const otherStickmen = [sim.player, sim.redPlayer, sim.partner].filter(
-    (st) => st !== cursorTargetStickman
+    (st) => st !== activeStickman
   );
 
   const cEvents = stepCursorAndCreatures(
     sim.cursor,
     sim.creatures,
     sim.world,
-    cursorTargetStickman,
+    activeStickman,
     dt,
     resolved.pickThrowInput,
-    [
-      ...otherStickmen.map(toAllyInfo),
-      {
-        x: sim.fluidStick.x,
-        y: sim.fluidStick.y,
-        facing: sim.fluidStick.facing,
-        insideWindowId: sim.fluidStick.insideWindowId,
-        hasSword: sim.fluidStick.hasSword,
-        isPunching: !sim.fluidStick.hasSword && sim.fluidStick.attackTimer > 0.04,
-        isSwingingSword: sim.fluidStick.hasSword && sim.fluidStick.attackTimer > 0.04,
-        isDashing: false,
-        isHangKicking: sim.fluidStick.hangKickTimer > 0.04,
-        kickFootX: sim.fluidStick.x + sim.fluidStick.facing * 26,
-        kickFootY: sim.fluidStick.y + 8,
-      },
-    ],
-    isStickmanSwordUser ? activeStickman : undefined,
-    resolved.attackThrowInput
+    otherStickmen.map(toAllyInfo),
+    activeStickman,
+    resolved.attackThrowInput,
+    [sim.player, sim.redPlayer, sim.partner]
+  );
+
+  stepSystemMetrics(
+    sim.world,
+    sim.creatures.filter((c) => c.status === 'active').length,
+    sim.cursor.mode !== 'stalk',
+    dt
   );
 
   finalizeInputChargeAfterStep(
@@ -435,6 +377,45 @@ export function stepFixedSimulationTick(
   if (cEvents.threwSword) {
     sounds.push('swordSwing');
     spawnBurst(sim, cEvents.impactX, cEvents.impactY, 6, '#94A3B8', 140, 'spark');
+  }
+  if (cEvents.capturedInBin) {
+    sounds.push('cursorGrab');
+    sim.trauma = Math.min(1, sim.trauma + 0.25);
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 10, '#FB923C', 170, 'spark');
+  }
+  if (cEvents.openedContextMenu) {
+    sounds.push('startToggle');
+  }
+  if (cEvents.menuOptionTriggered && !cEvents.deletedPlayer && !cEvents.rescuedPlayer && !cEvents.promotedPlayer) {
+    sounds.push('startToggle');
+  }
+  if (cEvents.deletedPlayer) {
+    sounds.push('windowClose');
+    sim.hitstop = 0.05;
+    sim.trauma = Math.min(1, sim.trauma + 0.45);
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 1, '#EF4444', 0, 'ring');
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 14, '#FCA5A5', 220, 'spark');
+  }
+  if (cEvents.hitRecycleBin && !cEvents.rescuedPlayer) {
+    sounds.push('attack');
+    sim.trauma = Math.min(1, sim.trauma + 0.16);
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 8, '#FBBF24', 150, 'spark');
+  }
+  if (cEvents.rescuedPlayer) {
+    sounds.push('coopLaunch');
+    sim.hitstop = 0.04;
+    sim.trauma = Math.min(1, sim.trauma + 0.3);
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 1, '#34D399', 0, 'ring');
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 14, '#6EE7B7', 230, 'spark');
+  }
+  if (cEvents.promotedPlayer) {
+    sounds.push('swordPickup');
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 1, '#FBBF24', 0, 'ring');
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 12, '#FDE68A', 200, 'spark');
+  }
+  if (cEvents.cursorDistracted) {
+    sounds.push('hurt');
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 8, '#EF4444', 160, 'spark');
   }
 
   const emitStickmanFeedback = (
@@ -630,21 +611,6 @@ export function buildMultiplayerStateSnapshot(
       orange: serializeStickmanActor('orange', sim.player),
       red: serializeStickmanActor('red', sim.redPlayer),
       blue: serializeStickmanActor('blue', sim.partner),
-      fluid: {
-        characterId: 'fluid',
-        x: sim.fluidStick.x,
-        y: sim.fluidStick.y,
-        vx: sim.fluidStick.vx,
-        vy: sim.fluidStick.vy,
-        facing: sim.fluidStick.facing,
-        grounded: sim.fluidStick.grounded,
-        wallClingSide: sim.fluidStick.wallClingSide,
-        actionState: sim.fluidStick.actionState ?? 'idle',
-        visualProfile: sim.fluidStick.visualProfile ?? getCharacterVisualProfile('fluid'),
-        hasSword: sim.fluidStick.hasSword,
-        hp: sim.fluidStick.hp,
-        maxHp: sim.fluidStick.maxHp,
-      },
     },
   };
 }

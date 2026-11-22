@@ -13,7 +13,6 @@ import {
   stepDesktopWorld,
   TASKBAR_HEIGHT,
 } from './desktopState';
-import { createFluidStick, FLUID_STICK_CONFIG, stepFluidStick } from './fluidStick';
 import { createStickman, stepStickmanPhysics } from './physics';
 import { InputState } from './types';
 
@@ -106,7 +105,7 @@ test('holding Jump continuously executes one bounded jump and always returns to 
   const floorY = baseWorld.height - TASKBAR_HEIGHT;
   const paint = baseWorld.apps.find((a) => a.id === 'paint')!.currentRect;
 
-  // 1. Hold jumpHeld=true from floor, window top, and under window corner across Orange, Blue, Fluid
+  // 1. Hold jumpHeld=true from floor, window top, and under window corner across Orange, Red, Blue
   const testSpots = [
     { label: 'floor-idle', x: 1120, y: floorY, left: false, right: false },
     { label: 'paint-corner-under', x: paint.x - 44, y: floorY, left: false, right: true },
@@ -116,59 +115,34 @@ test('holding Jump continuously executes one bounded jump and always returns to 
   ];
 
   for (const spot of testSpots) {
-    for (const kind of ['orange', 'blue', 'fluid'] as const) {
+    for (const kind of ['orange', 'red', 'blue'] as const) {
       const world = structuredClone(baseWorld);
-      if (kind === 'fluid') {
-        const f = createFluidStick(spot.x, spot.y);
-        let minY = f.y;
-        for (let t = 0; t < 240; t++) {
-          stepFluidStick(
-            f,
-            world,
-            {
-              ...emptyInput(),
-              left: spot.left,
-              right: spot.right,
-              jumpPressed: t === 0,
-              jumpHeld: true,
-            },
-            1 / 60
-          );
-          minY = Math.min(minY, f.y);
-        }
-        assert.ok(spot.y - 36 - minY > 40, `fluid (${spot.label}) must actually jump upward`);
-        assert.equal(
-          f.grounded,
-          true,
-          `fluid (${spot.label}) stayed airborne/stuck while holding Jump (y=${f.y.toFixed(1)}, cling=${f.wallClingSide})`
+      const role = kind === 'orange' ? 'player' : kind === 'red' ? 'red' : 'partner';
+      const s = createStickman(role, spot.x, spot.y);
+      const startPelvisY = s.points.pelvis.y;
+      let minPelvisY = startPelvisY;
+      for (let t = 0; t < 240; t++) {
+        stepStickmanPhysics(
+          s,
+          world,
+          {
+            ...emptyInput(),
+            left: spot.left,
+            right: spot.right,
+            jumpPressed: t === 0,
+            jumpHeld: true,
+          },
+          1 / 60
         );
-      } else {
-        const s = createStickman(kind === 'orange' ? 'player' : 'partner', spot.x, spot.y);
-        const startPelvisY = s.points.pelvis.y;
-        let minPelvisY = startPelvisY;
-        for (let t = 0; t < 240; t++) {
-          stepStickmanPhysics(
-            s,
-            world,
-            {
-              ...emptyInput(),
-              left: spot.left,
-              right: spot.right,
-              jumpPressed: t === 0,
-              jumpHeld: true,
-            },
-            1 / 60
-          );
-          minPelvisY = Math.min(minPelvisY, s.points.pelvis.y);
-        }
-        assert.ok(startPelvisY - minPelvisY > 50, `${kind} (${spot.label}) must jump upward`);
-        assert.equal(
-          s.grounded,
-          true,
-          `${kind} (${spot.label}) stayed airborne/stuck while holding Jump (py=${s.points.pelvis.y.toFixed(1)}, cling=${s.wallClingSide})`
-        );
-        assert.equal(s.wallClingSide, 0, `${kind} (${spot.label}) must exhaust wall cling and land`);
+        minPelvisY = Math.min(minPelvisY, s.points.pelvis.y);
       }
+      assert.ok(startPelvisY - minPelvisY > 50, `${kind} (${spot.label}) must jump upward`);
+      assert.equal(
+        s.grounded,
+        true,
+        `${kind} (${spot.label}) stayed airborne/stuck while holding Jump (py=${s.points.pelvis.y.toFixed(1)}, cling=${s.wallClingSide})`
+      );
+      assert.equal(s.wallClingSide, 0, `${kind} (${spot.label}) must exhaust wall cling and land`);
     }
   }
 });
@@ -262,22 +236,6 @@ test('all characters wait 0.5s after stopping then settle into Alan Becker uprig
     for (let i = 0; i < 80; i++) stepStickmanPhysics(interacter, world, emptyInput(), dt);
     assertCanonIdle(`${role}-paint-interact`, interacter, paint.currentRect.y);
   }
-
-  // 5. Fluid Stick waits 0.5s after stopping, then settles cleanly to exact neutral
-  const fluid = createFluidStick(500, floorY);
-  for (let i = 0; i < 25; i++) stepFluidStick(fluid, world, { ...emptyInput(), right: true }, dt);
-  stepFluidStick(fluid, world, { ...emptyInput(), attackPressed: true }, dt);
-  for (let i = 0; i < 32; i++) stepFluidStick(fluid, world, emptyInput(), dt);
-  assert.ok(fluid.idleSettleTimer < 0.5, `fluid must wait 0.5s before settling (timer=${fluid.idleSettleTimer.toFixed(2)})`);
-  for (let i = 0; i < 48; i++) stepFluidStick(fluid, world, emptyInput(), dt);
-  assert.equal(fluid.grounded, true);
-  assert.ok(fluid.idleSettleTimer >= 0.75);
-  assert.equal(fluid.vx, 0);
-  assert.equal(fluid.leanAngle, 0);
-  assert.equal(fluid.headLagX, 0);
-  assert.equal(fluid.armLagX, 0);
-  assert.equal(fluid.squashX, 1);
-  assert.equal(fluid.squashY, 1);
 });
 
 test('normal landing stays upright while high fall lies flat on ground then stands up step-by-step', () => {
@@ -343,17 +301,6 @@ test('normal landing stays upright while high fall lies flat on ground then stan
     for (let i = 0; i < 12; i++) stepStickmanPhysics(s, world, { ...emptyInput(), right: true }, dt);
     assert.ok(s.points.pelvis.x > xBeforeMove + 15, `${role} must respond immediately to movement after high fall`);
   }
-
-  // 3. Fluid Stick high-fall lands upright with zero lie-down delay
-  const fluid = createFluidStick(500, floorY - 320);
-  fluid.grounded = false;
-  fluid.fallPeakY = fluid.y;
-  for (let i = 0; i < 120; i++) {
-    stepFluidStick(fluid, world, emptyInput(), dt);
-    assert.equal(fluid.highFallTimer, 0, 'fluid must never enter high-fall sleep/lie-down state');
-  }
-  assert.equal(fluid.grounded, true);
-  assert.equal(fluid.y, floorY - (FLUID_STICK_CONFIG.thighLen + FLUID_STICK_CONFIG.shinLen));
 });
 
 test('pressing Minimize (-) slightly offset on top of a window causes zero horizontal sliding', () => {

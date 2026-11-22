@@ -14,7 +14,6 @@ import {
   stepCursorAndCreatures,
 } from './cursorAi';
 import { buildCreatureNavSurfaces, planCreatureRoute } from './creatureNav';
-import { createFluidStick, stepFluidStick } from './fluidStick';
 import { createStickman, stepStickmanPhysics } from './physics';
 import { DrawnCreatureState, InputState } from './types';
 
@@ -118,23 +117,9 @@ test('New Req 1: Slowed hang/climb/drop transitions & rapid Jump mashing cannot 
   assert.equal(player.grounded, true, 'After deliberate pull-up, player stands on Paint top without instant chain-jump');
   assert.equal(player.standingSurface?.appId, 'paint');
   assert.ok((player.hangClimbCooldown ?? 0) > 0, 'Climb cooldown remains active right after pull-up');
-
-  // Verify FluidStick also honors slowed hang/pull-up & hangClimbCooldown
-  const fluid = createFluidStick(cx, paint.currentRect.y);
-  for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  assert.equal(fluid.hangState?.enterDuration, 0.5);
-  for (let i = 0; i < 34; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-
-  stepFluidStick(fluid, world, { ...emptyInput(), jumpPressed: true, jumpHeld: true }, 1 / 60);
-  assert.equal(fluid.hangPullUpDuration, 0.68);
-  for (let i = 0; i < 34; i++) {
-    stepFluidStick(fluid, world, { ...emptyInput(), jumpPressed: true, jumpHeld: true }, 1 / 60);
-    assert.ok(fluid.hangPullUpTimer > 0, 'FluidStick pull-up cannot be skipped by jump mashing');
-  }
 });
 
-test('New Req 2: Moving horizontally in HANGING with a sword alternates gripping hands cleanly (Stickman + FluidStick)', () => {
+test('New Req 2: Moving horizontally in HANGING with a sword alternates gripping hands cleanly', () => {
   const world = createDesktopWorld(1440, 900);
   openAppFromStickman(world, 'paint');
   for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
@@ -164,26 +149,10 @@ test('New Req 2: Moving horizontally in HANGING with a sword alternates gripping
   }
   assert.equal(seenGripHands.has('left') && seenGripHands.has('right'), true, 'Stickman must alternate gripping hands while moving-hanging with sword');
   assert.equal(seenSwordHands.has('left') && seenSwordHands.has('right'), true, 'Sword must pass cleanly to the opposite non-gripping hand');
-
-  // 2. FluidStick moving horizontally in HANGING with sword alternates gripHand too
-  const fluid = createFluidStick(cx, topY);
-  fluid.hasSword = true;
-  fluid.facing = 1;
-  for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
-  for (let i = 0; i < 34; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-
-  const fluidGripHands = new Set<string>();
-  for (let i = 0; i < 65; i++) {
-    stepFluidStick(fluid, world, { ...emptyInput(), right: true }, 1 / 60);
-    if (fluid.hangState?.gripHand) fluidGripHands.add(fluid.hangState.gripHand);
-    assert.equal(fluid.hangState?.active, true);
-  }
-  assert.equal(fluidGripHands.has('left') && fluidGripHands.has('right'), true, 'FluidStick must alternate gripping hands while moving-hanging with sword');
 });
 
 test('New Req 3: Sword throw works from inside a window, exits bounds, and closes X / hits enemies even after bouncing', () => {
-  // Case A: Throw from INSIDE Paint exits cleanly outside Paint bounds (Stickman + Blue partner + FluidStick)
+  // Case A: Throw from INSIDE Paint exits cleanly outside Paint bounds (Blue partner)
   {
     const world = createDesktopWorld(1280, 760);
     openAppFromStickman(world, 'paint');
@@ -325,46 +294,6 @@ test('New Req 3: Sword throw works from inside a window, exits bounds, and close
     assert.equal(sawBounce, true);
     assert.equal(hitAfterBounce, true, 'Post-bounce sword must still damage enemy');
     assert.equal(creatures.length, 0, '42 dmg post-bounce hit should defeat 35 HP enemy');
-  }
-
-  // Case D: FluidStick throwing sword inside Paint exits cleanly
-  {
-    const world = createDesktopWorld(1280, 760);
-    openAppFromStickman(world, 'paint');
-    for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
-    const paint = world.apps.find((a) => a.id === 'paint')!;
-    const innerY = paint.currentRect.y + paint.currentRect.height - 3;
-
-    const fluid = createFluidStick(paint.currentRect.x + paint.currentRect.width - 65, innerY);
-    fluid.hasSword = true;
-    fluid.facing = 1;
-    for (let i = 0; i < 4; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
-    const cursor = createCursorEnemy(1280, 760);
-    cursor.mode = 'drawing';
-    const creatures: DrawnCreatureState[] = [];
-    const dummyPlayer = createStickman('player', 100, world.height - TASKBAR_HEIGHT);
-
-    stepFluidStick(
-      fluid,
-      world,
-      { ...emptyInput(), pickThrowThrowReleased: true, pickThrowChargeTime: 0.25, throwAimX: 1, throwAimY: 0 },
-      1 / 60,
-      cursor,
-      creatures
-    );
-    for (let i = 0; i < 12; i++) {
-      stepFluidStick(fluid, world, emptyInput(), 1 / 60, cursor, creatures);
-    }
-    assert.equal(cursor.droppedSwords.length, 1);
-    let exited = false;
-    for (let i = 0; i < 28; i++) {
-      stepCursorAndCreatures(cursor, creatures, world, dummyPlayer, 1 / 60, false);
-      if (cursor.droppedSwords[0].x > paint.currentRect.x + paint.currentRect.width + 12) {
-        exited = true;
-        break;
-      }
-    }
-    assert.equal(exited, true, 'FluidStick thrown sword from inside Paint must exit cleanly');
   }
 });
 

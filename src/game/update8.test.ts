@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CHARACTER_ORDER,
   CHARACTER_VISUAL_PROFILES,
   getCharacterVisualProfile,
 } from './characterState';
@@ -164,11 +165,12 @@ test('Explicit CharacterActionState and CharacterVisualProfile stay deterministi
   const raw = createRawInputSnapshot();
   const controls = cloneDefaultControls();
 
-  // Verify visual profiles
+  // Verify visual profiles and Green removal
   assert.equal(getCharacterVisualProfile('orange').headStyle, 'hollow');
   assert.equal(getCharacterVisualProfile('red').headStyle, 'solid');
   assert.equal(getCharacterVisualProfile('red').color, '#EF4444');
-  assert.equal(CHARACTER_VISUAL_PROFILES.fluid.color, '#10B981');
+  assert.deepEqual(CHARACTER_ORDER, ['orange', 'red', 'blue']);
+  assert.equal('fluid' in CHARACTER_VISUAL_PROFILES, false);
 
   // Idle initially
   stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'red', raw, controls, true, false);
@@ -236,5 +238,52 @@ test('Explicit CharacterActionState and CharacterVisualProfile stay deterministi
   assert.equal(roundTrip.actors.red.actionState, 'wall_drop');
   assert.equal(roundTrip.actors.red.visualProfile.headStyle, 'solid');
   assert.equal(roundTrip.actors.orange.visualProfile.headStyle, 'hollow');
-  assert.equal(roundTrip.actors.fluid.visualProfile.color, '#10B981');
+  assert.equal('fluid' in roundTrip.actors, false);
+});
+
+test('Attack-thrown sword applies subtle downward gravity arc consistently across 60Hz and 120Hz', () => {
+  const simulateAttackThrow = (fps: number) => {
+    const sim = createSimulationState(1420, 780);
+    const raw = createRawInputSnapshot();
+    const controls = cloneDefaultControls();
+    const dt = 1 / fps;
+
+    sim.player.hasSword = true;
+    sim.player.facing = 1;
+
+    const holdFrames = Math.round(fps * 0.35);
+    const flightFrames = Math.round(fps * 0.45);
+
+    raw.keysJustPressed.add('KeyF');
+    raw.keysHeld.add('KeyF');
+    raw.keysHeld.add('ArrowRight');
+
+    for (let f = 0; f < holdFrames; f++) {
+      stepSimulationFrame(sim, dt, 'playing', 'orange', raw, controls, true, false);
+    }
+
+    raw.keysHeld.delete('KeyF');
+    for (let f = 0; f < flightFrames; f++) {
+      stepSimulationFrame(sim, dt, 'playing', 'orange', raw, controls, true, false);
+    }
+
+    assert.equal(sim.player.hasSword, false);
+    assert.equal(sim.cursor.droppedSwords.length, 1);
+    const sw = sim.cursor.droppedSwords[0];
+    return { x: sw.x, y: sw.y, vx: sw.vx, vy: sw.vy, angle: sw.angle };
+  };
+
+  const s60 = simulateAttackThrow(60);
+  const s120 = simulateAttackThrow(120);
+
+  assert.ok(s60.vx > 600, 'Attack-thrown sword maintains strong horizontal throw speed');
+  assert.ok(s60.vy > 80 && s60.vy < 180, `Attack-thrown sword gains subtle downward velocity from gravity (vy=${s60.vy})`);
+  assert.ok(s60.angle > 0.1, 'Sword orientation rotates along downward arc');
+  assert.ok(
+    Math.abs(s60.x - s120.x) < 1e-4 &&
+      Math.abs(s60.y - s120.y) < 1e-4 &&
+      Math.abs(s60.vx - s120.vx) < 1e-4 &&
+      Math.abs(s60.vy - s120.vy) < 1e-4,
+    'Attack-thrown sword gravity arc must be identical across 60Hz and 120Hz'
+  );
 });

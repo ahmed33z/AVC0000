@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowRight,
+  ChevronLeft,
   Keyboard,
   Monitor,
   RotateCcw,
@@ -18,11 +20,11 @@ import {
   MechanicsSettings,
 } from '../game/settings';
 
-export type SettingsTab = 'controls' | 'mechanics';
+export type SettingsView = 'menu' | 'controls' | 'mechanics';
 
 interface SettingsModalProps {
   isOpen: boolean;
-  initialTab?: SettingsTab;
+  initialView?: SettingsView;
   settings: GameSettings;
   showTouchControls: boolean;
   onClose: () => void;
@@ -35,7 +37,7 @@ interface SettingsModalProps {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
-  initialTab = 'controls',
+  initialView = 'menu',
   settings,
   showTouchControls,
   onClose,
@@ -45,15 +47,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleTouchControls,
   onOpenLayoutEditor,
 }) => {
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [activeView, setActiveView] = useState<SettingsView>(initialView);
   const [listeningAction, setListeningAction] = useState<ControlActionKey | null>(null);
 
   useEffect(() => {
     if (isOpen) {
-      setActiveTab(initialTab);
+      setActiveView(initialView);
       setListeningAction(null);
     }
-  }, [isOpen, initialTab]);
+  }, [isOpen, initialView]);
 
   useEffect(() => {
     if (!isOpen || !listeningAction) return;
@@ -77,13 +79,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   if (!isOpen) return null;
 
+  const handleBackToMenu = () => {
+    setListeningAction(null);
+    setActiveView('menu');
+  };
+
+  const handleCloseModal = () => {
+    setListeningAction(null);
+    onClose();
+  };
+
+  const viewTitle =
+    activeView === 'controls'
+      ? 'التحكم (Controls)'
+      : activeView === 'mechanics'
+        ? 'الميكانيكيات (Mechanics)'
+        : 'الإعدادات';
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-auto"
       style={{ backgroundColor: 'rgba(2, 6, 23, 0.78)' }}
       role="dialog"
       aria-modal="true"
-      aria-label="الإعدادات"
+      aria-label={viewTitle}
       data-testid="settings-modal"
     >
       <div
@@ -93,12 +112,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <Settings className="h-5 w-5 text-orange-400" />
-            <h2 className="text-lg font-bold text-slate-50">الإعدادات</h2>
+            {activeView !== 'menu' && (
+              <button
+                type="button"
+                data-testid="settings-back-btn"
+                onClick={handleBackToMenu}
+                aria-label="رجوع إلى الإعدادات"
+                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/90 px-2.5 py-1.5 text-xs font-bold text-slate-200 transition-colors hover:bg-slate-700 hover:text-white cursor-pointer"
+              >
+                <ArrowRight className="h-3.5 w-3.5" />
+                <span>رجوع</span>
+              </button>
+            )}
+            {activeView === 'controls' ? (
+              <Keyboard className="h-5 w-5 text-orange-400" />
+            ) : activeView === 'mechanics' ? (
+              <Wrench className="h-5 w-5 text-sky-400" />
+            ) : (
+              <Settings className="h-5 w-5 text-orange-400" />
+            )}
+            <h2 className="text-lg font-bold text-slate-50">{viewTitle}</h2>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCloseModal}
             aria-label="إغلاق الإعدادات"
             className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-800/80 text-slate-300 transition-colors hover:bg-slate-700 hover:text-white cursor-pointer"
           >
@@ -106,49 +143,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        {/* Section Selector Buttons (Controls & Mechanics) */}
-        <div className="grid grid-cols-2 gap-2 border-b border-slate-800 bg-slate-900/60 p-3">
-          <button
-            type="button"
-            data-testid="settings-tab-controls"
-            onClick={() => {
-              setListeningAction(null);
-              setActiveTab('controls');
-            }}
-            aria-pressed={activeTab === 'controls'}
-            className={`flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-bold transition-colors cursor-pointer ${
-              activeTab === 'controls'
-                ? 'bg-[#FF6B2B] text-slate-950 shadow-sm'
-                : 'border border-slate-700/80 bg-slate-800/60 text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <Keyboard className="h-4 w-4" />
-            <span>التحكم (Controls)</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="settings-tab-mechanics"
-            onClick={() => {
-              setListeningAction(null);
-              setActiveTab('mechanics');
-            }}
-            aria-pressed={activeTab === 'mechanics'}
-            className={`flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-bold transition-colors cursor-pointer ${
-              activeTab === 'mechanics'
-                ? 'bg-[#FF6B2B] text-slate-950 shadow-sm'
-                : 'border border-slate-700/80 bg-slate-800/60 text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <Wrench className="h-4 w-4" />
-            <span>الميكانيكيات (Mechanics)</span>
-          </button>
-        </div>
-
-        {/* Body */}
+        {/* Dedicated View Body */}
         <div className="flex-1 overflow-y-auto p-5">
-          {activeTab === 'controls' ? (
-            <div className="space-y-4">
+          {activeView === 'menu' && (
+            <div className="space-y-3" data-testid="settings-main-menu">
+              <button
+                type="button"
+                data-testid="settings-nav-controls"
+                onClick={() => {
+                  setListeningAction(null);
+                  setActiveView('controls');
+                }}
+                className="flex w-full items-center justify-between gap-4 rounded-xl border border-slate-700/80 bg-slate-900/80 p-4 text-right transition-colors hover:border-orange-500/60 hover:bg-slate-800/80 cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-orange-500/30 bg-orange-500/15 text-orange-400">
+                    <Keyboard className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-100">التحكم (Controls)</div>
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      إعادة تعيين مفاتيح لوحة المفاتيح وإعدادات أزرار اللمس
+                    </p>
+                  </div>
+                </div>
+                <ChevronLeft className="h-5 w-5 shrink-0 text-slate-400" />
+              </button>
+
+              <button
+                type="button"
+                data-testid="settings-nav-mechanics"
+                onClick={() => {
+                  setListeningAction(null);
+                  setActiveView('mechanics');
+                }}
+                className="flex w-full items-center justify-between gap-4 rounded-xl border border-slate-700/80 bg-slate-900/80 p-4 text-right transition-colors hover:border-sky-500/60 hover:bg-slate-800/80 cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-sky-500/30 bg-sky-500/15 text-sky-400">
+                    <Wrench className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-100">الميكانيكيات (Mechanics)</div>
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      تفعيل وتعطيل خيارات وميكانيكيات اللعب
+                    </p>
+                  </div>
+                </div>
+                <ChevronLeft className="h-5 w-5 shrink-0 text-slate-400" />
+              </button>
+            </div>
+          )}
+
+          {activeView === 'controls' && (
+            <div className="space-y-4" data-testid="settings-controls-view">
               {/* Touch & Layout Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 p-3">
                 <button
@@ -174,7 +222,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        onClose();
+                        handleCloseModal();
                         onOpenLayoutEditor();
                       }}
                       className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-slate-800 px-3 py-2 text-xs font-semibold text-amber-200 hover:bg-slate-700 cursor-pointer"
@@ -236,8 +284,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 })}
               </div>
             </div>
-          ) : (
-            <div className="space-y-3">
+          )}
+
+          {activeView === 'mechanics' && (
+            <div className="space-y-3" data-testid="settings-mechanics-view">
               {MECHANIC_DEFINITIONS.map((mech) => {
                 const enabled = settings.mechanics[mech.key];
                 return (
@@ -273,10 +323,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="border-t border-slate-800 bg-slate-900/60 px-5 py-3 text-left">
+        <div className="flex items-center justify-between border-t border-slate-800 bg-slate-900/60 px-5 py-3">
+          <div>
+            {activeView !== 'menu' && (
+              <button
+                type="button"
+                onClick={handleBackToMenu}
+                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700 cursor-pointer"
+              >
+                <ArrowRight className="h-3.5 w-3.5" />
+                <span>العودة للإعدادات</span>
+              </button>
+            )}
+          </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCloseModal}
             className="rounded-lg bg-slate-100 px-5 py-2 text-xs font-bold text-slate-950 hover:bg-white cursor-pointer"
           >
             تم

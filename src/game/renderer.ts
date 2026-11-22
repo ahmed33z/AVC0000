@@ -595,6 +595,67 @@ export function renderTaskbar(
     }
   }
 
+  // Bottom-Right System Tray: Compact CPU (%) & Temperature (°C) Icons
+  const cpuRect = world.systemMetrics.cpuIconRect;
+  const tempRect = world.systemMetrics.tempIconRect;
+  const cpuVal = Math.round(world.systemMetrics.cpuUsage);
+  const tempVal = Math.round(world.systemMetrics.temperatureC);
+  const cpuColor = cpuVal >= 75 ? '#EF4444' : cpuVal >= 50 ? '#FBBF24' : '#38BDF8';
+  const tempColor = tempVal >= 78 ? '#EF4444' : tempVal >= 60 ? '#FB923C' : '#34D399';
+
+  if (cpuRect.width > 12) {
+    ctx.fillStyle = 'rgba(22, 34, 54, 0.85)';
+    ctx.fillRect(cpuRect.x, cpuRect.y, cpuRect.width, cpuRect.height);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cpuRect.x, cpuRect.y, cpuRect.width, cpuRect.height);
+
+    // Compact CPU microchip icon
+    const cx = cpuRect.x + 6;
+    const cy = cpuRect.y + cpuRect.height * 0.5 - 5;
+    ctx.strokeStyle = cpuColor;
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(cx, cy, 10, 10);
+    ctx.fillStyle = cpuColor;
+    ctx.fillRect(cx + 3, cy + 3, 4, 4);
+    ctx.fillRect(cx + 2, cy - 2, 1.5, 2);
+    ctx.fillRect(cx + 6.5, cy - 2, 1.5, 2);
+    ctx.fillRect(cx + 2, cy + 10, 1.5, 2);
+    ctx.fillRect(cx + 6.5, cy + 10, 1.5, 2);
+
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = '600 10.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${cpuVal}%`, cpuRect.x + cpuRect.width - 5, cpuRect.y + cpuRect.height * 0.5 + 3.5);
+  }
+
+  if (tempRect.width > 12) {
+    ctx.fillStyle = 'rgba(22, 34, 54, 0.85)';
+    ctx.fillRect(tempRect.x, tempRect.y, tempRect.width, tempRect.height);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(tempRect.x, tempRect.y, tempRect.width, tempRect.height);
+
+    // Compact thermometer icon
+    const tx = tempRect.x + 9;
+    const ty = tempRect.y + tempRect.height * 0.5 - 6;
+    ctx.strokeStyle = tempColor;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(tx, ty + 8);
+    ctx.stroke();
+    ctx.fillStyle = tempColor;
+    ctx.beginPath();
+    ctx.arc(tx, ty + 10, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = '600 10.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${tempVal}°C`, tempRect.x + tempRect.width - 5, tempRect.y + tempRect.height * 0.5 + 3.5);
+  }
+
   // Right System Tray Clock
   const now = new Date();
   const hh = String(now.getHours()).padStart(2, '0');
@@ -602,12 +663,186 @@ export function renderTaskbar(
   ctx.fillStyle = '#CBD5E1';
   ctx.font = '600 12px "JetBrains Mono", monospace';
   ctx.textAlign = 'right';
-  ctx.fillText(`${hh}:${mm}`, world.width - 16, barY + 25);
+  ctx.fillText(`${hh}:${mm}`, world.width - 14, barY + 25);
 
   if (world.width > 560) {
     ctx.fillStyle = '#64748B';
     ctx.font = '500 11px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText('StickOS', world.width - 16, barY + 41);
+    ctx.fillText('StickOS', world.width - 14, barY + 41);
+  }
+
+  ctx.restore();
+}
+
+export function renderRecycleBin(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld,
+  time: number
+): void {
+  const bin = world.recycleBin;
+  const r = bin.rect;
+  if (r.width <= 0 || r.height <= 0) return;
+
+  const shakeX = bin.shakeTimer > 0 ? Math.sin(time * 75) * 4.5 * Math.min(1, bin.shakeTimer * 4) : 0;
+  const shakeY = bin.shakeTimer > 0 ? Math.cos(time * 62) * 2.0 * Math.min(1, bin.shakeTimer * 4) : 0;
+  const bx = r.x + shakeX;
+  const by = r.y + shakeY;
+  const hasVictim = bin.trappedCharacterId !== null;
+  const flash = bin.hitFlash > 0.1;
+
+  ctx.save();
+
+  // Subtle backdrop highlight when occupied or struck
+  if (hasVictim || flash) {
+    ctx.fillStyle = flash
+      ? 'rgba(251, 191, 36, 0.25)'
+      : 'rgba(239, 68, 68, 0.16)';
+    ctx.fillRect(bx - 4, by - 4, r.width + 8, r.height + 16);
+    ctx.strokeStyle = flash ? '#FBBF24' : 'rgba(248, 113, 113, 0.6)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bx - 4, by - 4, r.width + 8, r.height + 16);
+  }
+
+  // Bin body (classic tapered desktop trash / recycle can)
+  const canLeft = bx + 11;
+  const canRight = bx + r.width - 11;
+  const canTop = by + 15;
+  const canBottom = by + r.height - 10;
+
+  ctx.fillStyle = flash ? '#FEF3C7' : hasVictim ? '#475569' : '#334155';
+  ctx.strokeStyle = flash ? '#F59E0B' : hasVictim ? '#FCA5A5' : '#94A3B8';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(canLeft, canTop);
+  ctx.lineTo(canRight, canTop);
+  ctx.lineTo(canRight - 4, canBottom);
+  ctx.lineTo(canLeft + 4, canBottom);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Vertical bin slats
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+  ctx.lineWidth = 1.3;
+  const midX = bx + r.width * 0.5;
+  for (const off of [-7, 0, 7]) {
+    ctx.beginPath();
+    ctx.moveTo(midX + off, canTop + 5);
+    ctx.lineTo(midX + off * 0.85, canBottom - 4);
+    ctx.stroke();
+  }
+
+  // Crisp green/white recycle arrow emblem in center
+  ctx.strokeStyle = hasVictim ? '#FBBF24' : '#34D399';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(midX, (canTop + canBottom) * 0.5, 6.5, 0.3, Math.PI * 1.75);
+  ctx.stroke();
+
+  // Bin lid (slightly tilted open if someone is trapped inside)
+  ctx.save();
+  if (hasVictim) {
+    ctx.translate(canLeft - 3, canTop - 2);
+    ctx.rotate(-0.26);
+    ctx.translate(-(canLeft - 3), -(canTop - 2));
+  }
+  ctx.fillStyle = flash ? '#FDE68A' : '#64748B';
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 1.6;
+  ctx.fillRect(canLeft - 4, canTop - 5, canRight - canLeft + 8, 5);
+  ctx.strokeRect(canLeft - 4, canTop - 5, canRight - canLeft + 8, 5);
+  // Lid handle
+  ctx.fillRect(midX - 6, canTop - 9, 12, 4);
+  ctx.strokeRect(midX - 6, canTop - 9, 12, 4);
+  ctx.restore();
+
+  // Rescue hit progress pips while someone is trapped inside
+  if (hasVictim) {
+    const pipW = 10;
+    const gap = 3;
+    const totalW = bin.hitsRequired * pipW + (bin.hitsRequired - 1) * gap;
+    const startPipX = midX - totalW * 0.5;
+    for (let i = 0; i < bin.hitsRequired; i++) {
+      ctx.fillStyle = i < bin.rescueHits ? '#34D399' : 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(startPipX + i * (pipW + gap), by - 9, pipW, 4);
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 0.9;
+      ctx.strokeRect(startPipX + i * (pipW + gap), by - 9, pipW, 4);
+    }
+  }
+
+  // Desktop icon caption
+  ctx.fillStyle = '#E2E8F0';
+  ctx.font = '500 11px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('Recycle Bin', midX, by + r.height + 5);
+
+  ctx.restore();
+}
+
+export function renderContextMenu(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld
+): void {
+  const cm = world.contextMenu;
+  if (!cm.isOpen || cm.items.length === 0) return;
+
+  ctx.save();
+
+  // STRICTLY sharp corners (border-radius: 0 — NO roundedRectPath!)
+  // Classic Windows sharp drop shadow
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.36)';
+  ctx.fillRect(cm.x + 3, cm.y + 3, cm.width, cm.height);
+
+  // Classic crisp Windows menu surface
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fillRect(cm.x, cm.y, cm.width, cm.height);
+
+  // Crisp 1px sharp outer border
+  ctx.strokeStyle = '#64748B';
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(cm.x, cm.y, cm.width, cm.height);
+
+  let drewSeparator = false;
+  for (let i = 0; i < cm.items.length; i++) {
+    const item = cm.items[i];
+    const r = item.rect;
+
+    if (item.isEmptySlot && !drewSeparator) {
+      drewSeparator = true;
+      const sepY = r.y - 4;
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cm.x + 6, sepY);
+      ctx.lineTo(cm.x + cm.width - 6, sepY);
+      ctx.stroke();
+    }
+
+    // Highlight strictly ONLY the item currently under the cursor (never pre-highlight!)
+    const isHovered = i === cm.hoveredIndex;
+    const isFlashing = item.hitFlash > 0.1;
+
+    if (isFlashing) {
+      ctx.fillStyle = '#FACC15';
+      ctx.fillRect(r.x, r.y, r.width, r.height);
+    } else if (isHovered) {
+      ctx.fillStyle = '#0078D7';
+      ctx.fillRect(r.x, r.y, r.width, r.height);
+    }
+
+    ctx.font = item.isEmptySlot
+      ? 'italic 12px "Segoe UI", system-ui, sans-serif'
+      : '500 12.5px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = isFlashing
+      ? '#0F172A'
+      : isHovered
+        ? '#FFFFFF'
+        : item.isEmptySlot
+          ? '#94A3B8'
+          : '#0F172A';
+    ctx.fillText(item.label, r.x + 12, r.y + r.height * 0.5 + 4);
   }
 
   ctx.restore();
@@ -645,6 +880,8 @@ export function renderStickman(
   stickman: Stickman,
   _time: number
 ): void {
+  if (stickman.eliminated) return;
+
   const p = stickman.points;
   const baseColor = stickman.visualProfile?.color ?? stickman.color;
   const col = stickman.hurtFlash > 0.25 ? '#EF4444' : baseColor;
@@ -663,6 +900,18 @@ export function renderStickman(
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+
+  // Super Power / Promoted aura
+  if ((stickman.superPowerTimer ?? 0) > 0) {
+    ctx.save();
+    ctx.globalAlpha = 0.28 + Math.sin(_time * 12) * 0.12;
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.ellipse(p.chest.x, p.chest.y + 4, 24, 34, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   // Co-op jump boost ring flash beneath player
   if (stickman.coopBoostFlash > 0.05) {

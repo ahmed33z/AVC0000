@@ -46,7 +46,7 @@ export type StickPointKey =
   | 'rKnee'
   | 'rFoot';
 
-export type CharacterId = 'orange' | 'red' | 'blue' | 'fluid';
+export type CharacterId = 'orange' | 'red' | 'blue';
 
 export type CharacterHeadStyle = 'hollow' | 'solid';
 
@@ -56,7 +56,6 @@ export interface CharacterVisualProfile {
   color: string;
   accentColor: string;
   headStyle: CharacterHeadStyle;
-  headOutline?: string;
 }
 
 export type CharacterActionState =
@@ -237,6 +236,9 @@ export interface Stickman {
   squashX: number;
   squashY: number;
   trail: Array<{ x: number; y: number; alpha: number }>;
+  trappedInBin?: boolean;
+  eliminated?: boolean;
+  superPowerTimer?: number;
 }
 
 export interface TaskbarApp {
@@ -283,12 +285,63 @@ export interface StartMenuState {
   itemRects: Array<{ id: AppId; rect: Rect }>;
 }
 
+export interface SystemMetricsState {
+  cpuUsage: number;
+  temperatureC: number;
+  cpuIconRect: Rect;
+  tempIconRect: Rect;
+}
+
+export type ContextMenuOptionId =
+  | 'delete'
+  | 'recycle'
+  | 'promote'
+  | 'empty1'
+  | 'empty2';
+
+export interface ContextMenuItem {
+  id: ContextMenuOptionId;
+  label: string;
+  isEmptySlot: boolean;
+  rect: Rect;
+  hitFlash: number;
+}
+
+export interface ContextMenuState {
+  isOpen: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  targetKind: 'desktop' | 'recycleBin' | 'stickman';
+  targetCharacterId: CharacterId | null;
+  hoveredIndex: number;
+  items: ContextMenuItem[];
+  autoCloseTimer: number;
+  lastTriggeredId: ContextMenuOptionId | null;
+  lastTriggeredFlash: number;
+}
+
+export interface RecycleBinState {
+  rect: Rect;
+  trappedCharacterId: CharacterId | null;
+  rescueHits: number;
+  hitsRequired: number;
+  hitCooldown: number;
+  shakeTimer: number;
+  hitFlash: number;
+  ejectAnimTimer: number;
+}
+
 export interface DesktopWorld {
   width: number;
   height: number;
   taskbarHeight: number;
   apps: TaskbarApp[];
   startMenu: StartMenuState;
+  systemMetrics: SystemMetricsState;
+  contextMenu: ContextMenuState;
+  recycleBin: RecycleBinState;
   openCount: number;
   closedCount: number;
 }
@@ -342,6 +395,11 @@ export type CursorActionMode =
   | 'stalk'
   | 'grabApproach'
   | 'grabCarry'
+  | 'binGrabApproach'
+  | 'binGrabCarry'
+  | 'binRightClick'
+  | 'binMenuNavigate'
+  | 'distractedChase'
   | 'openStartTrap'
   | 'openWindow'
   | 'windowGrab'
@@ -409,6 +467,11 @@ export interface CursorEnemyState {
   trail: Array<{ x: number; y: number; alpha: number }>;
   ripples: CursorClickRipple[];
   droppedSwords: DroppedSword[];
+  binCooldown?: number;
+  targetStickmanId?: 'player' | 'red' | 'partner' | null;
+  distractedTargetId?: 'player' | 'red' | 'partner' | null;
+  distractedTimer?: number;
+  menuHoverTimer?: number;
 }
 
 export type DrawnCreatureKind = 'blackSwordsman' | 'inkHound';
