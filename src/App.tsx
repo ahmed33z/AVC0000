@@ -586,8 +586,9 @@ export default function App() {
           if (sim.player.insideWindowId === appId && !sim.player.eliminated) {
             renderStickman(ctx, sim.player, sim.elapsed);
           }
+          renderDrawnCreatures(ctx, sim.creatures, (c) => c.insideWindowId === appId);
         });
-        renderDrawnCreatures(ctx, sim.creatures);
+        renderDrawnCreatures(ctx, sim.creatures, (c) => !c.insideWindowId);
         renderStartMenu(ctx, sim.world);
         renderTaskbar(ctx, sim.world, focusActor);
         if (!sim.partner.insideWindowId && !sim.partner.trappedInBin && !sim.partner.eliminated) {

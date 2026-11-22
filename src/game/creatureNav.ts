@@ -1,5 +1,6 @@
 import { SolidBarrierRect } from './desktopState';
 import { AppId, DrawnCreatureState } from './types';
+import { INNER_FLOOR_INSET, isInnerFloorUsable, WindowSurfaceKind } from './windowLayers';
 
 export const CREATURE_MIN_SEPARATION = 42;
 export const CREATURE_MAX_CLIMB_RISE = 235;
@@ -7,6 +8,7 @@ export const CREATURE_MAX_CLIMB_RISE = 235;
 export interface NavSurface {
   id: string;
   appId: AppId | null;
+  kind?: WindowSurfaceKind;
   y: number;
   minX: number;
   maxX: number;
@@ -17,6 +19,7 @@ export interface CreatureNavDecision {
   targetX: number;
   airTargetX: number | null;
   shouldJump: boolean;
+  shouldDropThrough?: boolean;
   hasViableRoute: boolean;
   targetSurfaceY: number;
   movingAwayFromDirectX: boolean;
@@ -24,7 +27,7 @@ export interface CreatureNavDecision {
 
 interface NavEdge {
   toIndex: number;
-  type: 'jump' | 'drop';
+  type: 'jump' | 'drop' | 'dropThrough';
   takeoffX: number;
   landX: number;
   cost: number;
@@ -52,14 +55,29 @@ export function buildCreatureNavSurfaces(
 
   for (const rect of solidRects) {
     if (!rect.appId || rect.width <= 40 || rect.height <= 40) continue;
+    const minX = rect.x + 8;
+    const maxX = Math.max(minX + 4, rect.x + rect.width - 8);
     surfaces.push({
-      id: rect.appId,
+      id: `${rect.appId}:top`,
       appId: rect.appId,
+      kind: 'top',
       y: rect.y,
-      minX: rect.x + 8,
-      maxX: rect.x + rect.width - 8,
+      minX,
+      maxX,
       rect,
     });
+    const innerY = rect.y + rect.height - INNER_FLOOR_INSET;
+    if (isInnerFloorUsable(innerY, floorY)) {
+      surfaces.push({
+        id: `${rect.appId}:inner`,
+        appId: rect.appId,
+        kind: 'inner',
+        y: innerY,
+        minX,
+        maxX,
+        rect,
+      });
+    }
   }
 
   return surfaces;
@@ -70,12 +88,14 @@ function isTakeoffClearOfCeilings(
   fromY: number,
   toY: number,
   solidRects: SolidBarrierRect[],
-  excludeFromAppId: AppId | null
+  excludeFromAppId: AppId | null,
+  excludeToAppId: AppId | null = null
 ): boolean {
   const jumpTopY = Math.min(toY, fromY - 120);
   for (const rect of solidRects) {
     if (!rect.appId) continue;
     if (excludeFromAppId && rect.appId === excludeFromAppId) continue;
+    if (excludeToAppId && rect.appId === excludeToAppId) continue;
     // If takeoffX lies underneath or inside rect's horizontal footprint and rect spans between jumpTopY and fromY
     if (takeoffX >= rect.x - 10 && takeoffX <= rect.x + rect.width + 10) {
       const rectBottom = rect.y + rect.height;
@@ -162,13 +182,14 @@ export function planCreatureRoute(
       targetX: clampedTargetX,
       airTargetX: null,
       shouldJump: false,
+      shouldDropThrough: false,
       hasViableRoute: true,
       targetSurfaceY: startSurf.y,
       movingAwayFromDirectX: false,
     };
   }
 
-  // Build adjacency graph across surfaces
+  // Build adjacency graph across surfaces (floor, window tops, and window inner floors)
   const adj: NavEdge[][] = surfaces.map(() => []);
   for (let i = 0; i < surfaces.length; i++) {
     const a = surfaces[i];
@@ -177,57 +198,90 @@ export function planCreatureRoute(
       const b = surfaces[j];
 
       if (b.y < a.y - 12 && b.rect) {
-        // Climb/jump up from A -> B
+        // Climb/jump up from A -> B (never jump directly from a window's inner floor through its own roof)
+        if (a.appId && a.appId === b.appId && a.kind === 'inner' && b.kind === 'top') continue;
         const rise = a.y - b.y;
         if (rise > CREATURE_MAX_CLIMB_RISE) continue;
 
+        const isInnerTarget = b.kind === 'inner';
+        const takeoffOffset = isInnerTarget ? 26 : 36;
+        const excludeTo = isInnerTarget ? b.appId : null;
+        const extraInnerCost = isInnerTarget ? 110 : 0;
+
         // Left-side takeoff outside B's overhang
-        const idealLeftTakeoff = b.rect.x - 36;
+        const idealLeftTakeoff = b.rect.x - takeoffOffset;
         const leftTakeoff = clamp(idealLeftTakeoff, a.minX, a.maxX);
         const leftGap = b.rect.x - leftTakeoff;
         const leftFloorOk =
-          a.appId !== null || i !== startIdx || isFloorPathClear(creatureX, leftTakeoff, solidRects, floorY);
+          a.appId !== null ||
+          i !== startIdx ||
+          isInnerTarget ||
+          isFloorPathClear(creatureX, leftTakeoff, solidRects, floorY);
         if (
           leftFloorOk &&
           leftTakeoff >= 20 &&
           leftTakeoff <= worldWidth - 20 &&
-          leftGap >= 16 &&
+          leftGap >= 14 &&
           leftGap <= 135 &&
-          isTakeoffClearOfCeilings(leftTakeoff, a.y, b.y, solidRects, a.appId)
+          isTakeoffClearOfCeilings(leftTakeoff, a.y, b.y, solidRects, a.appId, excludeTo)
         ) {
           adj[i].push({
             toIndex: j,
             type: 'jump',
             takeoffX: leftTakeoff,
-            landX: clamp(b.rect.x + 18, b.minX, b.maxX),
-            cost: 80 + rise * 0.6 + leftGap * 0.5,
+            landX: clamp(b.rect.x + 22, b.minX, b.maxX),
+            cost: 80 + rise * 0.6 + leftGap * 0.5 + extraInnerCost,
           });
         }
 
         // Right-side takeoff outside B's overhang
-        const idealRightTakeoff = b.rect.x + b.rect.width + 36;
+        const idealRightTakeoff = b.rect.x + b.rect.width + takeoffOffset;
         const rightTakeoff = clamp(idealRightTakeoff, a.minX, a.maxX);
         const rightGap = rightTakeoff - (b.rect.x + b.rect.width);
         const rightFloorOk =
-          a.appId !== null || i !== startIdx || isFloorPathClear(creatureX, rightTakeoff, solidRects, floorY);
+          a.appId !== null ||
+          i !== startIdx ||
+          isInnerTarget ||
+          isFloorPathClear(creatureX, rightTakeoff, solidRects, floorY);
         if (
           rightFloorOk &&
           rightTakeoff >= 20 &&
           rightTakeoff <= worldWidth - 20 &&
-          rightGap >= 16 &&
+          rightGap >= 14 &&
           rightGap <= 135 &&
-          isTakeoffClearOfCeilings(rightTakeoff, a.y, b.y, solidRects, a.appId)
+          isTakeoffClearOfCeilings(rightTakeoff, a.y, b.y, solidRects, a.appId, excludeTo)
         ) {
           adj[i].push({
             toIndex: j,
             type: 'jump',
             takeoffX: rightTakeoff,
-            landX: clamp(b.rect.x + b.rect.width - 18, b.minX, b.maxX),
-            cost: 80 + rise * 0.6 + rightGap * 0.5,
+            landX: clamp(b.rect.x + b.rect.width - 22, b.minX, b.maxX),
+            cost: 80 + rise * 0.6 + rightGap * 0.5 + extraInnerCost,
           });
         }
       } else if (b.y > a.y + 12 && a.rect) {
-        // Drop down off A's left or right edge onto lower surface B
+        // 1. Drop straight down through one-way window floor/top onto overlapping lower surface B
+        const overlapMin = Math.max(a.minX, b.minX);
+        const overlapMax = Math.min(a.maxX, b.maxX);
+        const targetUnderOverlap =
+          targetX >= overlapMin - 24 && targetX <= overlapMax + 24;
+        const canDropThrough =
+          (a.kind === 'inner' && (targetUnderOverlap || goalIdx === j)) ||
+          (a.kind === 'top' &&
+            ((b.appId === a.appId && b.kind === 'inner' && goalIdx === j) ||
+              targetUnderOverlap));
+        if (overlapMax >= overlapMin + 8 && canDropThrough) {
+          const preferredDropX = clamp(targetX, overlapMin, overlapMax);
+          adj[i].push({
+            toIndex: j,
+            type: 'dropThrough',
+            takeoffX: preferredDropX,
+            landX: preferredDropX,
+            cost: 28 + (b.y - a.y) * 0.18,
+          });
+        }
+
+        // 2. Walk off left or right edge of A onto lower surface B
         const dropLeftX = a.rect.x - 16;
         if (dropLeftX >= b.minX - 6 && dropLeftX <= b.maxX + 6 && dropLeftX >= 20) {
           adj[i].push({
@@ -294,13 +348,15 @@ export function planCreatureRoute(
       targetX: chosenEdge.takeoffX,
       airTargetX: chosenEdge.landX,
       shouldJump: chosenEdge.type === 'jump' && atTakeoff,
+      shouldDropThrough:
+        chosenEdge.type === 'dropThrough' && Math.abs(creatureX - chosenEdge.takeoffX) <= 32,
       hasViableRoute: true,
       targetSurfaceY: surfaces[chosenEdge.toIndex].y,
       movingAwayFromDirectX: directSign !== 0 && navSign !== 0 && directSign !== navSign,
     };
   }
 
-  // No viable full route (e.g. player is on an unreachable window >205px above every platform):
+  // No viable full route (e.g. player is on an unreachable window >235px above every platform):
   // Pick the highest reachable surface near the player so the enemy takes best vantage instead of jumping uselessly beneath a ceiling.
   let bestVantageIdx = -1;
   let bestVantageScore = Infinity;
@@ -308,7 +364,7 @@ export function planCreatureRoute(
     if (i === startIdx || dist[i] === Infinity) continue;
     const s = surfaces[i];
     if (s.y < startSurf.y) {
-      const score = (s.y - goalSurf.y) + Math.abs(targetX - arriveX[i]) * 0.25;
+      const score = s.y - goalSurf.y + Math.abs(targetX - arriveX[i]) * 0.25;
       if (score < bestVantageScore) {
         bestVantageScore = score;
         bestVantageIdx = i;
@@ -322,6 +378,8 @@ export function planCreatureRoute(
       targetX: edge.takeoffX,
       airTargetX: edge.landX,
       shouldJump: edge.type === 'jump' && atTakeoff,
+      shouldDropThrough:
+        edge.type === 'dropThrough' && Math.abs(creatureX - edge.takeoffX) <= 32,
       hasViableRoute: false,
       targetSurfaceY: surfaces[edge.toIndex].y,
       movingAwayFromDirectX:
@@ -351,6 +409,7 @@ export function planCreatureRoute(
     targetX: vantageX,
     airTargetX: null,
     shouldJump: false,
+    shouldDropThrough: false,
     hasViableRoute: false,
     targetSurfaceY: startSurf.y,
     movingAwayFromDirectX:

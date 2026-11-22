@@ -942,28 +942,39 @@ export function renderRecycleBin(
     ctx.ellipse(midX, canTop, (canRight - canLeft) * 0.5, 4.6, 0, Math.PI, Math.PI * 2);
     ctx.stroke();
 
-    // Draw trapped character wedged inside: upper torso/head/arms extend freely above the rim,
-    // while lower body is bounded strictly within the basket silhouette before front wall draws over it
+    // Draw trapped character wedged inside:
+    // Pass 1 (Upper): head & flailing arms peek freely above the rim at full opacity
+    // Pass 2 (Interior): torso, pelvis, knees & feet sit clearly inside the tapered basket bounds
     if (drawTrappedActors) {
       ctx.save();
       ctx.beginPath();
-      ctx.moveTo(bx - 48, by - 72);
-      ctx.lineTo(bx + r.width + 48, by - 72);
-      ctx.lineTo(bx + r.width + 48, canTop + 2);
-      ctx.lineTo(canRight - 1, canTop + 2);
-      ctx.lineTo(canRight - 5, canBottom - 2);
-      ctx.lineTo(canLeft + 5, canBottom - 2);
-      ctx.lineTo(canLeft + 1, canTop + 2);
-      ctx.lineTo(bx - 48, canTop + 2);
+      ctx.rect(bx - 48, by - 72, r.width + 96, canTop + 2 - (by - 72));
+      ctx.clip();
+      drawTrappedActors();
+      ctx.restore();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(canLeft + 1, canTop + 1);
+      ctx.lineTo(canRight - 1, canTop + 1);
+      ctx.lineTo(canRight - 4, canBottom - 1);
+      ctx.lineTo(canLeft + 4, canBottom - 1);
       ctx.closePath();
       ctx.clip();
+      ctx.globalAlpha = 0.88;
       drawTrappedActors();
       ctx.restore();
     }
   }
 
-  // Front Basket Pass: opaque tapered bin body (naturally occludes trapped player's lower body below rim)
-  ctx.fillStyle = flash ? '#FEF3C7' : hasVictim ? '#475569' : '#334155';
+  // Front Basket Pass: semi-translucent front shell when occupied so the rest of the player's body reads clearly inside the bin
+  ctx.fillStyle = hasVictim
+    ? flash
+      ? 'rgba(254, 243, 199, 0.52)'
+      : 'rgba(71, 85, 105, 0.44)'
+    : flash
+      ? '#FEF3C7'
+      : '#334155';
   ctx.strokeStyle = flash ? '#F59E0B' : hasVictim ? '#FCA5A5' : '#94A3B8';
   ctx.lineWidth = 1.8;
   ctx.beginPath();
@@ -979,8 +990,8 @@ export function renderRecycleBin(
   ctx.fill();
   ctx.stroke();
 
-  // Vertical bin slats
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+  // Vertical bin slats (subtle front ribs over the trapped body)
+  ctx.strokeStyle = hasVictim ? 'rgba(148, 163, 184, 0.55)' : 'rgba(148, 163, 184, 0.45)';
   ctx.lineWidth = 1.3;
   for (const off of [-7, 0, 7]) {
     ctx.beginPath();
@@ -990,11 +1001,14 @@ export function renderRecycleBin(
   }
 
   // Crisp green/amber recycle arrow emblem in center
+  ctx.save();
+  if (hasVictim) ctx.globalAlpha = 0.82;
   ctx.strokeStyle = hasVictim ? '#FBBF24' : '#34D399';
   ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.arc(midX, (canTop + canBottom) * 0.5, 6.5, 0.3, Math.PI * 1.75);
   ctx.stroke();
+  ctx.restore();
 
   // Closed lid sits on top only when bin is empty
   if (!hasVictim) {
@@ -1006,7 +1020,7 @@ export function renderRecycleBin(
     ctx.fillRect(midX - 6, canTop - 9, 12, 4);
     ctx.strokeRect(midX - 6, canTop - 9, 12, 4);
   } else {
-    // Crisp front lip rim highlight overlapping the trapped character's waist/chest
+    // Crisp front lip rim highlight overlapping the trapped character's upper torso/shoulders
     ctx.strokeStyle = flash ? '#FDE68A' : '#E2E8F0';
     ctx.lineWidth = 2.0;
     ctx.beginPath();
@@ -1164,15 +1178,7 @@ export function renderSelectionCages(
     ctx.strokeRect(cx, cy, r.width, r.height);
 
     if (!cage.isDragging) {
-      // Crisp corner handles once box finishes locking around the player
-      const hSize = 4;
-      ctx.fillStyle = '#E0F2FE';
-      ctx.fillRect(cx - hSize * 0.5, cy - hSize * 0.5, hSize, hSize);
-      ctx.fillRect(cx + r.width - hSize * 0.5, cy - hSize * 0.5, hSize, hSize);
-      ctx.fillRect(cx - hSize * 0.5, cy + r.height - hSize * 0.5, hSize, hSize);
-      ctx.fillRect(cx + r.width - hSize * 0.5, cy + r.height - hSize * 0.5, hSize, hSize);
-
-      // Subtle top-border damage progress strip (no text clutter)
+      // Subtle top-border damage progress strip (clean border without corner handle squares)
       const dmgFrac = Math.max(
         cage.allyMeleeHits / 5,
         cage.swordHits / 3,
@@ -1456,9 +1462,11 @@ export function renderParticles(ctx: CanvasRenderingContext2D, pool: Particle[])
 
 export function renderDrawnCreatures(
   ctx: CanvasRenderingContext2D,
-  creatures: DrawnCreatureState[]
+  creatures: DrawnCreatureState[],
+  filterFn?: (creature: DrawnCreatureState) => boolean
 ): void {
   for (const creature of creatures) {
+    if (filterFn && !filterFn(creature)) continue;
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -1730,23 +1738,91 @@ export function renderCursorEnemy(
     ctx.fill();
     ctx.stroke();
   } else if (cursor.visual === 'grab') {
-    // Closed grab fist cursor when gripping stickman legs or window titlebar
-    ctx.fillStyle = '#FFF7ED';
-    ctx.strokeStyle = '#0F172A';
-    ctx.lineWidth = 2;
-    ctx.lineJoin = 'round';
-    roundedRectPath(ctx, -9, -8, 18, 17, 6);
-    ctx.fill();
-    ctx.stroke();
+    // Articulated OS grabbing hand: opens & reaches with splayed fingers when approaching, curls into a tight grip when holding/slamming
+    const baseGrip = Math.max(0, Math.min(1, cursor.grabReachProgress ?? 1));
+    const reachWave = baseGrip < 0.9 ? Math.sin(cursor.hoverPhase * 3.2) * 0.08 * (1 - baseGrip) : 0;
+    const grip = Math.max(0, Math.min(1, baseGrip + reachWave));
+    const open = 1 - grip;
 
-    ctx.strokeStyle = '#64748B';
-    ctx.lineWidth = 1.4;
-    for (let fx = -4; fx <= 4; fx += 4) {
-      ctx.beginPath();
-      ctx.moveTo(fx, -7);
-      ctx.lineTo(fx, 1);
-      ctx.stroke();
-    }
+    ctx.rotate(-0.12 * open);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    const fingerOffsets = [-6.4, -2.1, 2.2, 6.2];
+    const fingerHeights = [10.5, 13.0, 12.2, 9.5];
+
+    const drawHandShape = (fill: string, stroke: string | null, ox: number, oy: number): void => {
+      ctx.save();
+      ctx.translate(ox, oy);
+
+      // 4 articulated fingers extending above palm (longer & slightly splayed when open, curled down into fist when gripped)
+      for (let i = 0; i < 4; i++) {
+        const baseX = fingerOffsets[i];
+        const splay = (i - 1.5) * 1.45 * open;
+        const tipX = baseX + splay;
+        const len = fingerHeights[i] * (0.28 + 0.78 * open);
+        const topY = -6.5 + 3.2 * grip - len;
+        const botY = -2.5 + 2.4 * grip;
+        const fw = 3.7;
+
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        ctx.roundRect(tipX - fw * 0.5, topY, fw, Math.max(5.5, botY - topY), 1.85);
+        ctx.fill();
+        if (stroke) {
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = 1.65;
+          ctx.stroke();
+        }
+      }
+
+      // Palm core
+      const palmTop = -5.5 + 2.2 * grip;
+      const palmH = 15.5 - 2.2 * grip;
+      const palmW = 16.4;
+      ctx.fillStyle = fill;
+      roundedRectPath(ctx, -palmW * 0.5, palmTop, palmW, palmH, 4.8);
+      ctx.fill();
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.9;
+        ctx.stroke();
+      }
+
+      // Opposable thumb: extended outward when open, curled inward across palm when gripped
+      ctx.save();
+      ctx.translate(-7.2 + 2.8 * grip, 2.8 - 1.4 * grip);
+      ctx.rotate(-0.92 * open + 0.35 * grip);
+      ctx.fillStyle = fill;
+      roundedRectPath(ctx, -2.3, -9.2 + 2.4 * grip, 4.6, 10.6 - 2.2 * grip, 2.2);
+      ctx.fill();
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.7;
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Subtle inner palm/knuckle crease lines for crisp hand readability
+      if (stroke) {
+        ctx.strokeStyle = '#64748B';
+        ctx.lineWidth = 1.25;
+        for (let i = 0; i < 3; i++) {
+          const kx = (fingerOffsets[i] + fingerOffsets[i + 1]) * 0.5;
+          ctx.beginPath();
+          ctx.moveTo(kx, -4.5 + 3.0 * grip);
+          ctx.lineTo(kx, 1.5 + 2.0 * grip);
+          ctx.stroke();
+        }
+      }
+
+      ctx.restore();
+    };
+
+    // Classic OS cursor shadow + crisp hand silhouette
+    drawHandShape('rgba(2, 6, 23, 0.32)', null, 2.2, 2.8);
+    const handFill = cursor.stunTimer > 0 ? '#FECACA' : '#FFF7ED';
+    drawHandShape(handFill, '#0F172A', 0, 0);
   } else {
     // Pen / brush cursor tip at (0, 0) while drawing step-by-step
     ctx.rotate(-0.55);

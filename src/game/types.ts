@@ -511,6 +511,7 @@ export interface CursorEnemyState {
   menuHoverTimer?: number;
   interruptHitCount?: number;
   interruptWindowTimer?: number;
+  grabReachProgress?: number;
 }
 
 export type DrawnCreatureKind = 'blackSwordsman' | 'inkHound';
@@ -575,4 +576,9 @@ export interface DrawnCreatureState {
   ledgeClimbStartY: number;
   ledgeClimbTargetX: number;
   ledgeClimbTargetY: number;
+  standingSurface?: { appId: AppId; kind: WindowSurfaceKind; surfaceY: number } | null;
+  insideWindowId?: AppId | null;
+  dropThroughAppId?: AppId | null;
+  dropThroughKind?: WindowSurfaceKind | null;
+  dropThroughTimer?: number;
 }
