@@ -134,6 +134,9 @@ export interface Stickman {
   launchGraceTimer: number;
   risingLaunchTimer: number;
   landingTimer: number;
+  highFallTimer: number;
+  highFallDuration: number;
+  fallPeakY: number;
   cursorGrabbed: boolean;
   hp: number;
   maxHp: number;
@@ -142,6 +145,7 @@ export interface Stickman {
   invulnTimer: number;
   stridePhase: number;
   idlePhase: number;
+  idleSettleTimer: number;
   pose: StickPoseState;
   squashX: number;
   squashY: number;
@@ -359,4 +363,13 @@ export interface DrawnCreatureState {
   maxHp: number;
   activeTime: number;
   inkPhase: number;
+  ledgeClimbTimer: number;
+  ledgeClimbDuration: number;
+  ledgeClimbSide: -1 | 0 | 1;
+  ledgeClimbEdgeX: number;
+  ledgeClimbTopY: number;
+  ledgeClimbStartX: number;
+  ledgeClimbStartY: number;
+  ledgeClimbTargetX: number;
+  ledgeClimbTargetY: number;
 }
