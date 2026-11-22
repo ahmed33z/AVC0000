@@ -130,8 +130,15 @@ export default function App() {
     pickThrowHoldTime: number;
     prevPickThrowHeld: boolean;
     pickThrowStartedWithSword: boolean;
+    attackHoldTime: number;
+    prevAttackHeld: boolean;
+    attackStartedWithSword: boolean;
     touchAimX: number;
     touchAimY: number;
+    clearTouchAimAfterFrame: boolean;
+    chargedThrowAimX: number;
+    chargedThrowAimY: number;
+    chargedAimGraceTimer: number;
     lastHudKey: string;
     pausedRendered: boolean;
     viewScale: number;
@@ -158,8 +165,15 @@ export default function App() {
     sim.pickThrowHoldTime = 0;
     sim.prevPickThrowHeld = false;
     sim.pickThrowStartedWithSword = false;
+    sim.attackHoldTime = 0;
+    sim.prevAttackHeld = false;
+    sim.attackStartedWithSword = false;
     sim.touchAimX = 0;
     sim.touchAimY = 0;
+    sim.clearTouchAimAfterFrame = false;
+    sim.chargedThrowAimX = 0;
+    sim.chargedThrowAimY = 0;
+    sim.chargedAimGraceTimer = 0;
   }, []);
 
   const spawnBurst = useCallback(
@@ -280,8 +294,15 @@ export default function App() {
   const handleTouchAim = useCallback((x: number, y: number) => {
     const sim = simRef.current;
     if (!sim) return;
+    if (x === 0 && y === 0) {
+      if (sim.touchAimX !== 0 || sim.touchAimY !== 0) {
+        sim.clearTouchAimAfterFrame = true;
+      }
+      return;
+    }
     sim.touchAimX = x;
     sim.touchAimY = y;
+    sim.clearTouchAimAfterFrame = false;
   }, []);
 
   useEffect(() => {
@@ -331,8 +352,15 @@ export default function App() {
       pickThrowHoldTime: 0,
       prevPickThrowHeld: false,
       pickThrowStartedWithSword: false,
+      attackHoldTime: 0,
+      prevAttackHeld: false,
+      attackStartedWithSword: false,
       touchAimX: 0,
       touchAimY: 0,
+      clearTouchAimAfterFrame: false,
+      chargedThrowAimX: 0,
+      chargedThrowAimY: 0,
+      chargedAimGraceTimer: 0,
       lastHudKey: '',
       pausedRendered: false,
       viewScale: 1,
@@ -356,13 +384,13 @@ export default function App() {
       canvas.width = Math.round(vw * dpr);
       canvas.height = Math.round(vh * dpr);
 
-      // Expand desktop playfield area (~1.28x larger) while keeping crisp uniform scaling
-      const targetScale = 0.78;
-      let simW = Math.max(1280, Math.round(vw / targetScale));
-      let simH = Math.max(760, Math.round(vh / targetScale));
+      // Slightly widen desktop playfield & camera view while keeping crisp uniform scaling
+      const targetScale = 0.69;
+      let simW = Math.max(1420, Math.round(vw / targetScale));
+      let simH = Math.max(780, Math.round(vh / targetScale));
       if (vw < vh * 1.32) {
-        simW = Math.max(1180, vw);
-        simH = Math.round(simW / 1.56);
+        simW = Math.max(1340, vw);
+        simH = Math.round(simW / 1.72);
       }
       const scale = Math.min(vw / simW, vh / simH);
       const offsetX = (vw - simW * scale) * 0.5;
@@ -524,6 +552,11 @@ export default function App() {
         const activeStickman = activeChar === 'blue' ? sim.partner : sim.player;
         const isStickmanSwordUser = activeChar === 'orange' || activeChar === 'blue';
 
+        const HOLD_THROW_THRESHOLD = 0.20;
+        const activeHasSword = isStickmanSwordUser
+          ? activeStickman.hasSword
+          : sim.fluidStick.hasSword;
+
         const pickThrowHeld =
           held.has('KeyG') ||
           held.has('KeyV') ||
@@ -535,16 +568,17 @@ export default function App() {
           just.has('KeyH') ||
           tj.pickThrow;
         if (pickThrowPressed) {
-          sim.pickThrowStartedWithSword = isStickmanSwordUser && activeStickman.hasSword;
+          sim.pickThrowStartedWithSword = activeHasSword;
         }
         const pickThrowReleased =
-          isStickmanSwordUser &&
-          ((sim.prevPickThrowHeld && !pickThrowHeld && sim.pickThrowStartedWithSword) ||
-            (pickThrowPressed && !pickThrowHeld && activeStickman.hasSword));
+          sim.prevPickThrowHeld &&
+          !pickThrowHeld &&
+          sim.pickThrowStartedWithSword &&
+          activeHasSword &&
+          sim.pickThrowHoldTime >= HOLD_THROW_THRESHOLD;
 
         if (
-          isStickmanSwordUser &&
-          activeStickman.hasSword &&
+          activeHasSword &&
           pickThrowHeld &&
           sim.pickThrowStartedWithSword
         ) {
@@ -552,11 +586,10 @@ export default function App() {
         }
         const chargeTime = sim.pickThrowHoldTime;
         const isChargingThrow =
-          isStickmanSwordUser &&
-          activeStickman.hasSword &&
+          activeHasSword &&
           pickThrowHeld &&
           sim.pickThrowStartedWithSword &&
-          chargeTime >= 0.08;
+          chargeTime >= HOLD_THROW_THRESHOLD;
 
         const moveLeft = held.has('ArrowLeft') || held.has('KeyA') || th.left;
         const moveRight = held.has('ArrowRight') || held.has('KeyD') || th.right;
@@ -572,6 +605,16 @@ export default function App() {
           aimY = (moveDown ? 1 : 0) - (moveUp ? 1 : 0);
         }
 
+        const attackHeld =
+          held.has('KeyF') ||
+          held.has('KeyJ') ||
+          held.has('KeyX') ||
+          held.has('KeyZ') ||
+          held.has('ShiftLeft') ||
+          held.has('ShiftRight') ||
+          held.has('KeyK') ||
+          th.attack;
+
         const unifiedAttackDash =
           just.has('KeyF') ||
           just.has('KeyJ') ||
@@ -582,6 +625,53 @@ export default function App() {
           just.has('KeyK') ||
           tj.attack;
 
+        if (pickThrowPressed || unifiedAttackDash) {
+          sim.chargedThrowAimX = 0;
+          sim.chargedThrowAimY = 0;
+          sim.chargedAimGraceTimer = 0;
+        }
+        if (unifiedAttackDash) {
+          sim.attackStartedWithSword = activeHasSword;
+        }
+        const attackThrowReleased =
+          sim.prevAttackHeld &&
+          !attackHeld &&
+          sim.attackStartedWithSword &&
+          activeHasSword &&
+          sim.attackHoldTime >= HOLD_THROW_THRESHOLD;
+        if (activeHasSword && attackHeld && sim.attackStartedWithSword) {
+          sim.attackHoldTime += dt;
+        }
+        const attackChargeTime = sim.attackHoldTime;
+        const isChargingAttackThrow =
+          activeHasSword &&
+          attackHeld &&
+          sim.attackStartedWithSword &&
+          attackChargeTime >= HOLD_THROW_THRESHOLD;
+
+        if (isChargingThrow || isChargingAttackThrow) {
+          if (Math.hypot(aimX, aimY) >= 0.1) {
+            sim.chargedThrowAimX = aimX;
+            sim.chargedThrowAimY = aimY;
+            sim.chargedAimGraceTimer = 0.14;
+          } else if (sim.chargedAimGraceTimer > 0) {
+            sim.chargedAimGraceTimer = Math.max(0, sim.chargedAimGraceTimer - dt);
+            if (sim.chargedAimGraceTimer <= 0) {
+              sim.chargedThrowAimX = 0;
+              sim.chargedThrowAimY = 0;
+            }
+          }
+        }
+        if (
+          (pickThrowReleased || attackThrowReleased) &&
+          Math.hypot(aimX, aimY) < 0.1 &&
+          sim.chargedAimGraceTimer > 0 &&
+          Math.hypot(sim.chargedThrowAimX, sim.chargedThrowAimY) >= 0.1
+        ) {
+          aimX = sim.chargedThrowAimX;
+          aimY = sim.chargedThrowAimY;
+        }
+
         const playerInput: InputState = {
           left: moveLeft,
           right: moveRight,
@@ -590,23 +680,33 @@ export default function App() {
           downPressed: downJustPressed,
           jumpPressed:
             !isChargingThrow &&
+            !isChargingAttackThrow &&
             (just.has('Space') ||
               just.has('ArrowUp') ||
               just.has('KeyW') ||
               tj.jump),
           jumpHeld:
             !isChargingThrow &&
+            !isChargingAttackThrow &&
             (held.has('Space') ||
               held.has('ArrowUp') ||
               held.has('KeyW') ||
               th.jump),
           dashPressed: false,
           attackPressed: unifiedAttackDash,
+          attackHeld: attackHeld && sim.attackStartedWithSword,
+          attackThrowReleased,
+          throwAimX: aimX,
+          throwAimY: aimY,
+          throwChargeTime: attackChargeTime,
           interactPressed:
             just.has('KeyE') ||
             just.has('Enter') ||
             tj.interact,
           pickThrowPressed,
+          pickThrowHeld: pickThrowHeld && sim.pickThrowStartedWithSword,
+          pickThrowThrowReleased: pickThrowReleased,
+          pickThrowChargeTime: chargeTime,
           coopPressed: just.has('KeyC') || just.has('KeyQ') || tj.coop,
         };
 
@@ -716,13 +816,38 @@ export default function App() {
               kickFootY: sim.fluidStick.y + 8,
             },
           ],
-          isStickmanSwordUser ? activeStickman : undefined
+          isStickmanSwordUser ? activeStickman : undefined,
+          isStickmanSwordUser
+            ? {
+                held: attackHeld && sim.attackStartedWithSword,
+                released: attackThrowReleased,
+                aimX,
+                aimY,
+                chargeTime: attackChargeTime,
+                bypassBarriers: true,
+              }
+            : undefined
         );
 
         sim.prevPickThrowHeld = pickThrowHeld;
         if (!pickThrowHeld) {
           sim.pickThrowHoldTime = 0;
           sim.pickThrowStartedWithSword = false;
+        }
+        sim.prevAttackHeld = attackHeld;
+        if (!attackHeld) {
+          sim.attackHoldTime = 0;
+          sim.attackStartedWithSword = false;
+        }
+        if (sim.clearTouchAimAfterFrame && !pickThrowHeld && !attackHeld) {
+          sim.touchAimX = 0;
+          sim.touchAimY = 0;
+          sim.clearTouchAimAfterFrame = false;
+        }
+        if (!pickThrowHeld && !attackHeld) {
+          sim.chargedThrowAimX = 0;
+          sim.chargedThrowAimY = 0;
+          sim.chargedAimGraceTimer = 0;
         }
         if (cEvents.grabbedPlayer) {
           soundEngine.play('cursorGrab');
@@ -829,7 +954,6 @@ export default function App() {
           }
           if (ev.dashed) {
             soundEngine.play('dash');
-            spawnBurst(st.points.pelvis.x, st.points.pelvis.y, 7, sparkColor, 150, 'spark');
           }
           if (ev.landed) {
             soundEngine.play('land');

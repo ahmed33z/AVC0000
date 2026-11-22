@@ -165,6 +165,7 @@ export interface Stickman {
   attackComboStep: number;
   attackComboWindow: number;
   hangKickTimer: number;
+  hangAttackStep?: number;
   hasSword: boolean;
   activeSwordHand?: 'left' | 'right';
   swordSwingTimer: number;
@@ -260,8 +261,16 @@ export interface InputState {
   jumpHeld: boolean;
   dashPressed: boolean;
   attackPressed: boolean;
+  attackHeld?: boolean;
+  attackThrowReleased?: boolean;
+  throwAimX?: number;
+  throwAimY?: number;
+  throwChargeTime?: number;
   interactPressed: boolean;
   pickThrowPressed: boolean;
+  pickThrowHeld?: boolean;
+  pickThrowThrowReleased?: boolean;
+  pickThrowChargeTime?: number;
   coopPressed: boolean;
 }
 
@@ -321,9 +330,11 @@ export interface DroppedSword {
   length: number;
   glowPhase: number;
   thrownByPlayer?: boolean;
+  bypassBarriers?: boolean;
   hitCooldown?: number;
   originWindowId?: AppId | null;
   hasBounced?: boolean;
+  bounceCount?: number;
   canAutoCatch?: boolean;
 }
 

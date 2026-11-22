@@ -68,8 +68,8 @@ export const FLUID_STICK_CONFIG = {
   attackCooldown: 0.24,
   grabDuration: 0.24,
   throwDuration: 0.24,
-  throwSpeedX: 780,
-  throwSpeedY: -95,
+  throwSpeedX: 630,
+  throwSpeedY: -50,
   // Anatomy proportions
   upperArmLen: 13.5,
   lowerArmLen: 13.5,
@@ -162,8 +162,13 @@ export interface FluidStickState {
   attackHitApplied: boolean;
   hangKickTimer: number;
   hangKickHitApplied: boolean;
+  hangAttackStep: number;
   throwTimer: number;
   throwReleased: boolean;
+  swordThrowAiming: boolean;
+  swordThrowAimX: number;
+  swordThrowAimY: number;
+  throwBypassBarriers: boolean;
   // Layered window entry, exit & hanging state
   standingSurface: { appId: AppId; kind: WindowSurfaceKind; surfaceY: number } | null;
   insideWindowId: AppId | null;
@@ -315,8 +320,13 @@ export function createFluidStick(spawnX: number, floorY: number): FluidStickStat
     attackHitApplied: false,
     hangKickTimer: 0,
     hangKickHitApplied: false,
+    hangAttackStep: 0,
     throwTimer: 0,
     throwReleased: false,
+    swordThrowAiming: false,
+    swordThrowAimX: 1,
+    swordThrowAimY: 0,
+    throwBypassBarriers: false,
     standingSurface: null,
     insideWindowId: null,
     hangState: null,
@@ -511,10 +521,18 @@ export function stepFluidStick(
       stick.throwReleased = true;
       if (stick.hasSword && cursor) {
         stick.hasSword = false;
-        const speedX = stick.facing * cfg.throwSpeedX + stick.vx * 0.25;
-        const speedY = cfg.throwSpeedY;
-        const spawnX = stick.x + stick.facing * 20;
-        const spawnY = stick.y - 20;
+        const bypass = stick.throwBypassBarriers;
+        const hasStoredAim = Math.hypot(stick.swordThrowAimX, stick.swordThrowAimY) > 0.1;
+        const ax = hasStoredAim ? stick.swordThrowAimX : stick.facing;
+        const ay = hasStoredAim ? stick.swordThrowAimY : (bypass ? 0 : -0.06);
+        const mag = Math.hypot(ax, ay) || 1;
+        const dirX = ax / mag;
+        const dirY = ay / mag;
+        const speed = 630;
+        const speedX = dirX * speed;
+        const speedY = dirY * speed;
+        const spawnX = stick.x + dirX * 20;
+        const spawnY = stick.y - 20 + dirY * 14;
         const containingApp =
           world.apps.find(
             (a) =>
@@ -535,9 +553,11 @@ export function stepFluidStick(
           length: 44,
           glowPhase: 0,
           thrownByPlayer: true,
+          bypassBarriers: bypass,
           hitCooldown: 0,
-          originWindowId: stick.insideWindowId ?? containingApp,
+          originWindowId: bypass ? null : (stick.insideWindowId ?? containingApp),
           hasBounced: false,
+          bounceCount: 0,
           canAutoCatch: false,
         };
         cursor.droppedSwords.push(thrownSword);
@@ -552,7 +572,7 @@ export function stepFluidStick(
     if (t >= 0.28 && t <= 0.62) {
       const reachRange = stick.hasSword ? 68 : 48;
       const strikeX = stick.x + stick.facing * (stick.hasSword ? 34 : 22);
-      const strikeY = stick.y - 16;
+      const strikeY = stick.hangState?.active ? stick.y - 22 : stick.y - 16;
       for (const c of creatures) {
         if (c.status === 'drawing' || c.points.length === 0) continue;
         const cPt = c.points[0];
@@ -606,16 +626,110 @@ export function stepFluidStick(
     tryStartFluidInteract(stick, world);
   }
 
-  // Wire Attack / Punch / Sword Swing control (hanging kick is handled inside HANGING state)
+  const HOLD_THROW_THRESHOLD = 0.20;
+
+  // Hold-to-aim for Attack-throw (straight bypass) OR Grab/Throw (collides/bounces with barriers)
+  const isHoldingAttackThrow =
+    canAct && stick.hasSword && Boolean(input.attackHeld) && (input.throwChargeTime ?? 0) >= HOLD_THROW_THRESHOLD;
+  const isHoldingPickThrow =
+    canAct &&
+    stick.hasSword &&
+    Boolean(input.pickThrowHeld) &&
+    (input.pickThrowChargeTime ?? 0) >= HOLD_THROW_THRESHOLD &&
+    stick.wallClingSide === 0 &&
+    stick.mantleTimer <= 0;
+
+  const wasAiming = stick.swordThrowAiming;
+  if (isHoldingAttackThrow || isHoldingPickThrow) {
+    stick.swordThrowAiming = true;
+    if (isHoldingAttackThrow) {
+      stick.attackTimer = 0;
+    }
+    const rawAx = input.throwAimX ?? 0;
+    const rawAy = input.throwAimY ?? 0;
+    const mag = Math.hypot(rawAx, rawAy);
+    if (mag > 0.1) {
+      stick.swordThrowAimX = rawAx / mag;
+      stick.swordThrowAimY = rawAy / mag;
+      if (Math.abs(stick.swordThrowAimX) > 0.15 && stick.wallClingSide === 0) {
+        stick.facing = stick.swordThrowAimX > 0 ? 1 : -1;
+      }
+    } else {
+      stick.swordThrowAimX = stick.facing;
+      stick.swordThrowAimY = isHoldingAttackThrow ? 0 : -0.06;
+    }
+  } else if (!input.attackHeld && !input.pickThrowHeld) {
+    stick.swordThrowAiming = false;
+  }
+
+  // Attack-throw on hold release (straight, ignores/bypasses window & barrier collisions)
+  if (
+    canAct &&
+    input.attackThrowReleased &&
+    (input.throwChargeTime ?? 0) >= HOLD_THROW_THRESHOLD &&
+    stick.hasSword &&
+    cursor &&
+    stick.mantleTimer <= 0
+  ) {
+    stick.swordThrowAiming = false;
+    stick.attackTimer = 0;
+    const rawAx = input.throwAimX ?? 0;
+    const rawAy = input.throwAimY ?? 0;
+    const hasAim = Math.hypot(rawAx, rawAy) > 0.1;
+    const hasStoredAim = wasAiming && Math.hypot(stick.swordThrowAimX, stick.swordThrowAimY) > 0.1;
+    const useX = hasAim ? rawAx : hasStoredAim ? stick.swordThrowAimX : stick.facing;
+    const useY = hasAim ? rawAy : hasStoredAim ? stick.swordThrowAimY : 0;
+    const mag = Math.hypot(useX, useY) || 1;
+    const dirX = useX / mag;
+    const dirY = useY / mag;
+    if (Math.abs(dirX) > 0.12 && stick.wallClingSide === 0) {
+      stick.facing = dirX >= 0 ? 1 : -1;
+    }
+    stick.swordThrowAimX = dirX;
+    stick.swordThrowAimY = dirY;
+    stick.hasSword = false;
+    stick.throwBypassBarriers = true;
+    stick.throwTimer = cfg.throwDuration;
+    stick.throwReleased = true;
+
+    const speed = 630;
+    const spawnX = stick.x + dirX * 20;
+    const spawnY = stick.y - 20 + dirY * 14;
+    const thrownSword: DroppedSword = {
+      id: nextFluidSwordId++,
+      x: spawnX,
+      y: spawnY,
+      vx: dirX * speed,
+      vy: dirY * speed,
+      angle: Math.atan2(dirY * speed, dirX * speed),
+      grounded: false,
+      length: 44,
+      glowPhase: 0,
+      thrownByPlayer: true,
+      bypassBarriers: true,
+      hitCooldown: 0,
+      originWindowId: null,
+      hasBounced: false,
+      bounceCount: 0,
+      canAutoCatch: false,
+    };
+    cursor.droppedSwords.push(thrownSword);
+    events.threwSword = true;
+  }
+
+  // Wire Attack / Punch / Sword Swing control (hanging kick is handled inside HANGING state; wall-cling allows sword slash)
   if (
     canAct &&
     input.attackPressed &&
     stick.attackCooldown <= 0 &&
-    stick.wallClingSide === 0 &&
+    (stick.wallClingSide === 0 || stick.hasSword) &&
     stick.mantleTimer <= 0 &&
     !stick.hangState?.active &&
     stick.hangPullUpTimer <= 0
   ) {
+    if (stick.wallClingSide !== 0) {
+      stick.facing = (-stick.wallClingSide) as 1 | -1;
+    }
     stick.attackTimer = cfg.attackDuration;
     stick.attackCooldown = cfg.attackCooldown;
     stick.attackComboStep = stick.attackComboStep === 0 ? 1 : 0;
@@ -628,38 +742,68 @@ export function stepFluidStick(
     events.attacked = true;
   }
 
-  // Wire Grab / Pick Up (real dropped swords ONLY) and Throw (real held sword ONLY)
-  if (canAct && input.pickThrowPressed && cursor && stick.wallClingSide === 0 && stick.mantleTimer <= 0) {
-    if (!stick.hasSword && !stick.swordPickupReach && stick.throwTimer <= 0) {
-      // Find closest real DroppedSword from cursor-drawn enemies
-      let bestIdx = -1;
-      let bestDist = 74;
-      for (let i = 0; i < cursor.droppedSwords.length; i++) {
-        const sw = cursor.droppedSwords[i];
-        const dPelvis = Math.hypot(sw.x - stick.x, sw.y - (stick.y + 8));
-        const dFoot = Math.hypot(sw.x - stick.x, sw.y - (stick.y + footOffset));
-        const d = Math.min(dPelvis, dFoot);
-        if (d < bestDist) {
-          bestDist = d;
-          bestIdx = i;
-        }
+  // Wire Grab / Pick Up (quick press on dropped swords) and Hold-to-Throw (held >= 0.20s release; collides with barriers/windows)
+  if (
+    canAct &&
+    input.pickThrowPressed &&
+    cursor &&
+    !stick.hasSword &&
+    !stick.swordPickupReach &&
+    stick.throwTimer <= 0 &&
+    stick.wallClingSide === 0 &&
+    stick.mantleTimer <= 0
+  ) {
+    // Find closest real DroppedSword from cursor-drawn enemies
+    let bestIdx = -1;
+    let bestDist = 74;
+    for (let i = 0; i < cursor.droppedSwords.length; i++) {
+      const sw = cursor.droppedSwords[i];
+      const dPelvis = Math.hypot(sw.x - stick.x, sw.y - (stick.y + 8));
+      const dFoot = Math.hypot(sw.x - stick.x, sw.y - (stick.y + footOffset));
+      const d = Math.min(dPelvis, dFoot);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
       }
-      if (bestIdx >= 0) {
-        const picked = cursor.droppedSwords[bestIdx];
-        stick.facing = picked.x >= stick.x ? 1 : -1;
-        stick.swordPickupReach = {
-          active: true,
-          swordId: picked.id,
-          targetX: picked.x,
-          targetY: picked.y,
-          elapsed: 0,
-          duration: cfg.grabDuration,
-        };
-      }
-    } else if (stick.hasSword && stick.throwTimer <= 0) {
-      stick.throwTimer = cfg.throwDuration;
-      stick.throwReleased = false;
     }
+    if (bestIdx >= 0) {
+      const picked = cursor.droppedSwords[bestIdx];
+      stick.facing = picked.x >= stick.x ? 1 : -1;
+      stick.swordPickupReach = {
+        active: true,
+        swordId: picked.id,
+        targetX: picked.x,
+        targetY: picked.y,
+        elapsed: 0,
+        duration: cfg.grabDuration,
+      };
+    }
+  } else if (
+    canAct &&
+    input.pickThrowThrowReleased &&
+    (input.pickThrowChargeTime ?? 0) >= HOLD_THROW_THRESHOLD &&
+    stick.hasSword &&
+    cursor &&
+    stick.throwTimer <= 0 &&
+    stick.wallClingSide === 0 &&
+    stick.mantleTimer <= 0
+  ) {
+    stick.swordThrowAiming = false;
+    const rawAx = input.throwAimX ?? 0;
+    const rawAy = input.throwAimY ?? 0;
+    const hasAim = Math.hypot(rawAx, rawAy) > 0.1;
+    const hasStoredAim = wasAiming && Math.hypot(stick.swordThrowAimX, stick.swordThrowAimY) > 0.1;
+    const useX = hasAim ? rawAx : hasStoredAim ? stick.swordThrowAimX : stick.facing;
+    const useY = hasAim ? rawAy : hasStoredAim ? stick.swordThrowAimY : -0.06;
+    const mag = Math.hypot(useX, useY) || 1;
+    stick.swordThrowAimX = useX / mag;
+    stick.swordThrowAimY = useY / mag;
+    if (Math.abs(stick.swordThrowAimX) > 0.12 && stick.wallClingSide === 0) {
+      stick.facing = stick.swordThrowAimX >= 0 ? 1 : -1;
+    }
+    stick.throwBypassBarriers = false;
+    stick.throwTimer = cfg.throwDuration;
+    stick.throwReleased = false;
   }
 
   // Advance active IK hand-reach interaction
@@ -848,15 +992,20 @@ export function stepFluidStick(
 
       // Keep alternating sword grip hand metadata updated while hanging with sword
       if (stick.hasSword) {
-        const baseSwitch = stick.facing === 1 ? 0 : 1;
-        let switchT = baseSwitch;
-        if ((hang.shimmyActiveBlend ?? 0) > 0.08 && enterRatio >= 0.55) {
-          const altWave = (stick.facing === 1 ? 1 : -1) * Math.cos(hang.shimmyPhase ?? 0);
-          const movingSwitch = clamp(0.5 - 0.5 * Math.tanh(altWave * 3.0), 0, 1);
-          switchT = baseSwitch * (1 - (hang.shimmyActiveBlend ?? 0)) + movingSwitch * (hang.shimmyActiveBlend ?? 0);
+        if (stick.attackTimer > 0) {
+          hang.gripHand = stick.facing === 1 ? 'left' : 'right';
+          stick.activeSwordHand = stick.facing === 1 ? 'right' : 'left';
+        } else {
+          const baseSwitch = stick.facing === 1 ? 0 : 1;
+          let switchT = baseSwitch;
+          if ((hang.shimmyActiveBlend ?? 0) > 0.08 && enterRatio >= 0.55) {
+            const altWave = (stick.facing === 1 ? 1 : -1) * Math.cos(hang.shimmyPhase ?? 0);
+            const movingSwitch = clamp(0.5 - 0.5 * Math.tanh(altWave * 3.0), 0, 1);
+            switchT = baseSwitch * (1 - (hang.shimmyActiveBlend ?? 0)) + movingSwitch * (hang.shimmyActiveBlend ?? 0);
+          }
+          hang.gripHand = switchT < 0.5 ? 'left' : 'right';
+          stick.activeSwordHand = hang.gripHand === 'left' ? 'right' : 'left';
         }
-        hang.gripHand = switchT < 0.5 ? 'left' : 'right';
-        stick.activeSwordHand = hang.gripHand === 'left' ? 'right' : 'left';
       } else {
         stick.activeSwordHand = stick.facing === 1 ? 'right' : 'left';
       }
@@ -902,6 +1051,7 @@ export function stepFluidStick(
         stick.hangClimbCooldown = 0.24;
         stick.hangState = null;
         stick.hangKickTimer = 0;
+        stick.attackTimer = 0;
         stick.grounded = false;
         stick.standingSurface = null;
         stick.coyoteTimer = 0;
@@ -909,9 +1059,27 @@ export function stepFluidStick(
         stick.vy = 85;
       } else {
         if (canAct && (input.attackPressed || input.dashPressed) && stick.attackCooldown <= 0) {
-          stick.hangKickTimer = 0.30;
-          stick.attackCooldown = 0.32;
-          stick.hangKickHitApplied = false;
+          stick.swordThrowAiming = false;
+          if (stick.hasSword) {
+            const step = stick.hangAttackStep ?? 0;
+            stick.hangAttackStep = step + 1;
+            if (step % 2 === 0) {
+              stick.attackTimer = cfg.attackDuration;
+              stick.attackCooldown = cfg.attackCooldown;
+              stick.attackComboStep = stick.attackComboStep === 0 ? 1 : 0;
+              stick.attackHitApplied = false;
+              stick.hangKickTimer = 0;
+            } else {
+              stick.hangKickTimer = 0.30;
+              stick.attackCooldown = 0.32;
+              stick.hangKickHitApplied = false;
+              stick.attackTimer = 0;
+            }
+          } else {
+            stick.hangKickTimer = 0.30;
+            stick.attackCooldown = 0.32;
+            stick.hangKickHitApplied = false;
+          }
           events.attacked = true;
         }
         const rawRatio = clamp(hang.enterElapsed / Math.max(0.01, hang.enterDuration), 0, 1);
@@ -1507,9 +1675,14 @@ function updateFluidSprings(stick: FluidStickState, dt: number, accelX: number):
       const u = 1 - stick.wallReleaseTimer / Math.max(0.01, cfg.releaseAnimDuration);
       targetLean = out * (0.28 + u * 0.18);
     } else {
-      // Mirror Orange's outward-leaning wall-cling spine
+      // Mirror Orange's outward-leaning wall-cling spine (plus subtle slash pulse when swinging sword)
       const sway = Math.sin(stick.hangSwingPhase) * 0.06 * stick.hangSwingAmp * cfg.hangSwingAmount;
-      targetLean = out * 0.28 + sway;
+      let clingSlashLean = 0;
+      if (stick.attackTimer > 0 && stick.hasSword) {
+        const t = 1 - stick.attackTimer / Math.max(0.01, cfg.attackDuration);
+        clingSlashLean = t < 0.22 ? -out * 0.12 : t < 0.62 ? out * 0.18 : 0;
+      }
+      targetLean = out * 0.28 + sway + clingSlashLean;
     }
   } else if (stick.attackTimer > 0) {
     const t = 1 - stick.attackTimer / Math.max(0.01, cfg.attackDuration);
@@ -1883,27 +2056,58 @@ export function renderFluidStick(
     }
 
     if (stick.hasSword) {
-      // Stationary: hang cleanly with single free hand; Moving horizontally: alternate gripping hand & pass sword cleanly
-      const baseSwitch = f === 1 ? 0 : 1;
-      let switchT = baseSwitch;
-      if (shimmyBlend > 0.08 && enterRatio >= 0.55) {
-        const altWave = (f === 1 ? 1 : -1) * Math.cos(shimmyPhase);
-        const movingSwitch = clamp(0.5 - 0.5 * Math.tanh(altWave * 3.0), 0, 1);
-        switchT = baseSwitch * (1 - shimmyBlend) + movingSwitch * shimmyBlend;
+      // Stationary: free hand grips bar, sword arm lowers naturally downward;
+      // Moving horizontally: raise BOTH arms to bar height cleanly.
+      const swordSideSign = f === 1 ? 1 : -1;
+      const stationarySwordX = neckX + swordSideSign * 6.5 + hangPendulumOffset * 0.2;
+      const stationarySwordY = neckY + 25.5;
+
+      const statLX = f === 1 ? singleGripX : stationarySwordX;
+      const statLY = f === 1 ? singleGripY : stationarySwordY;
+      const statRX = f === 1 ? stationarySwordX : singleGripX;
+      const statRY = f === 1 ? stationarySwordY : singleGripY;
+
+      lHandX = statLX * (1 - shimmyBlend) + handGripLX * shimmyBlend;
+      lHandY = statLY * (1 - shimmyBlend) + handGripLY * shimmyBlend;
+      rHandX = statRX * (1 - shimmyBlend) + handGripRX * shimmyBlend;
+      rHandY = statRY * (1 - shimmyBlend) + handGripRY * shimmyBlend;
+
+      if (stick.attackTimer > 0) {
+        const at = 1 - stick.attackTimer / Math.max(0.01, cfg.attackDuration);
+        const idleSwordX = f === 1 ? statRX : statLX;
+        const idleSwordY = f === 1 ? statRY : statLY;
+        const chamberX = neckX - f * 8;
+        const chamberY = neckY + (stick.attackComboStep === 1 ? 12 : -10);
+        const strikeX = neckX + f * 24;
+        const strikeY = neckY + (stick.attackComboStep === 1 ? -4 : 6);
+
+        let swingX = idleSwordX;
+        let swingY = idleSwordY;
+        if (at < 0.22) {
+          const u = smoothstep(at / 0.22);
+          swingX = lerp(idleSwordX, chamberX, u);
+          swingY = lerp(idleSwordY, chamberY, u);
+        } else if (at < 0.56) {
+          const u = smoothstep((at - 0.22) / 0.34);
+          swingX = lerp(chamberX, strikeX, u);
+          swingY = lerp(chamberY, strikeY, u);
+        } else {
+          const u = smoothstep((at - 0.56) / 0.44);
+          swingX = lerp(strikeX, idleSwordX, u);
+          swingY = lerp(strikeY, idleSwordY, u);
+        }
+        if (f === 1) {
+          lHandX = singleGripX;
+          lHandY = singleGripY;
+          rHandX = swingX;
+          rHandY = swingY;
+        } else {
+          rHandX = singleGripX;
+          rHandY = singleGripY;
+          lHandX = swingX;
+          lHandY = swingY;
+        }
       }
-      const gripLX = handGripLX * shimmyBlend + singleGripX * (1 - shimmyBlend);
-      const gripLY = handGripLY * shimmyBlend + singleGripY * (1 - shimmyBlend);
-      const gripRX = handGripRX * shimmyBlend + singleGripX * (1 - shimmyBlend);
-      const gripRY = handGripRY * shimmyBlend + singleGripY * (1 - shimmyBlend);
-
-      const swordSideSign = 1 - 2 * switchT;
-      const swordCarryX = neckX + swordSideSign * 12.5 + hangPendulumOffset * 0.25;
-      const swordCarryY = neckY + 17.5 + Math.abs(speedRatioH) * 1.2;
-
-      lHandX = gripLX * (1 - switchT) + swordCarryX * switchT;
-      lHandY = gripLY * (1 - switchT) + swordCarryY * switchT;
-      rHandX = swordCarryX * (1 - switchT) + gripRX * switchT;
-      rHandY = swordCarryY * (1 - switchT) + gripRY * switchT;
     } else {
       lHandX = handGripLX;
       lHandY = handGripLY;
@@ -1949,8 +2153,19 @@ export function renderFluidStick(
     lHandY = neckY + 18.0 + sinP * 3.4 * speedRatio;
   }
 
-  // Blend in Sword-Held carry pose (skip while hanging, which uses clean one-handed hang pose)
-  if (stick.hasSword && !stick.hangState?.active && stick.throwTimer <= 0 && stick.attackTimer <= 0) {
+  // Blend in Sword-Held carry pose or throw-aiming pose (no aim laser)
+  if (stick.hasSword && stick.swordThrowAiming && stick.throwTimer <= 0) {
+    const aimLen = 20;
+    const aimTx = neckX + stick.swordThrowAimX * aimLen;
+    const aimTy = neckY + stick.swordThrowAimY * aimLen + 2;
+    if (stick.hangState?.active && stick.hangState.gripHand === 'right') {
+      lHandX = aimTx;
+      lHandY = aimTy;
+    } else {
+      rHandX = aimTx;
+      rHandY = aimTy;
+    }
+  } else if (stick.hasSword && !stick.hangState?.active && stick.throwTimer <= 0 && stick.attackTimer <= 0) {
     rHandX = lerp(rHandX, neckX + f * 11, 0.85);
     rHandY = lerp(rHandY, neckY + 14 + breath * 0.5, 0.85);
   }
@@ -1965,10 +2180,12 @@ export function renderFluidStick(
   // Blend in real Sword Throw IK animation
   if (stick.throwTimer > 0) {
     const t = 1 - stick.throwTimer / Math.max(0.01, cfg.throwDuration);
-    const windX = neckX - f * 16;
-    const windY = neckY - 6;
-    const releaseX = neckX + f * 25;
-    const releaseY = neckY + 4;
+    const dirX = Math.hypot(stick.swordThrowAimX, stick.swordThrowAimY) > 0.1 ? stick.swordThrowAimX : f;
+    const dirY = Math.hypot(stick.swordThrowAimX, stick.swordThrowAimY) > 0.1 ? stick.swordThrowAimY : 0;
+    const windX = neckX - dirX * 16;
+    const windY = neckY - dirY * 14 - 4;
+    const releaseX = neckX + dirX * 25;
+    const releaseY = neckY + dirY * 22 + 2;
     if (t < 0.32) {
       const u = smoothstep(t / 0.32);
       rHandX = lerp(rHandX, windX, u);
@@ -1986,14 +2203,15 @@ export function renderFluidStick(
     }
   }
 
-  // Blend in Attack / Punch / Sword Swing IK animation
-  if (stick.attackTimer > 0) {
+  // Blend in Attack / Punch / Sword Swing IK animation (preserves wall-cling grip on lHand; hanging slash is handled in hang IK)
+  if (stick.attackTimer > 0 && !stick.hangState?.active) {
     const t = 1 - stick.attackTimer / Math.max(0.01, cfg.attackDuration);
     const isUpper = stick.attackComboStep === 1;
-    const chamberX = neckX - f * 10;
-    const chamberY = neckY + (isUpper ? 12 : 7);
+    const isCling = stick.wallClingSide !== 0;
+    const chamberX = neckX - f * (isCling ? 2 : 10);
+    const chamberY = neckY + (isUpper ? 12 : isCling ? -14 : 7);
     const strikeX = neckX + f * 26.5;
-    const strikeY = neckY + (isUpper ? 0 : 6);
+    const strikeY = neckY + (isUpper ? -2 : isCling ? 8 : 6);
     const guardX = neckX - f * 11;
     const guardY = neckY + 14;
 
@@ -2001,20 +2219,26 @@ export function renderFluidStick(
       const u = smoothstep(t / 0.22);
       rHandX = lerp(rHandX, chamberX, u);
       rHandY = lerp(rHandY, chamberY, u);
-      lHandX = lerp(lHandX, guardX, u * 0.7);
-      lHandY = lerp(lHandY, guardY, u * 0.7);
+      if (!isCling) {
+        lHandX = lerp(lHandX, guardX, u * 0.7);
+        lHandY = lerp(lHandY, guardY, u * 0.7);
+      }
     } else if (t < 0.56) {
       const u = smoothstep((t - 0.22) / 0.34);
       rHandX = lerp(chamberX, strikeX, u);
       rHandY = lerp(chamberY, strikeY, u);
-      lHandX = lerp(lHandX, guardX, 0.85);
-      lHandY = lerp(lHandY, guardY, 0.85);
+      if (!isCling) {
+        lHandX = lerp(lHandX, guardX, 0.85);
+        lHandY = lerp(lHandY, guardY, 0.85);
+      }
     } else {
       const u = smoothstep((t - 0.56) / 0.44);
       rHandX = lerp(strikeX, rHandX, u);
       rHandY = lerp(strikeY, rHandY, u);
-      lHandX = lerp(guardX, lHandX, u);
-      lHandY = lerp(guardY, lHandY, u);
+      if (!isCling) {
+        lHandX = lerp(guardX, lHandX, u);
+        lHandY = lerp(guardY, lHandY, u);
+      }
     }
   }
 
@@ -2084,14 +2308,20 @@ export function renderFluidStick(
         : 1
       : f;
     let swordAngle = f === 1 ? -0.35 : Math.PI + 0.35;
-    if (stick.attackTimer > 0) {
+    if (stick.swordThrowAiming) {
+      swordAngle = Math.atan2(stick.swordThrowAimY, stick.swordThrowAimX);
+    } else if (stick.attackTimer > 0) {
       const t = 1 - stick.attackTimer / Math.max(0.01, cfg.attackDuration);
       const swingArc = t < 0.22 ? -0.9 : lerp(-0.9, 1.05, smoothstep((t - 0.22) / 0.38));
       swordAngle = f === 1 ? swingArc : Math.PI - swingArc;
     } else if (stick.throwTimer > 0) {
       swordAngle = f === 1 ? -0.15 : Math.PI + 0.15;
     } else if (stick.hangState?.active) {
-      swordAngle = swSide === 1 ? 0.54 : Math.PI - 0.54;
+      const shimmyBlend = stick.hangState.shimmyActiveBlend ?? 0;
+      const swayOff = (stick.hangState.swayAngle ?? 0) * 0.35;
+      const downAngle = Math.PI * 0.5 - swSide * 0.12 + swayOff;
+      const raisedAngle = swSide === 1 ? -0.42 : Math.PI + 0.42;
+      swordAngle = downAngle + (raisedAngle - downAngle) * shimmyBlend;
     }
     ctx.save();
     ctx.translate(swordArmEnd.ex, swordArmEnd.ey);
@@ -2125,11 +2355,12 @@ export function renderFluidStick(
     const t = 1 - stick.attackTimer / Math.max(0.01, cfg.attackDuration);
     if (t > 0.28 && t < 0.62) {
       const alpha = Math.sin(((t - 0.28) / 0.34) * Math.PI) * 0.55;
+      const swingEnd = Boolean(stick.hangState?.active) && stick.hangState?.gripHand === 'right' ? lArm : rArm;
       ctx.save();
       ctx.strokeStyle = `rgba(16, 185, 129, ${alpha.toFixed(2)})`;
       ctx.lineWidth = 2.6;
       ctx.beginPath();
-      ctx.arc(rArm.ex - f * 4, rArm.ey, stick.hasSword ? 18 : 9, f > 0 ? -0.75 : Math.PI - 0.75, f > 0 ? 0.75 : Math.PI + 0.75);
+      ctx.arc(swingEnd.ex - f * 4, swingEnd.ey, stick.hasSword ? 18 : 9, f > 0 ? -0.75 : Math.PI - 0.75, f > 0 ? 0.75 : Math.PI + 0.75);
       ctx.stroke();
       ctx.restore();
     }

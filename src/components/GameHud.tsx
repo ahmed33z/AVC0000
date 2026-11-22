@@ -226,14 +226,14 @@ export const GameHud: React.FC<GameHudProps> = ({
         e.preventDefault();
         e.currentTarget.blur();
         e.currentTarget.setPointerCapture?.(e.pointerId);
-        if (key === 'pickThrow') {
+        if (key === 'pickThrow' || key === 'attack') {
           pickThrowOriginRef.current = { x: e.clientX, y: e.clientY, active: true };
           onTouchAim?.(0, 0);
         }
         onTouchInput(key, true);
       },
       onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => {
-        if (key !== 'pickThrow' || !pickThrowOriginRef.current.active) return;
+        if ((key !== 'pickThrow' && key !== 'attack') || !pickThrowOriginRef.current.active) return;
         const dx = e.clientX - pickThrowOriginRef.current.x;
         const dy = e.clientY - pickThrowOriginRef.current.y;
         const dist = Math.hypot(dx, dy);
@@ -245,23 +245,23 @@ export const GameHud: React.FC<GameHudProps> = ({
       },
       onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
         e.preventDefault();
-        if (key === 'pickThrow') {
+        if (key === 'pickThrow' || key === 'attack') {
           pickThrowOriginRef.current.active = false;
         }
         onTouchInput(key, false);
-        if (key === 'pickThrow') {
+        if (key === 'pickThrow' || key === 'attack') {
           onTouchAim?.(0, 0);
         }
       },
       onPointerCancel: () => {
-        if (key === 'pickThrow') {
+        if (key === 'pickThrow' || key === 'attack') {
           pickThrowOriginRef.current.active = false;
           onTouchAim?.(0, 0);
         }
         onTouchInput(key, false);
       },
       onLostPointerCapture: () => {
-        if (key === 'pickThrow') {
+        if (key === 'pickThrow' || key === 'attack') {
           pickThrowOriginRef.current.active = false;
           onTouchAim?.(0, 0);
         }

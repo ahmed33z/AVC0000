@@ -763,7 +763,11 @@ export function renderStickman(
       swordAngle = f === 1 ? localA : Math.PI - localA;
     } else if (stickman.pose === 'hang') {
       const swSide = useRightSwordHand ? 1 : -1;
-      swordAngle = swSide === 1 ? 0.54 : Math.PI - 0.54;
+      const shimmyBlend = stickman.hangState?.active ? (stickman.hangState.shimmyActiveBlend ?? 0) : 0;
+      const swayOff = (stickman.hangState?.swayAngle ?? 0) * 0.35;
+      const downAngle = Math.PI * 0.5 - swSide * 0.12 + swayOff;
+      const raisedAngle = swSide === 1 ? -0.42 : Math.PI + 0.42;
+      swordAngle = downAngle + (raisedAngle - downAngle) * shimmyBlend;
     } else if (stickman.pose === 'run') {
       swordAngle = f === 1 ? -2.38 : Math.PI + 2.38;
     }
@@ -778,6 +782,7 @@ export function renderStickman(
     const perpY = Math.cos(swordAngle);
 
     ctx.save();
+
     // Hilt grip behind hand
     ctx.strokeStyle = '#1E293B';
     ctx.lineWidth = 3.4;

@@ -154,6 +154,7 @@ export function createStickman(
     attackComboStep: 0,
     attackComboWindow: 0,
     hangKickTimer: 0,
+    hangAttackStep: 0,
     hasSword: false,
     activeSwordHand: 'right',
     swordSwingTimer: 0,
@@ -1614,6 +1615,7 @@ export function stepStickmanPhysics(
         stickman.hangClimbCooldown = 0.24;
         stickman.hangState = null;
         stickman.hangKickTimer = 0;
+        stickman.swordSwingTimer = 0;
         stickman.grounded = false;
         stickman.coyoteTimer = 0;
         stickman.standingSurface = null;
@@ -1625,11 +1627,27 @@ export function stepStickmanPhysics(
           pt.prevY = pt.y - 85 * subDt;
         }
       } else {
-        // Trigger smooth leg-kick while staying suspended in HANGING state
+        // While hanging: unarmed performs smooth leg-kick; holding sword alternates sword strike & leg kick
         if (canAct && (input.attackPressed || input.dashPressed) && stickman.attackCooldown <= 0) {
-          stickman.hangKickTimer = 0.30;
-          stickman.attackCooldown = 0.32;
           stickman.swordThrowAiming = false;
+          if (stickman.hasSword) {
+            const step = stickman.hangAttackStep ?? 0;
+            stickman.hangAttackStep = step + 1;
+            if (step % 2 === 0) {
+              stickman.swordSwingTimer = 0.28;
+              stickman.swordSwingCooldown = 0.30;
+              stickman.attackCooldown = 0.30;
+              stickman.hangKickTimer = 0;
+              stickman.attackComboStep = (stickman.attackComboStep + 1) % 3;
+            } else {
+              stickman.hangKickTimer = 0.30;
+              stickman.attackCooldown = 0.32;
+              stickman.swordSwingTimer = 0;
+            }
+          } else {
+            stickman.hangKickTimer = 0.30;
+            stickman.attackCooldown = 0.32;
+          }
           events.attacked = true;
         }
 
@@ -1690,6 +1708,20 @@ export function stepStickmanPhysics(
           }
         }
 
+        const isHangSwingingSword = stickman.hasSword && stickman.swordSwingTimer > 0;
+        const swordSp = isHangSwingingSword ? 1 - clamp(stickman.swordSwingTimer / 0.28, 0, 1) : 0;
+        let swordTorsoTilt = 0;
+        if (isHangSwingingSword) {
+          if (swordSp < 0.24) {
+            swordTorsoTilt = -fH * 0.14 * smooth(swordSp / 0.24);
+          } else if (swordSp < 0.68) {
+            const ease = 1 - Math.pow(1 - (swordSp - 0.24) / 0.44, 2.2);
+            swordTorsoTilt = fH * (-0.14 + 0.34 * ease);
+          } else {
+            swordTorsoTilt = fH * 0.20 * (1 - smooth((swordSp - 0.68) / 0.32));
+          }
+        }
+
         const settledHeadY = Math.min(
           belowY - 18,
           hang.hangY + 14.0 - Math.max(0, compactRatio - 0.4) * 3.0 + Math.abs(Math.sin(shimmyPhase)) * 1.3 * shimmyBlend
@@ -1698,7 +1730,8 @@ export function stepStickmanPhysics(
           fH * compactRatio * (availableDrop < 45 ? 1.12 : 0.58) +
           swayAngle +
           idleSway * 0.015 +
-          kickTorsoTilt;
+          kickTorsoTilt +
+          swordTorsoTilt;
 
         // Crouch-to-Hang 3-beat animation when dropping from above
         let headX = hang.anchorX + sway * 0.24 + kickSwingX * 0.25;
@@ -1780,7 +1813,8 @@ export function stepStickmanPhysics(
         ptsHang.pelvis.y = finalPelvisY;
 
         if (stickman.hasSword) {
-          // Stationary: hang cleanly with single free hand; Moving horizontally: alternate gripping hand smoothly while passing sword to the opposite hand
+          // Stationary: free hand grips bar, sword arm lowers naturally downward;
+          // Moving horizontally: raise BOTH arms to bar height while alternating gripping hand metadata smoothly.
           const baseSwitch = fH === 1 ? 0 : 1;
           let switchT = baseSwitch;
           if (shimmyBlend > 0.08 && enterRatio >= 0.55) {
@@ -1792,19 +1826,97 @@ export function stepStickmanPhysics(
           hang.gripHand = activeGripHand;
           stickman.activeSwordHand = activeGripHand === 'left' ? 'right' : 'left';
 
-          const gripLX = handGripLX * shimmyBlend + singleGripX * (1 - shimmyBlend);
-          const gripLY = handGripLY * shimmyBlend + singleGripY * (1 - shimmyBlend);
-          const gripRX = handGripRX * shimmyBlend + singleGripX * (1 - shimmyBlend);
-          const gripRY = handGripRY * shimmyBlend + singleGripY * (1 - shimmyBlend);
+          const swordSideSign = fH === 1 ? 1 : -1;
+          const stationarySwordX = neckX + swordSideSign * 6.5 + sway * 0.3;
+          const stationarySwordY = Math.min(belowY - 6, neckY + 25.5);
 
-          const swordSideSign = 1 - 2 * switchT; // +1 when sword in right hand, -1 when sword in left hand
-          const swordCarryX = neckX + swordSideSign * 12.5 + sway * 0.45;
-          const swordCarryY = Math.min(belowY - 8, neckY + 17.5 + Math.abs(speedRatioH) * 1.2);
+          const statLX = fH === 1 ? singleGripX : stationarySwordX;
+          const statLY = fH === 1 ? singleGripY : stationarySwordY;
+          const statRX = fH === 1 ? stationarySwordX : singleGripX;
+          const statRY = fH === 1 ? stationarySwordY : singleGripY;
 
-          const lHandTargetX = gripLX * (1 - switchT) + swordCarryX * switchT;
-          const lHandTargetY = gripLY * (1 - switchT) + swordCarryY * switchT;
-          const rHandTargetX = swordCarryX * (1 - switchT) + gripRX * switchT;
-          const rHandTargetY = swordCarryY * (1 - switchT) + gripRY * switchT;
+          let lHandTargetX = statLX * (1 - shimmyBlend) + handGripLX * shimmyBlend;
+          let lHandTargetY = statLY * (1 - shimmyBlend) + handGripLY * shimmyBlend;
+          let rHandTargetX = statRX * (1 - shimmyBlend) + handGripRX * shimmyBlend;
+          let rHandTargetY = statRY * (1 - shimmyBlend) + handGripRY * shimmyBlend;
+
+          if (isHangSwingingSword) {
+            // Keep free hand firmly gripping the bar while the sword hand slashes cleanly
+            const gripHandForSwing: 'left' | 'right' = fH === 1 ? 'left' : 'right';
+            hang.gripHand = gripHandForSwing;
+            stickman.activeSwordHand = fH === 1 ? 'right' : 'left';
+
+            const idleSwordX = fH === 1 ? statRX : statLX;
+            const idleSwordY = fH === 1 ? statRY : statLY;
+            let swingHandX = idleSwordX;
+            let swingHandY = idleSwordY;
+            const combo = stickman.attackComboStep % 3;
+
+            if (combo === 1) {
+              if (swordSp < 0.24) {
+                const w = smooth(swordSp / 0.24);
+                swingHandX = idleSwordX + (neckX - fH * 4 - idleSwordX) * w;
+                swingHandY = idleSwordY + (neckY + 14 - idleSwordY) * w;
+              } else if (swordSp < 0.68) {
+                const ease = 1 - Math.pow(1 - (swordSp - 0.24) / 0.44, 2.2);
+                const sweepA = 1.05 - ease * 2.15;
+                swingHandX = neckX + fH * Math.cos(sweepA) * 22;
+                swingHandY = neckY + Math.sin(sweepA) * 19;
+              } else {
+                const r = smooth((swordSp - 0.68) / 0.32);
+                const endX = neckX + fH * Math.cos(-1.1) * 22;
+                const endY = neckY + Math.sin(-1.1) * 19;
+                swingHandX = endX + (idleSwordX - endX) * r;
+                swingHandY = endY + (idleSwordY - endY) * r;
+              }
+            } else if (combo === 2) {
+              if (swordSp < 0.22) {
+                const w = smooth(swordSp / 0.22);
+                swingHandX = idleSwordX + (neckX - fH * 8 - idleSwordX) * w;
+                swingHandY = idleSwordY + (neckY + 5 - idleSwordY) * w;
+              } else if (swordSp < 0.68) {
+                const ease = 1 - Math.pow(1 - (swordSp - 0.22) / 0.46, 2.4);
+                swingHandX = neckX + fH * (-8 + 33 * ease);
+                swingHandY = neckY + 4;
+              } else {
+                const r = smooth((swordSp - 0.68) / 0.32);
+                const endX = neckX + fH * 25;
+                const endY = neckY + 4;
+                swingHandX = endX + (idleSwordX - endX) * r;
+                swingHandY = endY + (idleSwordY - endY) * r;
+              }
+            } else {
+              if (swordSp < 0.24) {
+                const w = smooth(swordSp / 0.24);
+                swingHandX = idleSwordX + (neckX - fH * 4 - idleSwordX) * w;
+                swingHandY = idleSwordY + (neckY - 13 - idleSwordY) * w;
+              } else if (swordSp < 0.68) {
+                const ease = 1 - Math.pow(1 - (swordSp - 0.24) / 0.44, 2.2);
+                const sweepA = -1.1 + ease * 2.05;
+                swingHandX = neckX + fH * Math.cos(sweepA) * 22;
+                swingHandY = neckY + Math.sin(sweepA) * 19;
+              } else {
+                const r = smooth((swordSp - 0.68) / 0.32);
+                const endX = neckX + fH * Math.cos(0.95) * 22;
+                const endY = neckY + Math.sin(0.95) * 19;
+                swingHandX = endX + (idleSwordX - endX) * r;
+                swingHandY = endY + (idleSwordY - endY) * r;
+              }
+            }
+
+            swingHandY = Math.min(belowY - 6, swingHandY);
+            if (fH === 1) {
+              lHandTargetX = singleGripX;
+              lHandTargetY = singleGripY;
+              rHandTargetX = swingHandX;
+              rHandTargetY = swingHandY;
+            } else {
+              rHandTargetX = singleGripX;
+              rHandTargetY = singleGripY;
+              lHandTargetX = swingHandX;
+              lHandTargetY = swingHandY;
+            }
+          }
 
           const lArm = computeTwoBoneJoint(neckX, neckY, lHandTargetX, lHandTargetY, 13.5, 13.5, -1, 0.22);
           const rArm = computeTwoBoneJoint(neckX, neckY, rHandTargetX, rHandTargetY, 13.5, 13.5, 1, 0.22);
@@ -2057,7 +2169,7 @@ export function stepStickmanPhysics(
       const nextStep = stickman.attackComboWindow > 0 ? (stickman.attackComboStep + 1) % 3 : 0;
       stickman.attackComboStep = nextStep;
       stickman.attackComboWindow = 0.72;
-      stickman.facing = dashDir;
+      stickman.facing = stickman.wallClingSide !== 0 ? ((-stickman.wallClingSide) as 1 | -1) : dashDir;
       stickman.swordSwingTimer = 0.28;
       stickman.swordSwingCooldown = 0.30;
       stickman.swordThrowAiming = false;
@@ -2428,9 +2540,29 @@ export function stepStickmanPhysics(
       springTo(pts.pelvis, bodyHoldX, clingPy, holdStrength);
 
       const curPx = pts.pelvis.x;
-      springTo(pts.chest, curPx + out * (5 + clingRelease * 3), clingPy - 14 + clingRelease * 3, 0.32);
-      springTo(pts.neck, curPx + out * (9.5 + clingRelease * 4), clingPy - 26 + clingRelease * 5.5, 0.32);
-      springTo(pts.head, curPx + out * (12.5 + clingRelease * 5), clingPy - 36 + clingRelease * 7.5, 0.32);
+      const isClingSwinging = stickman.hasSword && stickman.swordSwingTimer > 0 && stickman.hurtTimer <= 0;
+      const isClingAiming = stickman.hasSword && stickman.swordThrowAiming && stickman.hurtTimer <= 0;
+      const isClingThrowFollow = stickman.swordThrowAnimTimer > 0 && stickman.hurtTimer <= 0;
+
+      let slashChestShift = 0;
+      let slashNeckShift = 0;
+      if (isClingSwinging) {
+        const sp = 1 - clamp(stickman.swordSwingTimer / 0.28, 0, 1);
+        const swingPulse = sp < 0.24 ? -(sp / 0.24) * 0.45 : Math.sin(clamp((sp - 0.24) / 0.76, 0, 1) * Math.PI);
+        slashChestShift = out * swingPulse * 3.0;
+        slashNeckShift = out * swingPulse * 4.5;
+      }
+
+      const chestTargetX = curPx + out * (5 + clingRelease * 3) + slashChestShift;
+      const chestTargetY = clingPy - 14 + clingRelease * 3;
+      const neckTargetX = curPx + out * (9.5 + clingRelease * 4) + slashNeckShift;
+      const neckTargetY = clingPy - 26 + clingRelease * 5.5;
+      const headTargetX = curPx + out * (12.5 + clingRelease * 5) + slashNeckShift * 0.65;
+      const headTargetY = clingPy - 36 + clingRelease * 7.5;
+
+      springTo(pts.chest, chestTargetX, chestTargetY, 0.32);
+      springTo(pts.neck, neckTargetX, neckTargetY, 0.32);
+      springTo(pts.head, headTargetX, headTargetY, 0.32);
 
       const backHand = side === 1 ? pts.rHand : pts.lHand;
       const backElbow = side === 1 ? pts.rElbow : pts.lElbow;
@@ -2452,9 +2584,101 @@ export function stepStickmanPhysics(
       springTo(backElbow, curPx + side * (2 - clingRelease * 3), clingPy - 24 - hitchRatio * 5 + clingRelease * 7, 0.3);
       springTo(backHand, backHandSurfaceX, backHandSurfaceY, gripStrength);
 
-      // Free front arm swings upward during hitch momentum, then balances outward
-      springTo(frontElbow, curPx + out * 14, clingPy - 18 - hitchRatio * 10 + clingRelease * 5, 0.26);
-      springTo(frontHand, curPx + out * (22 - hitchRatio * 4), clingPy - 10 - hitchRatio * 18 + clingRelease * 9, 0.26);
+      if (isClingSwinging) {
+        // Actively swing/slash the sword-holding front arm in a crisp arc while keeping wall grip anchored
+        const sp = 1 - clamp(stickman.swordSwingTimer / 0.28, 0, 1);
+        const combo = stickman.attackComboStep % 3;
+        const neckPosX = pts.neck.x;
+        const neckPosY = pts.neck.y;
+        let targetHandX = neckPosX + out * 22;
+        let targetHandY = neckPosY + 4;
+
+        if (combo === 1) {
+          // Rising reverse slash
+          if (sp < 0.24) {
+            const w = sp / 0.24;
+            targetHandX = neckPosX + out * (4 * w);
+            targetHandY = neckPosY + 15 * w;
+          } else if (sp < 0.68) {
+            const s = (sp - 0.24) / 0.44;
+            const ease = 1 - Math.pow(1 - s, 2.2);
+            const sweepA = 1.15 - ease * 2.35;
+            targetHandX = neckPosX + out * Math.cos(sweepA) * 25;
+            targetHandY = neckPosY + Math.sin(sweepA) * 22;
+          } else {
+            const r = (sp - 0.68) / 0.32;
+            targetHandX = neckPosX + out * (16 - 3 * r);
+            targetHandY = neckPosY - 11 + 17 * r;
+          }
+        } else if (combo === 2) {
+          // Crisp outward horizontal cleave
+          if (sp < 0.22) {
+            const w = sp / 0.22;
+            targetHandX = neckPosX - out * (4 * w);
+            targetHandY = neckPosY + 4;
+          } else if (sp < 0.68) {
+            const s = (sp - 0.22) / 0.46;
+            const ease = 1 - Math.pow(1 - s, 2.5);
+            targetHandX = neckPosX + out * (-4 + 30 * ease);
+            targetHandY = neckPosY + 3 - 4 * ease;
+          } else {
+            const r = (sp - 0.68) / 0.32;
+            targetHandX = neckPosX + out * (26 - 10 * r);
+            targetHandY = neckPosY + 6 * r;
+          }
+        } else {
+          // Overhead downward diagonal slash
+          if (sp < 0.24) {
+            const w = sp / 0.24;
+            targetHandX = neckPosX + out * (2 * w);
+            targetHandY = neckPosY + 2 - 19 * w;
+          } else if (sp < 0.68) {
+            const s = (sp - 0.24) / 0.44;
+            const ease = 1 - Math.pow(1 - s, 2.2);
+            const sweepA = -1.25 + ease * 2.2;
+            targetHandX = neckPosX + out * Math.cos(sweepA) * 25;
+            targetHandY = neckPosY + Math.sin(sweepA) * 22;
+          } else {
+            const r = (sp - 0.68) / 0.32;
+            targetHandX = neckPosX + out * (17 - 4 * r);
+            targetHandY = neckPosY + 14 - 4 * r;
+          }
+        }
+
+        const slashArm = computeTwoBoneJoint(neckPosX, neckPosY, targetHandX, targetHandY, 13.5, 13.5, -out, 0.4);
+        springTo(frontElbow, slashArm.x, slashArm.y, 0.42);
+        springTo(frontHand, slashArm.endX, slashArm.endY, 0.50);
+      } else if (isClingAiming) {
+        const aimArm = computeTwoBoneJoint(
+          pts.neck.x,
+          pts.neck.y,
+          pts.neck.x + stickman.swordThrowAimX * 16,
+          pts.neck.y + stickman.swordThrowAimY * 14 - 4,
+          13.5,
+          13.5,
+          -out,
+          0.35
+        );
+        springTo(frontElbow, aimArm.x, aimArm.y, 0.34);
+        springTo(frontHand, aimArm.endX, aimArm.endY, 0.38);
+      } else if (isClingThrowFollow) {
+        const followArm = computeTwoBoneJoint(
+          pts.neck.x,
+          pts.neck.y,
+          pts.neck.x + stickman.swordThrowAimX * 24,
+          pts.neck.y + stickman.swordThrowAimY * 22 + 2,
+          13.5,
+          13.5,
+          -out,
+          0.3
+        );
+        springTo(frontElbow, followArm.x, followArm.y, 0.38);
+        springTo(frontHand, followArm.endX, followArm.endY, 0.44);
+      } else {
+        // Free front arm swings upward during hitch momentum, then balances outward
+        springTo(frontElbow, curPx + out * 14, clingPy - 18 - hitchRatio * 10 + clingRelease * 5, 0.26);
+        springTo(frontHand, curPx + out * (22 - hitchRatio * 4), clingPy - 10 - hitchRatio * 18 + clingRelease * 9, 0.26);
+      }
 
       // Wall-slide legs: near the top edge, keep both legs hanging naturally slightly lower along the outer wall
       const backKnee = side === 1 ? pts.rKnee : pts.lKnee;
@@ -3723,12 +3947,14 @@ export function stepStickmanPhysics(
     stickman.hangPullUpKind
   );
 
-  // Motion trail during dash or super-launch
+  // Motion trail during super-launch (skip attack/dash orbs matching player color)
   if (
-    stickman.dashTimer > 0 ||
-    stickman.coopBoostFlash > 0.3 ||
-    stickman.risingLaunchTimer > 0.5 ||
-    Math.abs(finalVx) > 420
+    stickman.attackTimer <= 0 &&
+    stickman.swordSwingTimer <= 0 &&
+    stickman.dashTimer <= 0 &&
+    (stickman.coopBoostFlash > 0.3 ||
+      stickman.risingLaunchTimer > 0.5 ||
+      Math.abs(finalVx) > 420)
   ) {
     stickman.trail.push({ x: pts.chest.x, y: pts.chest.y, alpha: 0.55 });
     if (stickman.trail.length > 8) stickman.trail.shift();

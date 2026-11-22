@@ -204,24 +204,24 @@ test('New Req 3: Sword throw works from inside a window, exits bounds, and close
     const creatures: DrawnCreatureState[] = [];
     const dummyOrange = createStickman('player', 100, world.height - TASKBAR_HEIGHT);
 
-    // Quick tap throw as Blue partner via swordActor
+    // Hold-and-release throw as Blue partner via swordActor
     const throwEv = stepCursorAndCreatures(
       cursor,
       creatures,
       world,
       dummyOrange,
       1 / 60,
-      { pressed: true, held: false, released: true, aimX: 1, aimY: 0, chargeTime: 0.04 },
+      { pressed: false, held: false, released: true, aimX: 1, aimY: 0, chargeTime: 0.25 },
       [],
       blue
     );
-    assert.equal(throwEv.threwSword, true, 'Blue partner quick-tap throw inside Paint must launch sword');
+    assert.equal(throwEv.threwSword, true, 'Blue partner hold-throw inside Paint must launch sword');
     assert.equal(blue.hasSword, false);
     assert.equal(cursor.droppedSwords.length, 1);
     assert.equal(cursor.droppedSwords[0].originWindowId, 'paint');
 
     let exitedRight = false;
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 28; i++) {
       stepCursorAndCreatures(cursor, creatures, world, dummyOrange, 1 / 60, false, [], blue);
       if (cursor.droppedSwords[0] && cursor.droppedSwords[0].x > paint.currentRect.x + paint.currentRect.width + 20) {
         exitedRight = true;
@@ -238,18 +238,18 @@ test('New Req 3: Sword throw works from inside a window, exits bounds, and close
     openAppFromStickman(world, 'notepad');
     for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
     const notepad = world.apps.find((a) => a.id === 'notepad')!;
-    // Move Notepad near right edge so wall bounce sweeps back across its X button
-    notepad.pushOffsetX += world.width - (notepad.currentRect.x + notepad.currentRect.width) - 180;
+    // Move Notepad near right edge so calmer wall bounce sweeps back across its X button
+    notepad.pushOffsetX += world.width - (notepad.currentRect.x + notepad.currentRect.width) - 120;
     for (let i = 0; i < 4; i++) stepDesktopWorld(world, 1 / 60);
     const cb = notepad.closeButtonRect;
     const closeY = cb.y + cb.height * 0.5;
     const floorY = world.height - TASKBAR_HEIGHT;
 
-    const player = createStickman('player', world.width - 95, floorY);
+    const player = createStickman('player', world.width - 75, floorY);
     player.hasSword = true;
     player.facing = 1;
-    // Align hand height roughly with close button height so wall bounce arcs back across X
-    const dyShift = closeY + 12 - player.points.rHand.y;
+    // Align hand height slightly above close button height so restrained wall bounce arcs cleanly across X
+    const dyShift = closeY - 35 - player.points.rHand.y;
     for (const k of Object.keys(player.points) as Array<keyof typeof player.points>) {
       player.points[k].y += dyShift;
       player.points[k].prevY = player.points[k].y;
@@ -295,11 +295,11 @@ test('New Req 3: Sword throw works from inside a window, exits bounds, and close
     const paint = world.apps.find((a) => a.id === 'paint')!;
     const floorY = world.height - TASKBAR_HEIGHT;
 
-    const player = createStickman('player', world.width - 90, floorY);
+    const player = createStickman('player', world.width - 55, floorY);
     player.hasSword = true;
     player.facing = 1;
 
-    const enemy = createAwakeSwordsman(paint, player, world.width - 210, floorY - 24, 35);
+    const enemy = createAwakeSwordsman(paint, player, world.width - 125, floorY - 24, 35);
     const cursor = createCursorEnemy(1280, 760);
     cursor.mode = 'drawing';
     cursor.x = 120;
@@ -344,13 +344,20 @@ test('New Req 3: Sword throw works from inside a window, exits bounds, and close
     const creatures: DrawnCreatureState[] = [];
     const dummyPlayer = createStickman('player', 100, world.height - TASKBAR_HEIGHT);
 
-    stepFluidStick(fluid, world, { ...emptyInput(), pickThrowPressed: true }, 1 / 60, cursor, creatures);
+    stepFluidStick(
+      fluid,
+      world,
+      { ...emptyInput(), pickThrowThrowReleased: true, pickThrowChargeTime: 0.25, throwAimX: 1, throwAimY: 0 },
+      1 / 60,
+      cursor,
+      creatures
+    );
     for (let i = 0; i < 12; i++) {
       stepFluidStick(fluid, world, emptyInput(), 1 / 60, cursor, creatures);
     }
     assert.equal(cursor.droppedSwords.length, 1);
     let exited = false;
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 28; i++) {
       stepCursorAndCreatures(cursor, creatures, world, dummyPlayer, 1 / 60, false);
       if (cursor.droppedSwords[0].x > paint.currentRect.x + paint.currentRect.width + 12) {
         exited = true;

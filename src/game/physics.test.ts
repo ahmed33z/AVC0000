@@ -897,8 +897,19 @@ test('interact, pick/throw sword, and attack controls are completely independent
   cursor.x = 1200;
   cursor.y = 200;
   cursor.mode = 'drawing';
-  const throwEv = stepCursorAndCreatures(cursor, creatures, world, thrower, 1 / 60, true);
-  assert.equal(throwEv.threwSword, true, 'pickThrowPressed while holding sword must throw it');
+  // Quick tap must NOT throw sword
+  const quickTapEv = stepCursorAndCreatures(cursor, creatures, world, thrower, 1 / 60, true);
+  assert.equal(quickTapEv.threwSword, false, 'Quick tap must not throw held sword');
+  assert.equal(thrower.hasSword, true);
+
+  // Hold >= 0.20s and release throws the sword
+  const throwEv = stepCursorAndCreatures(cursor, creatures, world, thrower, 1 / 60, {
+    pressed: false,
+    held: false,
+    released: true,
+    chargeTime: 0.25,
+  });
+  assert.equal(throwEv.threwSword, true, 'Held release while holding sword must throw it');
   assert.equal(thrower.hasSword, false);
   assert.equal(cursor.droppedSwords.length, 1);
 
@@ -1055,7 +1066,7 @@ test('blackSwordsman drawing, zero-recoil merged attack/dash, no pinning/project
   aimer.hasSword = true;
   aimer.facing = -1;
 
-  // Quick tap (chargeTime < 0.16): auto-targets NEAREST enemy (nearRight)
+  // Quick tap (chargeTime < 0.20): must NOT throw
   const tapEv = stepCursorAndCreatures(cursor, creatures, world, aimer, 1 / 60, {
     pressed: false,
     held: false,
@@ -1064,18 +1075,30 @@ test('blackSwordsman drawing, zero-recoil merged attack/dash, no pinning/project
     aimY: 0,
     chargeTime: 0.05,
   });
-  assert.equal(tapEv.threwSword, true);
-  assert.ok(cursor.droppedSwords[0].vx > 200, 'Quick tap must auto-target nearest enemy on the right');
+  assert.equal(tapEv.threwSword, false, 'Quick tap release must not throw sword');
+  assert.equal(aimer.hasSword, true);
 
-  // Long hold + aim left: aims toward aimedLeft even though nearRight is closer
+  // Long hold release without directional input strictly follows player's facing (-1), NOT auto-aiming to nearRight
+  const neutralHoldEv = stepCursorAndCreatures(cursor, creatures, world, aimer, 1 / 60, {
+    pressed: false,
+    held: false,
+    released: true,
+    aimX: 0,
+    aimY: 0,
+    chargeTime: 0.25,
+  });
+  assert.equal(neutralHoldEv.threwSword, true);
+  assert.ok(cursor.droppedSwords[0].vx < -200, 'Neutral hold-throw must follow player facing left instead of auto-aiming to nearRight');
+
+  // Long hold + explicit aim right: aims strictly in the chosen right direction
   cursor.droppedSwords.length = 0;
   aimer.hasSword = true;
-  aimer.facing = 1;
+  aimer.facing = -1;
   stepCursorAndCreatures(cursor, creatures, world, aimer, 1 / 60, {
     pressed: false,
     held: true,
     released: false,
-    aimX: -1,
+    aimX: 1,
     aimY: 0,
     chargeTime: 0.25,
   });
@@ -1084,12 +1107,12 @@ test('blackSwordsman drawing, zero-recoil merged attack/dash, no pinning/project
     pressed: false,
     held: false,
     released: true,
-    aimX: -1,
+    aimX: 1,
     aimY: 0,
     chargeTime: 0.25,
   });
   assert.equal(holdThrowEv.threwSword, true);
-  assert.ok(cursor.droppedSwords[0].vx < -200, 'Held + aimed throw must launch in the aimed left direction');
+  assert.ok(cursor.droppedSwords[0].vx > 200, 'Held + aimed throw must launch in the aimed right direction');
 });
 
 

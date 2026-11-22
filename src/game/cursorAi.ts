@@ -595,7 +595,8 @@ function spawnDroppedSword(
   angle: number,
   thrownByPlayer = false,
   originWindowId: AppId | null = null,
-  canAutoCatch = false
+  canAutoCatch = false,
+  bypassBarriers = false
 ): void {
   const sword: DroppedSword = {
     id: nextSwordId++,
@@ -608,9 +609,11 @@ function spawnDroppedSword(
     length: 34,
     glowPhase: 0,
     thrownByPlayer,
+    bypassBarriers,
     hitCooldown: 0,
     originWindowId,
     hasBounced: false,
+    bounceCount: 0,
     canAutoCatch,
   };
   cursor.droppedSwords.push(sword);
@@ -623,6 +626,7 @@ export interface SwordControlInput {
   aimX?: number;
   aimY?: number;
   chargeTime?: number;
+  bypassBarriers?: boolean;
 }
 
 export interface CombatAttackerProbe {
@@ -1260,58 +1264,6 @@ function stepActiveDrawnCreature(
   return true;
 }
 
-function findEnemyTargetForThrow(
-  creatures: DrawnCreatureState[],
-  cursor: CursorEnemyState,
-  fromX: number,
-  fromY: number,
-  aimDirX?: number,
-  aimDirY?: number
-): { x: number; y: number } | null {
-  const candidates: Array<{ x: number; y: number }> = [];
-  for (const c of creatures) {
-    if (c.status !== 'active') continue;
-    const core = getCreatureCorePoint(c);
-    candidates.push({ x: core.x, y: core.y });
-  }
-  if (cursor.mode !== 'drawing' && cursor.mode !== 'drawMoveToPaint') {
-    candidates.push({ x: cursor.x, y: cursor.y });
-  }
-  if (candidates.length === 0) return null;
-
-  if (aimDirX !== undefined && aimDirY !== undefined) {
-    let bestDirected: { x: number; y: number } | null = null;
-    let bestScore = Infinity;
-    for (const cand of candidates) {
-      const dx = cand.x - fromX;
-      const dy = cand.y - fromY;
-      const dist = Math.hypot(dx, dy);
-      if (dist < 4) continue;
-      const dot = (dx / dist) * aimDirX + (dy / dist) * aimDirY;
-      if (dot > 0.78) {
-        const anglePenalty = (1 - dot) * 850;
-        const score = anglePenalty + dist * 0.35;
-        if (score < bestScore) {
-          bestScore = score;
-          bestDirected = cand;
-        }
-      }
-    }
-    return bestDirected;
-  }
-
-  let nearest: { x: number; y: number } | null = null;
-  let nearestDist = Infinity;
-  for (const cand of candidates) {
-    const d = Math.hypot(cand.x - fromX, cand.y - fromY);
-    if (d < nearestDist) {
-      nearestDist = d;
-      nearest = cand;
-    }
-  }
-  return nearest;
-}
-
 export function stepCursorAndCreatures(
   cursor: CursorEnemyState,
   creatures: DrawnCreatureState[],
@@ -1320,7 +1272,8 @@ export function stepCursorAndCreatures(
   dt: number,
   pickThrowInput: boolean | SwordControlInput = false,
   extraAttackers: CombatAttackerProbe[] = [],
-  swordActor?: Stickman
+  swordActor?: Stickman,
+  attackThrowInput?: SwordControlInput
 ): CursorAndCreaturesEvents {
   const events: CursorAndCreaturesEvents = {
     grabbedPlayer: false,
@@ -2034,7 +1987,7 @@ export function stepCursorAndCreatures(
   const swordUser = swordActor ?? player;
   const suPelvis = swordUser.points.pelvis;
   const canUseSwordCtrl = swordUser.hurtTimer <= 0 && !swordUser.cursorGrabbed;
-  const HOLD_AIM_THRESHOLD = 0.16;
+  const HOLD_AIM_THRESHOLD = 0.20;
 
   // Complete ongoing bend-and-reach sword pickup when hand reaches the sword
   if (!swordUser.hasSword && swordUser.swordPickupReach && swordUser.swordPickupReach.active) {
@@ -2116,74 +2069,76 @@ export function stepCursorAndCreatures(
         }
       }
     } else {
-      // Holding Black Sword: support BOTH quick-tap throw AND hold-to-aim directional throw
-      const holdTime = swordCtrl.chargeTime ?? 0;
-      const rawAimX = swordCtrl.aimX ?? 0;
-      const rawAimY = swordCtrl.aimY ?? 0;
-      const hasExplicitAim = Math.hypot(rawAimX, rawAimY) > 0.1;
+      // Holding Black Sword: support BOTH Grab/Throw (collides/bounces with barriers & windows)
+      // AND Attack throw (ignores/bypasses window & barrier collisions and flies straight)
+      const atkCtrl = attackThrowInput;
+      const atkHoldTime = atkCtrl?.chargeTime ?? 0;
+      const atkAiming = Boolean(atkCtrl?.held) && atkHoldTime >= HOLD_AIM_THRESHOLD;
+      const atkTriggeredThrow = Boolean(atkCtrl?.released) && atkHoldTime >= HOLD_AIM_THRESHOLD;
 
-      if (swordCtrl.held && holdTime >= HOLD_AIM_THRESHOLD) {
+      const useAttackThrow = atkAiming || atkTriggeredThrow;
+      const activeThrowCtrl: SwordControlInput = useAttackThrow ? (atkCtrl ?? {}) : swordCtrl;
+      const isBypassThrow = useAttackThrow
+        ? (atkCtrl?.bypassBarriers ?? true)
+        : Boolean(swordCtrl.bypassBarriers);
+      const aimThreshold = HOLD_AIM_THRESHOLD;
+
+      const holdTime = activeThrowCtrl.chargeTime ?? 0;
+      const rawAimX = activeThrowCtrl.aimX ?? 0;
+      const rawAimY = activeThrowCtrl.aimY ?? 0;
+      const hasExplicitAim = Math.hypot(rawAimX, rawAimY) > 0.1;
+      const wasAiming = swordUser.swordThrowAiming;
+
+      if (activeThrowCtrl.held && holdTime >= aimThreshold) {
         swordUser.swordThrowAiming = true;
+        if (useAttackThrow) {
+          swordUser.swordSwingTimer = 0;
+        }
         if (hasExplicitAim) {
           const mag = Math.hypot(rawAimX, rawAimY);
           swordUser.swordThrowAimX = rawAimX / mag;
           swordUser.swordThrowAimY = rawAimY / mag;
-          if (Math.abs(swordUser.swordThrowAimX) > 0.15) {
+          if (Math.abs(swordUser.swordThrowAimX) > 0.15 && swordUser.wallClingSide === 0) {
             swordUser.facing = swordUser.swordThrowAimX > 0 ? 1 : -1;
           }
         } else {
           swordUser.swordThrowAimX = swordUser.facing;
-          swordUser.swordThrowAimY = 0;
+          swordUser.swordThrowAimY = isBypassThrow ? 0 : -0.06;
         }
-      } else if (!swordCtrl.held) {
+      } else if (!activeThrowCtrl.held) {
         swordUser.swordThrowAiming = false;
       }
 
-      const isBoolTap = pickThrowInput === true;
-      const isHeldAimRelease = Boolean(swordCtrl.released) && holdTime >= HOLD_AIM_THRESHOLD;
-      const isQuickTapRelease = Boolean(swordCtrl.released) && holdTime < HOLD_AIM_THRESHOLD;
-      const shouldThrow = isBoolTap || isQuickTapRelease || isHeldAimRelease;
+      const isHeldAimRelease = Boolean(activeThrowCtrl.released) && holdTime >= aimThreshold;
+      const shouldThrow = isHeldAimRelease;
 
       if (shouldThrow) {
         swordUser.swordThrowAiming = false;
         const swordHandKey = swordUser.activeSwordHand ?? (swordUser.facing === 1 ? 'right' : 'left');
         const handPt = swordHandKey === 'right' ? swordUser.points.rHand : swordUser.points.lHand;
-        const spawnX = handPt.x + swordUser.facing * 10;
-        const spawnY = handPt.y - 2;
-        const throwSpeed = 960;
+        const throwSpeed = 630;
 
         let dirX: number = swordUser.facing;
-        let dirY = -0.04;
+        let dirY = isBypassThrow ? 0 : -0.06;
 
-        if (isHeldAimRelease) {
-          dirX = swordUser.swordThrowAimX;
-          dirY = swordUser.swordThrowAimY;
-          const aimMag = Math.hypot(dirX, dirY);
-          if (aimMag > 0.05) {
-            dirX /= aimMag;
-            dirY /= aimMag;
-          } else {
-            dirX = swordUser.facing;
-            dirY = 0;
-          }
+        if (hasExplicitAim) {
+          const mag = Math.hypot(rawAimX, rawAimY);
+          dirX = rawAimX / mag;
+          dirY = rawAimY / mag;
+        } else if (wasAiming && Math.hypot(swordUser.swordThrowAimX, swordUser.swordThrowAimY) > 0.1) {
+          const mag = Math.hypot(swordUser.swordThrowAimX, swordUser.swordThrowAimY);
+          dirX = swordUser.swordThrowAimX / mag;
+          dirY = swordUser.swordThrowAimY / mag;
         } else {
-          const autoTarget = findEnemyTargetForThrow(creatures, cursor, spawnX, spawnY);
-          if (autoTarget) {
-            const dx = autoTarget.x - spawnX;
-            const dy = autoTarget.y - spawnY;
-            const mag = Math.hypot(dx, dy);
-            if (mag > 4) {
-              dirX = dx / mag;
-              dirY = dy / mag;
-            }
-          } else if (hasExplicitAim) {
-            const mag = Math.hypot(rawAimX, rawAimY);
-            dirX = rawAimX / mag;
-            dirY = rawAimY / mag;
-          }
+          const mag = Math.hypot(dirX, dirY) || 1;
+          dirX /= mag;
+          dirY /= mag;
         }
 
-        if (Math.abs(dirX) > 0.12) {
+        const spawnX = handPt.x + dirX * 10;
+        const spawnY = handPt.y + dirY * 10;
+
+        if (Math.abs(dirX) > 0.12 && swordUser.wallClingSide === 0) {
           swordUser.facing = dirX >= 0 ? 1 : -1;
         }
         swordUser.swordThrowAimX = dirX;
@@ -2202,11 +2157,22 @@ export function stepCursorAndCreatures(
               spawnY >= a.currentRect.y &&
               spawnY <= a.currentRect.y + a.currentRect.height
           )?.id ?? null;
-        const originWin = swordUser.insideWindowId ?? containingApp;
+        const originWin = isBypassThrow ? null : (swordUser.insideWindowId ?? containingApp);
 
         const vx = dirX * throwSpeed;
         const vy = dirY * throwSpeed;
-        spawnDroppedSword(cursor, spawnX, spawnY, vx, vy, Math.atan2(vy, vx), true, originWin, false);
+        spawnDroppedSword(
+          cursor,
+          spawnX,
+          spawnY,
+          vx,
+          vy,
+          Math.atan2(vy, vx),
+          true,
+          originWin,
+          false,
+          isBypassThrow
+        );
         events.threwSword = true;
         events.impactX = spawnX;
         events.impactY = spawnY;
@@ -2254,17 +2220,36 @@ export function stepCursorAndCreatures(
 
     if (!sw.grounded) {
       const isThrown = Boolean(sw.thrownByPlayer);
-      sw.vy += GRAVITY * (isThrown ? (sw.hasBounced ? 0.45 : 0.04) : 0.72) * clampedDt;
+      const bypassBarriers = Boolean(sw.bypassBarriers);
+      const gravScale =
+        bypassBarriers && !sw.hasBounced ? 0 : isThrown ? (sw.hasBounced ? 0.48 : 0.22) : 0.72;
+      sw.vy += GRAVITY * gravScale * clampedDt;
+      const prevSwX = sw.x;
+      const prevSwY = sw.y;
       const nextX = sw.x + sw.vx * clampedDt;
       if (nextX <= 18) {
         sw.x = 18;
-        sw.vx = Math.max(240, Math.abs(sw.vx) * 0.65);
-        sw.vy = Math.min(sw.vy, -110);
+        const bounces = sw.bounceCount ?? 0;
+        if (bounces < 1) {
+          sw.vx = bypassBarriers ? 140 : Math.max(145, Math.abs(sw.vx) * 0.46);
+          sw.vy = bypassBarriers ? 60 : Math.min(sw.vy, -85);
+        } else {
+          sw.vx = 0;
+          sw.vy = Math.max(sw.vy, 30);
+        }
+        sw.bounceCount = bounces + 1;
         sw.hasBounced = true;
       } else if (nextX >= world.width - 18) {
         sw.x = world.width - 18;
-        sw.vx = -Math.max(240, Math.abs(sw.vx) * 0.65);
-        sw.vy = Math.min(sw.vy, -110);
+        const bounces = sw.bounceCount ?? 0;
+        if (bounces < 1) {
+          sw.vx = bypassBarriers ? -140 : -Math.max(145, Math.abs(sw.vx) * 0.46);
+          sw.vy = bypassBarriers ? 60 : Math.min(sw.vy, -85);
+        } else {
+          sw.vx = 0;
+          sw.vy = Math.max(sw.vy, 30);
+        }
+        sw.bounceCount = bounces + 1;
         sw.hasBounced = true;
       } else {
         sw.x = nextX;
@@ -2272,12 +2257,23 @@ export function stepCursorAndCreatures(
       sw.y += sw.vy * clampedDt;
       if (sw.y < 14) {
         sw.y = 14;
-        sw.vy = Math.max(160, Math.abs(sw.vy) * 0.62);
+        const bounces = sw.bounceCount ?? 0;
+        if (bounces < 1) {
+          sw.vy = Math.max(95, Math.abs(sw.vy) * 0.42);
+        } else {
+          sw.vx *= 0.35;
+          sw.vy = 45;
+        }
+        sw.bounceCount = bounces + 1;
         sw.hasBounced = true;
       }
-      sw.angle += (sw.vx >= 0 ? 1 : -1) * (isThrown ? 18 : 4) * clampedDt;
+      if (bypassBarriers && !sw.hasBounced) {
+        sw.angle = Math.atan2(sw.vy, sw.vx);
+      } else {
+        sw.angle += (sw.vx >= 0 ? 1 : -1) * (isThrown ? 18 : 4) * clampedDt;
+      }
 
-      // Thrown sword (even after bouncing!) touching ANY open/opening window's Close (X) button closes it normally
+      // Thrown sword (both Grab/Throw and Attack, even after bouncing!) touching ANY open/opening window's Close (X) button closes it normally
       if (sw.thrownByPlayer) {
         let closedWindow = false;
         for (const app of world.apps) {
@@ -2313,15 +2309,25 @@ export function stepCursorAndCreatures(
           }
         }
         if (closedWindow) {
-          // Keep sword active in the world (and still able to bounce/hit) until it settles
-          sw.vx = -sw.vx * 0.42;
-          sw.vy = -120;
-          sw.hasBounced = true;
-          sw.hitCooldown = 0.16;
+          if (bypassBarriers) {
+            sw.hitCooldown = 0.12;
+          } else {
+            const bounces = sw.bounceCount ?? 0;
+            if (bounces < 1) {
+              sw.vx = -sw.vx * 0.34;
+              sw.vy = -85;
+            } else {
+              sw.vx *= 0.25;
+              sw.vy = Math.max(sw.vy, -30);
+            }
+            sw.bounceCount = bounces + 1;
+            sw.hasBounced = true;
+            sw.hitCooldown = 0.16;
+          }
         }
       }
 
-      // Thrown sword (before or after bouncing!) hits active or in-progress drawn creatures, or Cursor
+      // Thrown sword (both Grab/Throw before/after bouncing, and Attack) hits active or in-progress drawn creatures, or Cursor
       if (sw.thrownByPlayer && (sw.hitCooldown ?? 0) <= 0) {
         let hitSomething = false;
         const paintApp = world.apps.find((a) => a.id === 'paint');
@@ -2357,9 +2363,18 @@ export function stepCursorAndCreatures(
                 clampedDt,
                 events
               );
-              sw.vx = -(sw.vx >= 0 ? 1 : -1) * Math.max(160, Math.abs(sw.vx) * 0.45);
-              sw.vy = -140;
-              sw.hasBounced = true;
+              if (!bypassBarriers) {
+                const bounces = sw.bounceCount ?? 0;
+                if (bounces < 1) {
+                  sw.vx = -(sw.vx >= 0 ? 1 : -1) * Math.max(115, Math.abs(sw.vx) * 0.36);
+                  sw.vy = -85;
+                } else {
+                  sw.vx *= 0.25;
+                  sw.vy = Math.max(sw.vy, -30);
+                }
+                sw.bounceCount = bounces + 1;
+                sw.hasBounced = true;
+              }
               sw.hitCooldown = 0.18;
               hitSomething = true;
               break;
@@ -2381,8 +2396,8 @@ export function stepCursorAndCreatures(
             c.hitFlash = 1;
             for (let pi = 0; pi < c.points.length; pi++) {
               if (!c.drawnPointMask[pi]) continue;
-              c.points[pi].prevX = c.points[pi].x - pushDir * 380 * subDt;
-              c.points[pi].prevY = c.points[pi].y + 220 * subDt;
+              c.points[pi].prevX = c.points[pi].x - pushDir * 270 * subDt;
+              c.points[pi].prevY = c.points[pi].y + 160 * subDt;
             }
             events.playerHitCreature = true;
             events.impactX = sw.x;
@@ -2405,9 +2420,18 @@ export function stepCursorAndCreatures(
               }
               creatures.splice(ci, 1);
             }
-            sw.vx = -pushDir * Math.max(140, Math.abs(sw.vx) * 0.42);
-            sw.vy = -140;
-            sw.hasBounced = true;
+            if (!bypassBarriers) {
+              const bounces = sw.bounceCount ?? 0;
+              if (bounces < 1) {
+                sw.vx = -pushDir * Math.max(115, Math.abs(sw.vx) * 0.36);
+                sw.vy = -85;
+              } else {
+                sw.vx *= 0.25;
+                sw.vy = Math.max(sw.vy, -30);
+              }
+              sw.bounceCount = bounces + 1;
+              sw.hasBounced = true;
+            }
             sw.hitCooldown = 0.18;
             hitSomething = true;
             break;
@@ -2430,15 +2454,24 @@ export function stepCursorAndCreatures(
                 clampedDt,
                 events
               );
-              sw.vx = -(sw.vx >= 0 ? 1 : -1) * Math.max(160, Math.abs(sw.vx) * 0.45);
-              sw.vy = -140;
-              sw.hasBounced = true;
+              if (!bypassBarriers) {
+                const bounces = sw.bounceCount ?? 0;
+                if (bounces < 1) {
+                  sw.vx = -(sw.vx >= 0 ? 1 : -1) * Math.max(115, Math.abs(sw.vx) * 0.36);
+                  sw.vy = -85;
+                } else {
+                  sw.vx *= 0.25;
+                  sw.vy = Math.max(sw.vy, -30);
+                }
+                sw.bounceCount = bounces + 1;
+                sw.hasBounced = true;
+              }
               sw.hitCooldown = 0.18;
             }
           } else {
-            cursor.stunTimer = 0.65;
-            cursor.vx = (sw.vx >= 0 ? 1 : -1) * 380;
-            cursor.vy = -240;
+            cursor.stunTimer = 0.52;
+            cursor.vx = (sw.vx >= 0 ? 1 : -1) * 270;
+            cursor.vy = -180;
             if (cursor.mode === 'grabCarry' || cursor.mode === 'windowSmash') {
               cursor.mode = 'stalk';
               cursor.visual = 'pointer';
@@ -2447,47 +2480,81 @@ export function stepCursorAndCreatures(
             addClickRipple(cursor, cursor.x, cursor.y, '#EF4444');
             events.impactX = cursor.x;
             events.impactY = cursor.y;
-            sw.vx = -(sw.vx >= 0 ? 1 : -1) * Math.max(160, Math.abs(sw.vx) * 0.45);
-            sw.vy = -140;
-            sw.hasBounced = true;
+            if (!bypassBarriers) {
+              const bounces = sw.bounceCount ?? 0;
+              if (bounces < 1) {
+                sw.vx = -(sw.vx >= 0 ? 1 : -1) * Math.max(115, Math.abs(sw.vx) * 0.36);
+                sw.vy = -85;
+              } else {
+                sw.vx *= 0.25;
+                sw.vy = Math.max(sw.vy, -30);
+              }
+              sw.bounceCount = bounces + 1;
+              sw.hasBounced = true;
+            }
             sw.hitCooldown = 0.18;
           }
         }
       }
 
-      // Land on open window top surface or bounce off window sides (exempting originWindowId until exited!)
-      for (const rect of solidRects) {
-        if (sw.originWindowId && rect.appId === sw.originWindowId) {
-          continue;
-        }
-        if (
-          sw.x >= rect.x + 6 &&
-          sw.x <= rect.x + rect.width - 6 &&
-          sw.y >= rect.y - 6 &&
-          sw.y <= rect.y + 16 &&
-          sw.vy >= 0
-        ) {
-          sw.y = rect.y - 4;
-          sw.vy = 0;
-          sw.vx = 0;
-          sw.angle = 0.12;
-          sw.grounded = true;
-          sw.thrownByPlayer = false;
-          sw.originWindowId = null;
-          break;
-        }
-        if (
-          sw.x >= rect.x - 6 &&
-          sw.x <= rect.x + rect.width + 6 &&
-          sw.y > rect.y + 8 &&
-          sw.y <= rect.y + rect.height + 6
-        ) {
-          const winMidX = rect.x + rect.width * 0.5;
-          sw.x = sw.x < winMidX ? rect.x - 8 : rect.x + rect.width + 8;
-          sw.vx = (sw.x < winMidX ? -1 : 1) * Math.max(220, Math.abs(sw.vx) * 0.65);
-          sw.vy = Math.min(sw.vy, -110);
-          sw.hasBounced = true;
-          break;
+      // Grab/Throw swords collide with windows & barriers; Attack-thrown swords ignore/bypass them completely
+      if (!bypassBarriers) {
+        for (const rect of solidRects) {
+          if (sw.originWindowId && rect.appId === sw.originWindowId) {
+            continue;
+          }
+          if (
+            sw.x >= rect.x + 6 &&
+            sw.x <= rect.x + rect.width - 6 &&
+            sw.y >= rect.y - 6 &&
+            sw.y <= rect.y + 16 &&
+            sw.vy >= 0 &&
+            prevSwY <= rect.y + 10
+          ) {
+            sw.y = rect.y - 4;
+            sw.vy = 0;
+            sw.vx = 0;
+            sw.angle = 0.12;
+            sw.grounded = true;
+            sw.thrownByPlayer = false;
+            sw.bypassBarriers = false;
+            sw.originWindowId = null;
+            break;
+          }
+          if (
+            sw.x >= rect.x - 6 &&
+            sw.x <= rect.x + rect.width + 6 &&
+            sw.y > rect.y + 8 &&
+            sw.y <= rect.y + rect.height + 6
+          ) {
+            // Upward hit into bottom edge of barrier/window reflects downward cleanly
+            if (sw.vy < 0 && prevSwY >= rect.y + rect.height - 6 && prevSwX >= rect.x && prevSwX <= rect.x + rect.width) {
+              sw.y = rect.y + rect.height + 8;
+              const bounces = sw.bounceCount ?? 0;
+              if (bounces < 1) {
+                sw.vy = Math.max(85, Math.abs(sw.vy) * 0.42);
+              } else {
+                sw.vx *= 0.35;
+                sw.vy = 45;
+              }
+              sw.bounceCount = bounces + 1;
+              sw.hasBounced = true;
+              break;
+            }
+            const winMidX = rect.x + rect.width * 0.5;
+            sw.x = sw.x < winMidX ? rect.x - 8 : rect.x + rect.width + 8;
+            const bounces = sw.bounceCount ?? 0;
+            if (bounces < 1) {
+              sw.vx = (sw.x < winMidX ? -1 : 1) * Math.max(145, Math.abs(sw.vx) * 0.46);
+              sw.vy = Math.min(sw.vy, -85);
+            } else {
+              sw.vx = 0;
+              sw.vy = Math.max(sw.vy, 30);
+            }
+            sw.bounceCount = bounces + 1;
+            sw.hasBounced = true;
+            break;
+          }
         }
       }
       // Or land on taskbar floor
@@ -2498,6 +2565,7 @@ export function stepCursorAndCreatures(
         sw.angle = 0.12;
         sw.grounded = true;
         sw.thrownByPlayer = false;
+        sw.bypassBarriers = false;
         sw.originWindowId = null;
       }
     }
