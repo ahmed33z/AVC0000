@@ -827,9 +827,7 @@ export function findBestInteractTarget(
 
   const btnCenterX = chosenRect.x + chosenRect.width * 0.5;
   const targetX = clampInsideX
-    ? Math.abs(px - btnCenterX) < 14
-      ? clamp(px + (btnCenterX >= px ? 18 : -18), chosenRect.x + 14, chosenRect.x + chosenRect.width - 14)
-      : clamp(px, chosenRect.x + 14, chosenRect.x + chosenRect.width - 14)
+    ? clamp(px, chosenRect.x + 14, chosenRect.x + chosenRect.width - 14)
     : btnCenterX;
   const isTaskbarTarget = targetKind === 'startButton' || targetKind === 'taskbarApp';
   const targetY = isTaskbarTarget
@@ -851,7 +849,7 @@ export function findBestInteractTarget(
     targetX,
     targetY,
     elapsed: 0,
-    duration: isWindowTopButton || limb === 'foot' ? 0.36 : 0.3,
+    duration: isWindowTopButton ? 0.36 : 0.3,
     triggered: false,
     targetKind,
     appId,

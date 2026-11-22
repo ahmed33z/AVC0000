@@ -757,6 +757,8 @@ export function renderStickman(
         }
       }
       swordAngle = f === 1 ? localA : Math.PI - localA;
+    } else if (stickman.pose === 'hang') {
+      swordAngle = f === 1 ? 0.54 : Math.PI - 0.54;
     } else if (stickman.pose === 'run') {
       swordAngle = f === 1 ? -2.38 : Math.PI + 2.38;
     }

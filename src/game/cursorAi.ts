@@ -624,6 +624,9 @@ export interface CombatAttackerProbe {
   isPunching: boolean;
   isSwingingSword: boolean;
   isDashing?: boolean;
+  isHangKicking?: boolean;
+  kickFootX?: number;
+  kickFootY?: number;
 }
 
 export interface CursorAndCreaturesEvents {
@@ -657,12 +660,21 @@ function isAttackerInsidePaint(attacker: CombatAttackerProbe, world: DesktopWorl
   if (!paint || (paint.status !== 'open' && paint.status !== 'opening')) return false;
   if (attacker.insideWindowId === 'paint') return true;
   const pr = paint.currentRect;
-  return (
+  const bodyInside =
     attacker.x >= pr.x - 10 &&
     attacker.x <= pr.x + pr.width + 10 &&
     attacker.y >= pr.y + 6 &&
-    attacker.y <= pr.y + pr.height + 10
-  );
+    attacker.y <= pr.y + pr.height + 10;
+  if (bodyInside) return true;
+  if (attacker.isHangKicking && attacker.kickFootX !== undefined && attacker.kickFootY !== undefined) {
+    return (
+      attacker.kickFootX >= pr.x - 12 &&
+      attacker.kickFootX <= pr.x + pr.width + 12 &&
+      attacker.kickFootY >= pr.y - 6 &&
+      attacker.kickFootY <= pr.y + pr.height + 12
+    );
+  }
+  return false;
 }
 
 function interruptActiveDrawingFromCombat(
@@ -1124,11 +1136,14 @@ function stepActiveDrawnCreature(
     }
   }
 
-  // Player melee / sword / dash attacks hitting the creature
+  // Player melee / sword / dash / hanging-kick attacks hitting the creature
   const pPelvis = player.points.pelvis;
   const distToPlayer = Math.hypot(core.x - pPelvis.x, core.y - pPelvis.y);
+  const kickFoot = player.facing === 1 ? player.points.rFoot : player.points.lFoot;
+  const distToKickFoot = Math.hypot(core.x - kickFoot.x, core.y - kickFoot.y);
   const playerSwingingSword = player.swordSwingTimer > 0.04;
   const playerPunching = player.attackTimer > 0.04;
+  const playerHangKicking = player.hangKickTimer > 0.04;
   const playerDashing = player.dashTimer > 0;
 
   let hitByPlayerDmg = 0;
@@ -1139,6 +1154,9 @@ function stepActiveDrawnCreature(
     } else if (playerPunching && distToPlayer < 46) {
       const inFront = (core.x - pPelvis.x) * player.facing >= -10;
       if (inFront) hitByPlayerDmg = 18;
+    } else if (playerHangKicking && Math.min(distToPlayer, distToKickFoot) < 54) {
+      const inFront = (core.x - pPelvis.x) * player.facing >= -16;
+      if (inFront) hitByPlayerDmg = 20;
     } else if (playerDashing && distToPlayer < 40) {
       hitByPlayerDmg = 25;
     }
@@ -1296,6 +1314,7 @@ export function stepCursorAndCreatures(
   const solidRects = getActiveSolidRects(world, clampedDt);
   const floorY = world.height - TASKBAR_HEIGHT;
 
+  const playerKickFoot = player.facing === 1 ? player.points.rFoot : player.points.lFoot;
   const attackers: CombatAttackerProbe[] = [
     {
       x: pPelvis.x,
@@ -1306,6 +1325,9 @@ export function stepCursorAndCreatures(
       isPunching: player.attackTimer > 0.04,
       isSwingingSword: player.swordSwingTimer > 0.04,
       isDashing: player.dashTimer > 0,
+      isHangKicking: player.hangKickTimer > 0.04,
+      kickFootX: playerKickFoot.x,
+      kickFootY: playerKickFoot.y,
     },
     ...extraAttackers,
   ];
@@ -1318,12 +1340,16 @@ export function stepCursorAndCreatures(
       creatures.find((c) => c.status === 'drawing');
 
     for (const atk of attackers) {
-      const attacking = atk.isSwingingSword || atk.isPunching || Boolean(atk.isDashing);
+      const attacking =
+        atk.isSwingingSword || atk.isPunching || Boolean(atk.isDashing) || Boolean(atk.isHangKicking);
       if (!attacking || !isAttackerInsidePaint(atk, world)) continue;
 
-      const strikeX = atk.x + atk.facing * (atk.isSwingingSword ? 22 : 14);
-      const strikeY = atk.y - 8;
-      const cursorRange = atk.isSwingingSword ? 66 : atk.isPunching ? 50 : 44;
+      const strikeX = atk.isHangKicking
+        ? (atk.kickFootX ?? atk.x + atk.facing * 24)
+        : atk.x + atk.facing * (atk.isSwingingSword ? 22 : 14);
+      const strikeY = atk.isHangKicking ? (atk.kickFootY ?? atk.y + 8) : atk.y - 8;
+      const strikeDmg = atk.isSwingingSword ? 36 : atk.isHangKicking ? 20 : 18;
+      const cursorRange = atk.isSwingingSword ? 66 : atk.isHangKicking ? 56 : atk.isPunching ? 50 : 44;
       const distCursor = Math.min(
         Math.hypot(cursor.x - atk.x, cursor.y - atk.y),
         Math.hypot(cursor.x - strikeX, cursor.y - strikeY)
@@ -1335,7 +1361,7 @@ export function stepCursorAndCreatures(
           creatures,
           player,
           atk.x,
-          atk.isSwingingSword ? 36 : 18,
+          strikeDmg,
           false,
           cursor.x,
           cursor.y,
@@ -1360,14 +1386,14 @@ export function stepCursorAndCreatures(
           );
           if (d < minDrawDist) minDrawDist = d;
         }
-        const drawRange = atk.isSwingingSword ? 66 : atk.isPunching ? 52 : 44;
+        const drawRange = atk.isSwingingSword ? 66 : atk.isHangKicking ? 56 : atk.isPunching ? 52 : 44;
         if (minDrawDist < drawRange) {
           interruptActiveDrawingFromCombat(
             cursor,
             creatures,
             player,
             atk.x,
-            atk.isSwingingSword ? 36 : 18,
+            strikeDmg,
             true,
             corePt.x,
             corePt.y,
@@ -1380,11 +1406,19 @@ export function stepCursorAndCreatures(
     }
   }
 
-  // Melee / sword swing hitting Cursor outside drawing mode
+  // Melee / sword swing / hanging-kick hitting Cursor outside drawing mode
   if (cursor.stunTimer <= 0 && cursor.mode !== 'drawing' && cursor.mode !== 'drawMoveToPaint') {
     for (const atk of attackers) {
-      const distCursor = Math.hypot(cursor.x - atk.x, cursor.y - atk.y);
-      if ((atk.isSwingingSword && distCursor < 58) || (atk.isPunching && distCursor < 42)) {
+      const distCursorBody = Math.hypot(cursor.x - atk.x, cursor.y - atk.y);
+      const distCursorKick =
+        atk.isHangKicking && atk.kickFootX !== undefined && atk.kickFootY !== undefined
+          ? Math.min(distCursorBody, Math.hypot(cursor.x - atk.kickFootX, cursor.y - atk.kickFootY))
+          : distCursorBody;
+      if (
+        (atk.isSwingingSword && distCursorBody < 58) ||
+        (atk.isPunching && distCursorBody < 42) ||
+        (atk.isHangKicking && distCursorKick < 48)
+      ) {
         cursor.stunTimer = 0.52;
         cursor.vx = (cursor.x >= atk.x ? 1 : -1) * 340;
         cursor.vy = -220;
@@ -1518,6 +1552,12 @@ export function stepCursorAndCreatures(
       player.cursorGrabbed = true;
       player.wallClingSide = 0;
       player.wallClingTimer = 0;
+      player.hangState = null;
+      player.hangPullUpTimer = 0;
+      player.ledgeClimbTimer = 0;
+      player.hangKickTimer = 0;
+      player.standingSurface = null;
+      player.insideWindowId = null;
       player.grounded = false;
       const throwRight = pPelvis.x < world.width * 0.5;
       cursor.throwTargetX = throwRight ? world.width * 0.78 : world.width * 0.22;

@@ -689,6 +689,9 @@ export default function App() {
               isPunching: sim.partner.attackTimer > 0.04,
               isSwingingSword: sim.partner.swordSwingTimer > 0.04,
               isDashing: sim.partner.dashTimer > 0,
+              isHangKicking: sim.partner.hangKickTimer > 0.04,
+              kickFootX: (sim.partner.facing === 1 ? sim.partner.points.rFoot : sim.partner.points.lFoot).x,
+              kickFootY: (sim.partner.facing === 1 ? sim.partner.points.rFoot : sim.partner.points.lFoot).y,
             },
             {
               x: sim.fluidStick.x,
@@ -699,6 +702,9 @@ export default function App() {
               isPunching: !sim.fluidStick.hasSword && sim.fluidStick.attackTimer > 0.04,
               isSwingingSword: sim.fluidStick.hasSword && sim.fluidStick.attackTimer > 0.04,
               isDashing: false,
+              isHangKicking: sim.fluidStick.hangKickTimer > 0.04,
+              kickFootX: sim.fluidStick.x + sim.fluidStick.facing * 26,
+              kickFootY: sim.fluidStick.y + 8,
             },
           ]
         );

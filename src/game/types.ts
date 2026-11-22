@@ -75,6 +75,10 @@ export interface HangState {
   enterStartY: number;
   shimmyPhase?: number;
   shimmyDir?: -1 | 0 | 1;
+  shimmySpeedRatio?: number;
+  shimmyActiveBlend?: number;
+  swayAngle?: number;
+  swayVel?: number;
 }
 
 export interface InteractReachState {
@@ -158,6 +162,7 @@ export interface Stickman {
   attackType: 'punch' | 'uppercut' | 'roundhouse' | 'kick';
   attackComboStep: number;
   attackComboWindow: number;
+  hangKickTimer: number;
   hasSword: boolean;
   swordSwingTimer: number;
   swordSwingCooldown: number;

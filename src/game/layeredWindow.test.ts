@@ -8,7 +8,10 @@ import {
   tryStartStickmanInteract,
 } from './desktopState';
 import {
+  awakenDrawnCreature,
   createCursorEnemy,
+  createSketchCreatureInPaint,
+  finalizeCreatureStep,
   stepCursorAndCreatures,
 } from './cursorAi';
 import { createFluidStick, stepFluidStick } from './fluidStick';
@@ -381,7 +384,7 @@ test('Update 2: Crouch-to-hang animation and Left/Right shimmy while hanging wit
   assert.ok(fluid.hangState!.anchorX > fluidStartX + 20);
 });
 
-test('Update 4: Grounded kick/activate extends leg widely while dipping head and raising opposite arm above shoulder smoothly', () => {
+test('Req 1: Reverted grounded taskbar foot-activate keeps upright head, natural arms, and clean foot reach', () => {
   const world = createDesktopWorld(1280, 760);
   const floorY = world.height - TASKBAR_HEIGHT;
   const paint = world.apps.find((a) => a.id === 'paint')!;
@@ -392,32 +395,35 @@ test('Update 4: Grounded kick/activate extends leg widely while dipping head and
   const restHeadY = player.points.head.y;
 
   const started = tryStartStickmanInteract(world, player);
-  assert.equal(started, true, 'tryStartStickmanInteract near Paint taskbar button must start kick/activate');
+  assert.equal(started, true, 'tryStartStickmanInteract near Paint taskbar button must start foot activate');
   assert.equal(player.interactReach?.active, true);
   assert.equal(player.interactReach?.limb, 'foot');
-  assert.equal(player.interactReach?.duration, 0.36);
+  assert.equal(player.interactReach?.duration, 0.3);
 
-  let maxHeadDip = 0;
+  let minSpineHeight = Infinity;
   let armRaisedAboveNeck = false;
   let maxKickFootX = -Infinity;
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 20; i++) {
     stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
-    maxHeadDip = Math.max(maxHeadDip, player.points.head.y - restHeadY);
+    minSpineHeight = Math.min(minSpineHeight, player.points.pelvis.y - player.points.head.y);
     if (Math.min(player.points.lHand.y, player.points.rHand.y) < player.points.neck.y) {
       armRaisedAboveNeck = true;
     }
     maxKickFootX = Math.max(maxKickFootX, player.points.rFoot.x, player.points.lFoot.x);
   }
-  assert.ok(maxHeadDip >= 4.0, `Head should dip downward clearly during kick (dip=${maxHeadDip.toFixed(2)})`);
-  assert.equal(armRaisedAboveNeck, true, 'Raised arm must lift visibly above shoulder/neck during kick');
-  assert.ok(maxKickFootX >= btnX, `Kicking foot should reach cleanly to/past taskbar button (footX=${maxKickFootX.toFixed(1)}, btnX=${btnX.toFixed(1)})`);
-  assert.ok(Math.abs(player.points.head.y - restHeadY) < 4, 'Head must return cleanly upright as kick completes');
+  assert.ok(minSpineHeight >= 34, `Spine/head must remain upright without head-slump override (minSpineHeight=${minSpineHeight.toFixed(2)})`);
+  assert.equal(armRaisedAboveNeck, false, 'Arms must remain relaxed below neck during taskbar step');
+  assert.ok(
+    maxKickFootX >= paint.taskbarRect.x + 4 && maxKickFootX <= paint.taskbarRect.x + paint.taskbarRect.width,
+    `Step foot should reach taskbar button rect (footX=${maxKickFootX.toFixed(1)}, rect=[${paint.taskbarRect.x.toFixed(1)}, ${(paint.taskbarRect.x + paint.taskbarRect.width).toFixed(1)}])`
+  );
+  assert.ok(Math.abs(player.points.head.y - restHeadY) < 4, 'Head remains cleanly upright as interact completes');
 
-  // Even when standing dead-center on a taskbar button, targetX offsets forward so kick reads wide
+  // Centered taskbar interact does not artificially offset targetX
   const centered = createStickman('partner', btnX, floorY);
   for (let i = 0; i < 8; i++) stepStickmanPhysics(centered, world, emptyInput(), 1 / 60);
   assert.equal(tryStartStickmanInteract(world, centered), true);
-  assert.ok(Math.abs((centered.interactReach?.targetX ?? btnX) - btnX) >= 10, 'Dead-center kick offsets horizontally for clear kick silhouette');
+  assert.ok(Math.abs((centered.interactReach?.targetX ?? btnX) - btnX) < 1.0, 'Centered taskbar interact targets button directly');
 });
 
 test('Update 5: Attacking Cursor OR in-progress drawing inside Paint interrupts drawing and releases partial active entity', () => {
@@ -619,3 +625,280 @@ test('Polish Req 4: Window inner floor close to desktop floor (< 72px) is ignore
   assert.equal(fluid.grounded, true);
   assert.equal(fluid.standingSurface, null, 'FluidStick must ignore lowered Paint inner floor and land on desktop floor');
 });
+
+test('Req 2: Holding a sword hangs cleanly with one free hand while keeping sword in the other hand', () => {
+  const { world, app } = stepOpenWindow(1440, 900, 'paint');
+  const cx = app.currentRect.x + app.currentRect.width * 0.5;
+  const topY = app.currentRect.y;
+
+  // 1. Facing +1 (sword in rHand -> free lHand grips ledge, rHand stays lowered beside body)
+  const player = createStickman('player', cx, topY);
+  player.hasSword = true;
+  player.facing = 1;
+  for (let i = 0; i < 6; i++) stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+  stepStickmanPhysics(player, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
+  for (let i = 0; i < 20; i++) stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+
+  assert.equal(player.hangState?.active, true);
+  assert.equal(player.hasSword, true, 'Must keep sword while hanging');
+  const hangY = player.hangState!.hangY;
+  assert.ok(Math.abs(player.points.lHand.y - hangY) < 4.5, `Free left hand must grip bar (lHandY=${player.points.lHand.y.toFixed(1)}, hangY=${hangY.toFixed(1)})`);
+  assert.ok(player.points.rHand.y > player.points.neck.y + 8, `Sword right hand must hold sword below shoulder (rHandY=${player.points.rHand.y.toFixed(1)}, neckY=${player.points.neck.y.toFixed(1)})`);
+
+  // 2. Facing -1 (sword in lHand -> free rHand grips ledge, lHand holds sword cleanly)
+  stepStickmanPhysics(player, world, { ...emptyInput(), left: true }, 1 / 60);
+  for (let i = 0; i < 4; i++) stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+  assert.equal(player.facing, -1);
+  assert.ok(Math.abs(player.points.rHand.y - hangY) < 4.5, 'Free right hand must grip bar when facing left');
+  assert.ok(player.points.lHand.y > player.points.neck.y + 8, 'Sword left hand must hold sword below shoulder when facing left');
+
+  // 3. Normal two-handed hang preserved when NOT holding a sword
+  player.hasSword = false;
+  stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+  assert.ok(Math.abs(player.points.lHand.y - hangY) < 4.5 && Math.abs(player.points.rHand.y - hangY) < 4.5, 'Without sword, both hands grip the bar');
+
+  // 4. FluidStick keeps sword while hanging cleanly
+  const fluid = createFluidStick(cx, topY);
+  fluid.hasSword = true;
+  for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
+  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
+  for (let i = 0; i < 20; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
+  assert.equal(fluid.hangState?.active, true);
+  assert.equal(fluid.hasSword, true);
+});
+
+test('Req 3: Smooth leg-kick while HANGING stays suspended, hits enemies, and interrupts Paint drawing', () => {
+  // Case A: Stickman hanging kicks cleanly without releasing hang and hits an active drawn creature
+  {
+    const { world, app } = stepOpenWindow(1440, 900, 'paint');
+    const cx = app.currentRect.x + app.currentRect.width * 0.5;
+    const innerY = app.currentRect.y + app.currentRect.height - 3;
+
+    const player = createStickman('player', cx, innerY);
+    for (let i = 0; i < 6; i++) stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+    stepStickmanPhysics(player, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
+    for (let i = 0; i < 20; i++) stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+    assert.equal(player.hangState?.active, true);
+
+    const creature = createSketchCreatureInPaint(app, 'blackSwordsman');
+    for (let s = 0; s < creature.steps.length; s++) finalizeCreatureStep(creature, s);
+    creature.completedSteps = creature.steps.length;
+    awakenDrawnCreature(creature, player);
+    const startHp = creature.hp;
+
+    // Position enemy in kick path directly in front of hanging player
+    const shiftDx = (player.points.pelvis.x + 28) - creature.points[0].x;
+    const shiftDy = (player.points.pelvis.y + 2) - creature.points[0].y;
+    for (const pt of creature.points) {
+      pt.x += shiftDx;
+      pt.y += shiftDy;
+      pt.prevX = pt.x;
+      pt.prevY = pt.y;
+    }
+
+    const cursor = createCursorEnemy(1440, 900);
+    cursor.mode = 'stalk';
+    cursor.decisionCooldown = 99;
+    const creatures = [creature];
+
+    const kickEv = stepStickmanPhysics(player, world, { ...emptyInput(), attackPressed: true }, 1 / 60);
+    assert.equal(kickEv.attacked, true);
+    assert.ok(player.hangKickTimer > 0.2, 'Attack while hanging triggers hangKickTimer');
+
+    let maxFootForward = 0;
+    let damaged = false;
+    for (let i = 0; i < 18; i++) {
+      stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+      assert.equal(player.hangState?.active, true, 'Must stay suspended in HANGING throughout the kick');
+      assert.equal(player.grounded, false);
+      maxFootForward = Math.max(maxFootForward, player.points.rFoot.x - player.points.pelvis.x);
+      // Keep enemy aligned during strike test
+      const cDx = (player.points.pelvis.x + 28) - creature.points[0].x;
+      const cDy = (player.points.pelvis.y + 2) - creature.points[0].y;
+      for (const pt of creature.points) {
+        pt.x += cDx;
+        pt.y += cDy;
+        pt.prevX = pt.x;
+        pt.prevY = pt.y;
+      }
+      const cEv = stepCursorAndCreatures(cursor, creatures, world, player, 1 / 60, false);
+      if (cEv.playerHitCreature) damaged = true;
+    }
+
+    assert.ok(maxFootForward >= 24, `Hanging leg-kick must extend kicking foot smoothly forward (dx=${maxFootForward.toFixed(1)})`);
+    assert.equal(damaged, true, 'Hanging leg-kick must hit nearby enemy');
+    assert.ok(creature.hp < startHp);
+
+    // Still suspended after kick finishes; Down still drops normally
+    for (let i = 0; i < 10; i++) stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+    assert.equal(player.hangState?.active, true);
+    stepStickmanPhysics(player, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
+    assert.equal(player.hangState, null, 'Down must still release hang cleanly');
+  }
+
+  // Case B: FluidStick hanging kick stays suspended and interrupts active Cursor drawing in Paint
+  {
+    const { world, app } = stepOpenWindow(1440, 900, 'paint');
+    const cx = app.currentRect.x + app.currentRect.width * 0.5;
+    const fluid = createFluidStick(cx - 24, app.currentRect.y);
+    for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
+    stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
+    for (let i = 0; i < 20; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
+    assert.equal(fluid.hangState?.active, true);
+
+    const cursor = createCursorEnemy(1440, 900);
+    cursor.mode = 'drawMoveToPaint';
+    cursor.targetAppId = 'paint';
+    cursor.x = app.currentRect.x + app.currentRect.width * 0.5;
+    cursor.y = app.currentRect.y + app.currentRect.height * 0.55;
+    const creatures: any[] = [];
+    const dummyPlayer = createStickman('player', 100, world.height - TASKBAR_HEIGHT);
+    for (let i = 0; i < 40; i++) stepCursorAndCreatures(cursor, creatures, world, dummyPlayer, 1 / 60, false);
+    assert.equal(cursor.mode, 'drawing');
+
+    // Align hanging FluidStick facing Cursor inside Paint and kick
+    fluid.hangState!.anchorX = cursor.x - 24;
+    fluid.facing = 1;
+    const fEv = stepFluidStick(fluid, world, { ...emptyInput(), attackPressed: true }, 1 / 60, cursor, creatures);
+    assert.equal(fEv.attacked, true);
+    assert.ok(fluid.hangKickTimer > 0.2);
+    assert.equal(fluid.hangState?.active, true);
+
+    const cEv = stepCursorAndCreatures(cursor, creatures, world, dummyPlayer, 1 / 60, false, [
+      {
+        x: fluid.x,
+        y: fluid.y,
+        facing: fluid.facing,
+        insideWindowId: fluid.insideWindowId,
+        hasSword: fluid.hasSword,
+        isPunching: false,
+        isSwingingSword: false,
+        isHangKicking: fluid.hangKickTimer > 0.04,
+        kickFootX: fluid.x + fluid.facing * 26,
+        kickFootY: fluid.y + 8,
+      },
+    ]);
+    assert.equal(cEv.interruptedDrawing, true, 'FluidStick hanging leg-kick must interrupt Paint drawing');
+  }
+});
+
+test('Req 4: Cursor-grabbed player bypasses all window barriers & surfaces, then restores collisions on release', () => {
+  const { world, app } = stepOpenWindow(1280, 760, 'paint');
+  const pr = app.currentRect;
+  const cursor = createCursorEnemy(1280, 760);
+  const creatures: any[] = [];
+
+  // Place player hanging inside/near Paint and let Cursor grab them via grabApproach -> grabCarry
+  const player = createStickman('player', pr.x + pr.width * 0.5, pr.y);
+  for (let i = 0; i < 6; i++) stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+  stepStickmanPhysics(player, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
+  for (let i = 0; i < 18; i++) stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+  assert.equal(player.hangState?.active, true);
+
+  cursor.mode = 'grabApproach';
+  cursor.x = player.points.rFoot.x;
+  cursor.y = player.points.rFoot.y;
+  const grabEv = stepCursorAndCreatures(cursor, creatures, world, player, 1 / 60, false);
+  assert.equal(grabEv.grabbedPlayer, true);
+  assert.equal(player.cursorGrabbed, true);
+  assert.equal(player.hangState, null, 'Grabbing player clears active hangState cleanly');
+
+  // Sweep grabbed player straight through Paint top bar, inner floor, and outer side wall without snagging
+  cursor.mode = 'grabCarry';
+  const startCarryX = pr.x + pr.width * 0.5;
+  const endCarryX = pr.x + pr.width + 80;
+  for (let i = 0; i < 24; i++) {
+    const t = i / 23;
+    cursor.x = startCarryX + (endCarryX - startCarryX) * t;
+    cursor.y = pr.y + pr.height * 0.5 - Math.sin(t * Math.PI) * (pr.height * 0.65);
+    stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+    // Simulate cursor pulling player directly across window top, interior, and right edge
+    const dx = cursor.x - player.points.pelvis.x;
+    const dy = cursor.y - player.points.pelvis.y;
+    for (const k of Object.keys(player.points) as Array<keyof typeof player.points>) {
+      player.points[k].x += dx * 0.55;
+      player.points[k].y += dy * 0.55;
+      player.points[k].prevX = player.points[k].x;
+      player.points[k].prevY = player.points[k].y;
+    }
+    stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+    assert.equal(player.grounded, false, 'Grabbed player must never falsely ground onto window surfaces');
+    assert.equal(player.wallClingSide, 0, 'Grabbed player must never snag on wall-cling');
+    assert.equal(player.hangState, null, 'Grabbed player must never snag onto hang undersides');
+  }
+  assert.ok(
+    player.points.pelvis.x > pr.x + pr.width + 20,
+    `Grabbed player must pass smoothly across Paint outer edge (x=${player.points.pelvis.x.toFixed(1)}, rightEdge=${(pr.x + pr.width).toFixed(1)})`
+  );
+
+  // Release player above Paint top surface -> normal window collisions & standing restore seamlessly
+  player.cursorGrabbed = false;
+  const dropX = pr.x + pr.width * 0.5;
+  const dropY = pr.y - 70;
+  const dyReset = dropY - player.points.pelvis.y;
+  const dxReset = dropX - player.points.pelvis.x;
+  for (const k of Object.keys(player.points) as Array<keyof typeof player.points>) {
+    player.points[k].x += dxReset;
+    player.points[k].y += dyReset;
+    player.points[k].prevX = player.points[k].x;
+    player.points[k].prevY = player.points[k].y;
+  }
+  for (let i = 0; i < 65; i++) {
+    stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+  }
+  assert.equal(player.grounded, true, 'Released player must regain normal window collisions');
+  assert.equal(player.standingSurface?.appId, 'paint');
+  assert.equal(player.standingSurface?.kind, 'top');
+});
+
+test('Req 5: Moving while HANGING ramps sway & shimmy smoothly with momentum and settles cleanly at bounds', () => {
+  const { world, app } = stepOpenWindow(1440, 900, 'paint');
+  const cx = app.currentRect.x + app.currentRect.width * 0.5;
+  const topY = app.currentRect.y;
+
+  // 1. Stickman smooth ramp-up, sway, and edge settle
+  const player = createStickman('player', cx, topY);
+  for (let i = 0; i < 6; i++) stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+  stepStickmanPhysics(player, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
+  for (let i = 0; i < 20; i++) stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+  assert.equal(player.hangState?.active, true);
+
+  // First moving frame ramps smoothly rather than snapping directly to 1.0
+  stepStickmanPhysics(player, world, { ...emptyInput(), right: true }, 1 / 60);
+  const firstBlend = player.hangState!.shimmyActiveBlend ?? 0;
+  assert.ok(firstBlend > 0 && firstBlend < 0.45, `Shimmy blend must ease in smoothly (firstBlend=${firstBlend.toFixed(3)})`);
+
+  for (let i = 0; i < 18; i++) {
+    stepStickmanPhysics(player, world, { ...emptyInput(), right: true }, 1 / 60);
+  }
+  assert.ok((player.hangState!.shimmySpeedRatio ?? 0) > 0.7, 'Speed ratio ramps cleanly during sustained shimmy');
+  assert.ok((player.hangState!.swayAngle ?? 0) < -0.04, 'Body/legs must trail smoothly with rightward hang momentum');
+
+  // Stopping input eases blend & sway smoothly back toward rest
+  for (let i = 0; i < 35; i++) {
+    stepStickmanPhysics(player, world, emptyInput(), 1 / 60);
+  }
+  assert.ok((player.hangState!.shimmyActiveBlend ?? 1) < 0.05, 'Shimmy blend must fade smoothly to 0 on stop');
+  assert.ok(Math.abs(player.hangState!.swayAngle ?? 1) < 0.03, 'Pendulum sway settles cleanly on stop');
+
+  // Holding Right at maxX edge must stop shimmy cycling rather than marching in place
+  player.hangState!.anchorX = player.hangState!.maxX;
+  const phaseAtEdge = player.hangState!.shimmyPhase ?? 0;
+  for (let i = 0; i < 24; i++) {
+    stepStickmanPhysics(player, world, { ...emptyInput(), right: true }, 1 / 60);
+  }
+  assert.equal(player.hangState!.shimmyPhase ?? 0, phaseAtEdge, 'At ledge maxX boundary, shimmy must not cycle in place');
+  assert.ok((player.hangState!.shimmyActiveBlend ?? 1) < 0.1, 'At ledge maxX boundary, shimmy blend settles smoothly');
+
+  // 2. FluidStick smooth moving-while-hanging check
+  const fluid = createFluidStick(cx, topY);
+  for (let i = 0; i < 6; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
+  stepFluidStick(fluid, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
+  for (let i = 0; i < 20; i++) stepFluidStick(fluid, world, emptyInput(), 1 / 60);
+  stepFluidStick(fluid, world, { ...emptyInput(), left: true }, 1 / 60);
+  const fluidFirstBlend = fluid.hangState!.shimmyActiveBlend ?? 0;
+  assert.ok(fluidFirstBlend > 0 && fluidFirstBlend < 0.45);
+  for (let i = 0; i < 18; i++) stepFluidStick(fluid, world, { ...emptyInput(), left: true }, 1 / 60);
+  assert.ok((fluid.hangState!.swayAngle ?? 0) > 0.04, 'FluidStick body trails smoothly with leftward hang momentum');
+});
+
