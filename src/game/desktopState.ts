@@ -333,9 +333,10 @@ export function resolveBaseWindowRect(app: TaskbarApp, width: number, height: nu
 }
 
 export function resolveMaximizedWindowRect(width: number, height: number): Rect {
-  const marginX = Math.min(44, Math.max(16, Math.round(width * 0.032)));
-  const topY = 46;
-  const bottomY = Math.max(topY + 180, height - TASKBAR_HEIGHT - 82);
+  const marginX = Math.min(82, Math.max(48, Math.round(width * 0.056)));
+  const topY = Math.min(72, Math.max(62, Math.round(height * 0.08)));
+  const bottomGap = Math.min(96, Math.max(78, Math.round(height * 0.106)));
+  const bottomY = Math.max(topY + 180, height - TASKBAR_HEIGHT - bottomGap);
   return {
     x: marginX,
     y: topY,

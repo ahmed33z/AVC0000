@@ -889,7 +889,9 @@ function stepActiveDrawnCreature(
     core.prevX = targetPx;
     core.prevY = targetPy;
 
-    const climbLean = side * (0.38 * Math.sin(t * Math.PI) + 0.08 * (1 - t));
+    const climbLeanBase =
+      0.38 * Math.sin(t * Math.PI) + 0.08 * (1 - t);
+    const climbLean = side * climbLeanBase;
     const chestX = targetPx + Math.sin(climbLean) * 15;
     const chestY = targetPy - Math.cos(climbLean) * 15;
     const neckX = chestX + Math.sin(climbLean * 1.05) * 13;
@@ -1042,26 +1044,11 @@ function stepActiveDrawnCreature(
     let groundedNow = false;
     let landedSurface: { appId: AppId; kind: 'top' | 'inner'; surfaceY: number } | null = null;
 
-    let creatureCeilingY = 8;
-    for (const surf of openSurfaces) {
-      if (surf.kind !== 'top' || surf.rect.y >= 95) continue;
-      const sx = clamp(nextX, surf.rect.x + 2, surf.rect.x + surf.rect.width - 2);
-      if (isPointOccludedByFrontWindow(world, surf.appId, sx, surf.rect.y)) continue;
-      if (
-        creature.standingSurface?.appId === surf.appId ||
-        (nextX >= surf.rect.x - 36 &&
-          nextX <= surf.rect.x + surf.rect.width + 36 &&
-          nextY <= surf.rect.y + 72)
-      ) {
-        creatureCeilingY = Math.min(creatureCeilingY, surf.rect.y - (headOffset + footOffset + 12));
-      }
-    }
-
-    if (nextY - headOffset < creatureCeilingY) {
-      if (creatureCeilingY < 8 || vy < 0) {
-        nextY = creatureCeilingY + headOffset;
-        if (vy < 0) vy = 0;
-      }
+    const creatureCeilingY = 8;
+    const headTopClearance = headOffset + 10.5;
+    if (nextY - headTopClearance < creatureCeilingY) {
+      nextY = creatureCeilingY + headTopClearance;
+      if (vy < 0) vy = 0;
     }
 
     for (const rect of nonWindowSolids) {
@@ -1092,10 +1079,12 @@ function stepActiveDrawnCreature(
         creature.standingSurface?.appId === surf.appId &&
         creature.standingSurface?.kind === surf.kind &&
         vy >= -15 &&
-        nextY + footOffset >= surf.surfaceY - 8 &&
-        nextY + footOffset <= surf.surfaceY + 14;
+        nextY + footOffset >= surf.surfaceY - 12 &&
+        nextY + footOffset <= surf.surfaceY + 18;
       const crossedFromAbove =
-        vy >= 0 && prevY + footOffset <= surf.surfaceY + 12 && nextY + footOffset >= surf.surfaceY;
+        vy >= 0 &&
+        prevY + footOffset <= surf.surfaceY + 14 &&
+        nextY + footOffset >= surf.surfaceY;
 
       if (wasStandingHere || crossedFromAbove) {
         if (!landedSurface || surf.surfaceY < landedSurface.surfaceY) {
@@ -1223,7 +1212,10 @@ function stepActiveDrawnCreature(
     const s = Math.sin(creature.inkPhase);
     const c = Math.cos(creature.inkPhase);
     const limpBob = !creature.isComplete && isMoving ? Math.abs(s) * 3.2 : 0;
-    const runFlight = isMoving ? Math.pow(Math.abs(s), 1.35) * 4.5 * speedRatio : 0;
+    const poseSurfaceY = creature.standingSurface ? creature.standingSurface.surfaceY : floorY;
+    const runFlight = isMoving
+      ? Math.pow(Math.abs(s), 1.35) * 4.5 * speedRatio
+      : 0;
 
     let spineAngle = f * 0.02;
     if (creature.swordSwingTimer > 0) {
@@ -1248,21 +1240,22 @@ function stepActiveDrawnCreature(
 
     // Legs (Alan Becker 2-bone IK run stride / idle / airborne)
     if (creature.grounded) {
+      const standFootY = poseSurfaceY - 4.5;
       if (isMoving) {
         const strideAmp = 13.0 + speedRatio * 11.0;
         const lLift = c > 0 ? c * (10 + speedRatio * 6) : 0;
         const rLift = c < 0 ? -c * (10 + speedRatio * 6) : 0;
         const lCurl = s < -0.2 ? (-s - 0.2) * 7 * speedRatio : 0;
         const rCurl = s > 0.2 ? (s - 0.2) * 7 * speedRatio : 0;
-        const lLeg = solveTwoBone(pelvisX, pelvisY, pelvisX + f * (s * strideAmp), pelvisY + 35 - lLift - lCurl, 18, 18, f, 0);
-        const rLeg = solveTwoBone(pelvisX, pelvisY, pelvisX - f * (s * strideAmp), pelvisY + 35 - rLift - rCurl, 18, 18, f, 0);
+        const lLeg = solveTwoBone(pelvisX, pelvisY, pelvisX + f * (s * strideAmp), standFootY - lLift - lCurl, 18, 18, f, 0);
+        const rLeg = solveTwoBone(pelvisX, pelvisY, pelvisX - f * (s * strideAmp), standFootY - rLift - rCurl, 18, 18, f, 0);
         setPt(8, lLeg.x, lLeg.y);
         setPt(9, lLeg.endX, lLeg.endY);
         setPt(10, rLeg.x, rLeg.y);
         setPt(11, rLeg.endX, rLeg.endY);
       } else {
-        const lLeg = solveTwoBone(pelvisX, pelvisY, pelvisX - f * 4.5, pelvisY + 35.5, 18, 18, f, 0);
-        const rLeg = solveTwoBone(pelvisX, pelvisY, pelvisX + f * 4.5, pelvisY + 35.5, 18, 18, f, 0);
+        const lLeg = solveTwoBone(pelvisX, pelvisY, pelvisX - f * 4.5, standFootY, 18, 18, f, 0);
+        const rLeg = solveTwoBone(pelvisX, pelvisY, pelvisX + f * 4.5, standFootY, 18, 18, f, 0);
         setPt(8, lLeg.x, lLeg.y);
         setPt(9, lLeg.endX, lLeg.endY);
         setPt(10, rLeg.x, rLeg.y);

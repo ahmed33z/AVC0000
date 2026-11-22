@@ -21,7 +21,11 @@ import {
   finalizeCreatureStep,
   stepCursorAndCreatures,
 } from './cursorAi';
-import { createStickman, stepStickmanPhysics } from './physics';
+import {
+  createStickman,
+  SCREEN_MARGIN,
+  stepStickmanPhysics,
+} from './physics';
 import { getOpenWindowSurfaces } from './windowLayers';
 import { DrawnCreatureState, InputState } from './types';
 
@@ -653,5 +657,240 @@ test('AI cursor never auto-opens Browser, while player taskbar interaction opens
   assert.equal(browser.status, 'opening');
 });
 
+test('Maximized window leaves noticeable outer margin, allows outer-gap edge climbing, and keeps top ceiling intact without fall/reclimb loops', () => {
+  // 1. Maximized window dimensions at 1440x900 and 1280x760 leave noticeable outer side & top margins
+  const max1440 = resolveMaximizedWindowRect(1440, 900);
+  const max1280 = resolveMaximizedWindowRect(1280, 760);
+  assert.ok(max1440.x >= 72 && 1440 - (max1440.x + max1440.width) >= 72, '1440x900 maximized window should have >=72px side margin');
+  assert.ok(max1440.y >= 68, '1440x900 maximized window should have >=68px top clearance');
+  assert.ok(max1280.x >= 68 && 1280 - (max1280.x + max1280.width) >= 68, '1280x760 maximized window should have >=68px side margin');
+  assert.ok(max1280.y >= 60, '1280x760 maximized window should have >=60px top clearance');
 
+  const world = createDesktopWorld(1440, 900);
+  const floorY = world.height - TASKBAR_HEIGHT;
+  openAppFromStickman(world, 'browser');
+  for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
+  toggleMaximizeAppFromStickman(world, 'browser');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
 
+  const browser = world.apps.find((a) => a.id === 'browser')!;
+  const maxRect = browser.currentRect;
+
+  // 2. Jumping from left outer screen edge across outer gap catches maximized window outer edge & climbs onto top
+  const climber = createStickman('player', SCREEN_MARGIN + 15, maxRect.y + 220);
+  climber.grounded = false;
+  let clungLeftScreen = false;
+  for (let i = 0; i < 18; i++) {
+    stepStickmanPhysics(climber, world, { ...emptyInput(), left: true }, 1 / 60);
+    if (climber.wallClingSide === -1) {
+      clungLeftScreen = true;
+      break;
+    }
+  }
+  assert.equal(clungLeftScreen, true, 'Player near left screen edge must cling to screen edge');
+
+  // Chimney wall-jump between left screen edge (-1) and maximized window left outer edge (+1) to reach top & mantle
+  let caughtMaximizedEdge = false;
+  let startedLedgeClimb = false;
+  let landedOnTop = false;
+  let holdDir: 'left' | 'right' = 'right';
+  let triggerWallJump = true;
+  for (let i = 0; i < 180; i++) {
+    const inp = {
+      ...emptyInput(),
+      left: holdDir === 'left',
+      right: holdDir === 'right',
+      jumpPressed: triggerWallJump,
+      jumpHeld: triggerWallJump,
+    };
+    triggerWallJump = false;
+    stepStickmanPhysics(climber, world, inp, 1 / 60);
+
+    if (climber.wallClingSide === 1) {
+      caughtMaximizedEdge = true;
+      if (climber.wallNearLedge) {
+        holdDir = 'right';
+        triggerWallJump = true;
+      } else {
+        holdDir = 'left';
+        triggerWallJump = true;
+      }
+    } else if (climber.wallClingSide === -1) {
+      holdDir = 'right';
+      triggerWallJump = true;
+    }
+
+    if (climber.ledgeClimbTimer > 0) {
+      startedLedgeClimb = true;
+      holdDir = 'right';
+    }
+    if (
+      climber.grounded &&
+      climber.standingSurface?.appId === 'browser' &&
+      climber.standingSurface?.kind === 'top' &&
+      climber.ledgeClimbTimer <= 0
+    ) {
+      landedOnTop = true;
+      break;
+    }
+  }
+  assert.equal(caughtMaximizedEdge, true, 'Jumping from outer screen edge across gap must cling to maximized window edge');
+  assert.equal(startedLedgeClimb, true, 'Clinging near top of maximized window must initiate ledgeClimb');
+  assert.equal(landedOnTop, true, 'Climb onto maximized window top must land grounded on top surface');
+
+  // 3. Top ceiling boundary remains intact and walking across maximized window top stays grounded without climb-fall-reclimb loop
+  let minHeadTop = Infinity;
+  for (let i = 0; i < 90; i++) {
+    stepStickmanPhysics(climber, world, { ...emptyInput(), right: true }, 1 / 60);
+    assert.equal(climber.grounded, true, 'Player walking across maximized window top must stay grounded (no loop/fall)');
+    assert.equal(climber.standingSurface?.kind, 'top');
+    assert.equal(climber.ledgeClimbTimer, 0);
+    const headTop = climber.points.head.y - climber.points.head.radius;
+    minHeadTop = Math.min(minHeadTop, headTop);
+  }
+  assert.ok(
+    minHeadTop >= SCREEN_MARGIN - 0.6,
+    `Top screen ceiling must remain intact (minHeadTop=${minHeadTop.toFixed(2)}, SCREEN_MARGIN=${SCREEN_MARGIN})`
+  );
+
+  // 4. Right outer gap -> right edge of maximized window also climbs cleanly
+  const rightClimber = createStickman('player', world.width - SCREEN_MARGIN - 15, maxRect.y + 150);
+  rightClimber.grounded = false;
+  for (let i = 0; i < 18; i++) {
+    stepStickmanPhysics(rightClimber, world, { ...emptyInput(), right: true }, 1 / 60);
+    if (rightClimber.wallClingSide === 1) break;
+  }
+  assert.equal(rightClimber.wallClingSide, 1);
+  stepStickmanPhysics(
+    rightClimber,
+    world,
+    { ...emptyInput(), left: true, jumpPressed: true, jumpHeld: true },
+    1 / 60
+  );
+  let landedFromRight = false;
+  for (let i = 0; i < 120; i++) {
+    stepStickmanPhysics(rightClimber, world, { ...emptyInput(), left: true }, 1 / 60);
+    if (
+      rightClimber.grounded &&
+      rightClimber.standingSurface?.appId === 'browser' &&
+      rightClimber.standingSurface?.kind === 'top' &&
+      rightClimber.ledgeClimbTimer <= 0
+    ) {
+      landedFromRight = true;
+      break;
+    }
+  }
+  assert.equal(landedFromRight, true, 'Jumping from right outer gap onto maximized window right edge must climb onto top');
+
+  // 5. Stepping off maximized window onto desktop floor keeps upright posture
+  const walker = createStickman('player', maxRect.x + maxRect.width - 20, maxRect.y);
+  for (let i = 0; i < 12; i++) stepStickmanPhysics(walker, world, emptyInput(), 1 / 60);
+  for (let i = 0; i < 110; i++) {
+    stepStickmanPhysics(walker, world, { ...emptyInput(), right: true }, 1 / 60);
+    if (walker.grounded && walker.standingSurface === null && floorY - walker.points.pelvis.y > 35) break;
+  }
+  assert.equal(walker.standingSurface, null);
+  assert.ok(
+    floorY - walker.points.pelvis.y >= 36,
+    `Stepping down to desktop floor must restore upright stance (pelvisHeight=${(floorY - walker.points.pelvis.y).toFixed(1)})`
+  );
+
+  // 6. Drawn enemy stands cleanly on maximized window top surface without falling through
+  const paintApp = world.apps.find((a) => a.id === 'paint')!;
+  const cursor = createCursorEnemy(world.width, world.height);
+  const playerRef = createStickman('player', maxRect.x + maxRect.width * 0.75, maxRect.y);
+  for (let i = 0; i < 12; i++) stepStickmanPhysics(playerRef, world, emptyInput(), 1 / 60);
+  const creature = createAwakeDrawnSwordsman(
+    paintApp,
+    playerRef,
+    maxRect.x + maxRect.width * 0.4,
+    maxRect.y - 22
+  );
+  for (let i = 0; i < 60; i++) {
+    stepCursorAndCreatures(cursor, [creature], world, playerRef, 1 / 60, false, [], playerRef, undefined, [playerRef]);
+  }
+  assert.equal(creature.grounded, true);
+  assert.equal(creature.standingSurface?.appId, 'browser');
+  assert.equal(creature.standingSurface?.kind, 'top');
+
+  // 7. Hang pull-up from under maximized window top bar lands cleanly on top without fall/reclimb loops
+  const hanger = createStickman('player', maxRect.x + maxRect.width * 0.5, maxRect.y);
+  for (let i = 0; i < 6; i++) stepStickmanPhysics(hanger, world, emptyInput(), 1 / 60);
+  stepStickmanPhysics(hanger, world, { ...emptyInput(), down: true, downPressed: true }, 1 / 60);
+  for (let i = 0; i < 34; i++) stepStickmanPhysics(hanger, world, emptyInput(), 1 / 60);
+  assert.equal(hanger.hangState?.kind, 'top');
+  stepStickmanPhysics(hanger, world, { ...emptyInput(), jumpPressed: true, jumpHeld: true }, 1 / 60);
+  assert.ok(hanger.hangPullUpTimer > 0, 'Jump from hang should initiate pull-up');
+  for (let i = 0; i < 55; i++) {
+    stepStickmanPhysics(hanger, world, emptyInput(), 1 / 60);
+  }
+  assert.equal(hanger.grounded, true);
+  assert.equal(hanger.standingSurface?.kind, 'top');
+  assert.ok(
+    hanger.points.head.y - hanger.points.head.radius >= SCREEN_MARGIN - 0.6,
+    'After hang pull-up onto maximized window, top screen ceiling remains intact'
+  );
+});
+
+test('Player between game ceiling and window top surface never slides outward or falls off', () => {
+  for (const wy of [36, 50, 62]) {
+    const world = createDesktopWorld(1440, 900);
+    openAppFromStickman(world, 'browser');
+    for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
+    const browser = world.apps.find((a) => a.id === 'browser')!;
+    browser.currentRect = { x: 81, y: wy, width: 1278, height: 679 };
+    browser.prevRect = { ...browser.currentRect };
+
+    // 1. Standing idle stays put with zero outward slide
+    const idlePlayer = createStickman('player', 600, wy);
+    for (let i = 0; i < 120; i++) {
+      stepStickmanPhysics(idlePlayer, world, emptyInput(), 1 / 60);
+      assert.ok(
+        Math.abs(idlePlayer.points.pelvis.x - 600) < 2,
+        `Idle player at wy=${wy} must not slide outward (x=${idlePlayer.points.pelvis.x.toFixed(1)})`
+      );
+      assert.equal(idlePlayer.grounded, true, `Idle player at wy=${wy} must stay grounded`);
+    }
+
+    // 2. Walking and stopping stays in place without sliding off the window
+    const walkPlayer = createStickman('player', 260, wy);
+    for (let i = 0; i < 15; i++) {
+      stepStickmanPhysics(walkPlayer, world, { ...emptyInput(), left: true }, 1 / 60);
+    }
+    const stopX = walkPlayer.points.pelvis.x;
+    assert.ok(stopX < 260, `Walking left at wy=${wy} must move left (stopX=${stopX.toFixed(1)})`);
+    for (let i = 0; i < 90; i++) {
+      stepStickmanPhysics(walkPlayer, world, emptyInput(), 1 / 60);
+      assert.ok(
+        Math.abs(walkPlayer.points.pelvis.x - stopX) < 3,
+        `Stopped player at wy=${wy} must not slide outward (drift=${(walkPlayer.points.pelvis.x - stopX).toFixed(1)})`
+      );
+      assert.equal(walkPlayer.grounded, true);
+    }
+
+    // 3. Jumping in place does not eject sideways or drop through the window top surface
+    const jumpPlayer = createStickman('player', 600, wy);
+    for (let i = 0; i < 5; i++) stepStickmanPhysics(jumpPlayer, world, emptyInput(), 1 / 60);
+    stepStickmanPhysics(jumpPlayer, world, { ...emptyInput(), jumpPressed: true, jumpHeld: true }, 1 / 60);
+    for (let i = 0; i < 60; i++) {
+      stepStickmanPhysics(jumpPlayer, world, emptyInput(), 1 / 60);
+      assert.ok(jumpPlayer.points.pelvis.y <= wy + 5, `Jump at wy=${wy} must not fall through window`);
+      assert.ok(Math.abs(jumpPlayer.points.pelvis.x - 600) < 5, `Jump at wy=${wy} must not slide sideways`);
+    }
+
+    // 4. Climbing from outer gap onto window top lands cleanly on top without sliding back off
+    const climber = createStickman('player', browser.currentRect.x - 16, wy + 30);
+    climber.grounded = false;
+    for (let i = 0; i < 6; i++) stepStickmanPhysics(climber, world, { ...emptyInput(), right: true }, 1 / 60);
+    stepStickmanPhysics(climber, world, { ...emptyInput(), right: true, jumpPressed: true, jumpHeld: true }, 1 / 60);
+    for (let i = 0; i < 120; i++) {
+      stepStickmanPhysics(climber, world, { ...emptyInput(), right: i < 20 }, 1 / 60);
+    }
+    assert.equal(climber.grounded, true, `Climber at wy=${wy} must stay grounded on top`);
+    assert.equal(climber.standingSurface?.kind, 'top');
+    assert.ok(
+      climber.points.pelvis.x >= browser.currentRect.x + 8,
+      `Climber at wy=${wy} must not slide outward off edge (px=${climber.points.pelvis.x.toFixed(1)})`
+    );
+  }
+});
