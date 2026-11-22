@@ -288,16 +288,28 @@ export interface StartMenuState {
 export interface SystemMetricsState {
   cpuUsage: number;
   temperatureC: number;
+  wifiConnected: boolean;
+  languageCode: string;
+  antivirusActive: boolean;
+  dateLabel?: string;
   cpuIconRect: Rect;
   tempIconRect: Rect;
+  wifiIconRect: Rect;
+  dateIconRect: Rect;
+  languageIconRect: Rect;
+  shieldIconRect: Rect;
 }
 
 export type ContextMenuOptionId =
+  | 'open'
+  | 'refresh'
+  | 'fix'
   | 'delete'
-  | 'recycle'
-  | 'promote'
   | 'empty1'
-  | 'empty2';
+  | 'empty2'
+  | 'promote'
+  | 'recycle'
+  | 'empty3';
 
 export interface ContextMenuItem {
   id: ContextMenuOptionId;
@@ -472,6 +484,8 @@ export interface CursorEnemyState {
   distractedTargetId?: 'player' | 'red' | 'partner' | null;
   distractedTimer?: number;
   menuHoverTimer?: number;
+  interruptHitCount?: number;
+  interruptWindowTimer?: number;
 }
 
 export type DrawnCreatureKind = 'blackSwordsman' | 'inkHound';

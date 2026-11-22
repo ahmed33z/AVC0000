@@ -595,49 +595,66 @@ export function renderTaskbar(
     }
   }
 
-  // Bottom-Right System Tray: Compact CPU (%) & Temperature (°C) Icons
+  // Bottom-Right System Tray: Clean box-free icons separated only by '|' pipes
   const cpuRect = world.systemMetrics.cpuIconRect;
   const tempRect = world.systemMetrics.tempIconRect;
+  const shieldRect = world.systemMetrics.shieldIconRect;
+  const wifiRect = world.systemMetrics.wifiIconRect;
+  const langRect = world.systemMetrics.languageIconRect;
+  const dateRect = world.systemMetrics.dateIconRect;
+
   const cpuVal = Math.round(world.systemMetrics.cpuUsage);
   const tempVal = Math.round(world.systemMetrics.temperatureC);
   const cpuColor = cpuVal >= 75 ? '#EF4444' : cpuVal >= 50 ? '#FBBF24' : '#38BDF8';
   const tempColor = tempVal >= 78 ? '#EF4444' : tempVal >= 60 ? '#FB923C' : '#34D399';
 
-  if (cpuRect.width > 12) {
-    ctx.fillStyle = 'rgba(22, 34, 54, 0.85)';
-    ctx.fillRect(cpuRect.x, cpuRect.y, cpuRect.width, cpuRect.height);
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(cpuRect.x, cpuRect.y, cpuRect.width, cpuRect.height);
+  const activeTrayRects = [
+    cpuRect,
+    tempRect,
+    shieldRect,
+    wifiRect,
+    langRect,
+    dateRect,
+  ].filter((rect) => rect.width > 12);
 
-    // Compact CPU microchip icon
-    const cx = cpuRect.x + 6;
+  // Simple '|' separators between adjacent tray icons (and before the clock)
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
+  ctx.font = '400 13px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  const pipeY = barY + world.taskbarHeight * 0.5 + 4;
+  for (let i = 0; i < activeTrayRects.length - 1; i++) {
+    const a = activeTrayRects[i];
+    const b = activeTrayRects[i + 1];
+    const sepX = (a.x + a.width + b.x) * 0.5;
+    ctx.fillText('|', sepX, pipeY);
+  }
+  if (dateRect.width > 12) {
+    ctx.fillText('|', dateRect.x + dateRect.width + (world.width < 640 ? 3.5 : 5), pipeY);
+  }
+
+  if (cpuRect.width > 12) {
+    // Compact CPU microchip icon (no surrounding tray box)
+    const cx = cpuRect.x + 2;
     const cy = cpuRect.y + cpuRect.height * 0.5 - 5;
     ctx.strokeStyle = cpuColor;
     ctx.lineWidth = 1.4;
-    ctx.strokeRect(cx, cy, 10, 10);
+    ctx.strokeRect(cx, cy, 9, 9);
     ctx.fillStyle = cpuColor;
-    ctx.fillRect(cx + 3, cy + 3, 4, 4);
-    ctx.fillRect(cx + 2, cy - 2, 1.5, 2);
-    ctx.fillRect(cx + 6.5, cy - 2, 1.5, 2);
-    ctx.fillRect(cx + 2, cy + 10, 1.5, 2);
-    ctx.fillRect(cx + 6.5, cy + 10, 1.5, 2);
+    ctx.fillRect(cx + 2.5, cy + 2.5, 4, 4);
+    ctx.fillRect(cx + 1.5, cy - 2, 1.5, 2);
+    ctx.fillRect(cx + 6, cy - 2, 1.5, 2);
+    ctx.fillRect(cx + 1.5, cy + 9, 1.5, 2);
+    ctx.fillRect(cx + 6, cy + 9, 1.5, 2);
 
     ctx.fillStyle = '#E2E8F0';
     ctx.font = '600 10.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(`${cpuVal}%`, cpuRect.x + cpuRect.width - 5, cpuRect.y + cpuRect.height * 0.5 + 3.5);
+    ctx.fillText(`${cpuVal}%`, cpuRect.x + cpuRect.width - 1, cpuRect.y + cpuRect.height * 0.5 + 3.5);
   }
 
   if (tempRect.width > 12) {
-    ctx.fillStyle = 'rgba(22, 34, 54, 0.85)';
-    ctx.fillRect(tempRect.x, tempRect.y, tempRect.width, tempRect.height);
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(tempRect.x, tempRect.y, tempRect.width, tempRect.height);
-
-    // Compact thermometer icon
-    const tx = tempRect.x + 9;
+    // Compact thermometer icon (no surrounding tray box)
+    const tx = tempRect.x + 5;
     const ty = tempRect.y + tempRect.height * 0.5 - 6;
     ctx.strokeStyle = tempColor;
     ctx.lineWidth = 1.5;
@@ -647,17 +664,132 @@ export function renderTaskbar(
     ctx.stroke();
     ctx.fillStyle = tempColor;
     ctx.beginPath();
-    ctx.arc(tx, ty + 10, 3, 0, Math.PI * 2);
+    ctx.arc(tx, ty + 10, 2.8, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = '#E2E8F0';
     ctx.font = '600 10.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(`${tempVal}°C`, tempRect.x + tempRect.width - 5, tempRect.y + tempRect.height * 0.5 + 3.5);
+    ctx.fillText(`${tempVal}°C`, tempRect.x + tempRect.width - 1, tempRect.y + tempRect.height * 0.5 + 3.5);
   }
 
-  // Right System Tray Clock
+  // Antivirus Shield Icon (no surrounding box)
+  if (shieldRect.width > 12) {
+    const avOn = world.systemMetrics.antivirusActive;
+    const avColor = avOn ? '#34D399' : '#EF4444';
+
+    const sx = shieldRect.x + shieldRect.width * 0.5;
+    const sy = shieldRect.y + shieldRect.height * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy - 7.5);
+    ctx.lineTo(sx + 6.5, sy - 5);
+    ctx.lineTo(sx + 5.5, sy + 1.5);
+    ctx.quadraticCurveTo(sx + 4, sy + 6, sx, sy + 8);
+    ctx.quadraticCurveTo(sx - 4, sy + 6, sx - 5.5, sy + 1.5);
+    ctx.lineTo(sx - 6.5, sy - 5);
+    ctx.closePath();
+    ctx.fillStyle = avOn ? 'rgba(52, 211, 153, 0.16)' : 'rgba(239, 68, 68, 0.18)';
+    ctx.fill();
+    ctx.strokeStyle = avColor;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.strokeStyle = avColor;
+    ctx.lineWidth = 1.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (avOn) {
+      ctx.moveTo(sx - 2.6, sy + 0.2);
+      ctx.lineTo(sx - 0.5, sy + 2.5);
+      ctx.lineTo(sx + 3.2, sy - 2.2);
+    } else {
+      ctx.moveTo(sx, sy - 2.8);
+      ctx.lineTo(sx, sy + 1.2);
+      ctx.moveTo(sx, sy + 3.4);
+      ctx.lineTo(sx, sy + 3.8);
+    }
+    ctx.stroke();
+  }
+
+  // Wi-Fi Signal Icon (no surrounding box)
+  if (wifiRect.width > 12) {
+    const wifiOn = world.systemMetrics.wifiConnected;
+    const wifiColor = wifiOn ? '#38BDF8' : '#64748B';
+
+    const wx = wifiRect.x + wifiRect.width * 0.5;
+    const wy = wifiRect.y + wifiRect.height * 0.5 + 5;
+    ctx.strokeStyle = wifiColor;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 1.5;
+    for (const r of [4.2, 7.6, 11]) {
+      ctx.beginPath();
+      ctx.arc(wx, wy, r, -Math.PI * 0.78, -Math.PI * 0.22);
+      ctx.stroke();
+    }
+    ctx.fillStyle = wifiColor;
+    ctx.beginPath();
+    ctx.arc(wx, wy, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (!wifiOn) {
+      ctx.strokeStyle = '#EF4444';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(wx - 6, wy - 9);
+      ctx.lineTo(wx + 6, wy + 1);
+      ctx.stroke();
+    }
+  }
+
+  // Language Indicator (no surrounding box)
+  if (langRect.width > 12) {
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '700 10.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      world.systemMetrics.languageCode || 'EN',
+      langRect.x + langRect.width * 0.5,
+      langRect.y + langRect.height * 0.5 + 3.5
+    );
+  }
+
+  // Right System Tray Clock & Date Icon (no surrounding tray box)
   const now = new Date();
+  if (dateRect.width > 12) {
+    const mmStr = String(now.getMonth() + 1).padStart(2, '0');
+    const ddStr = String(now.getDate()).padStart(2, '0');
+    const dateTxt = world.systemMetrics.dateLabel ?? `${mmStr}/${ddStr}`;
+
+    if (dateRect.width >= 44) {
+      // Minimal calendar glyph + MM/DD
+      const calX = dateRect.x + 1;
+      const calY = dateRect.y + dateRect.height * 0.5 - 5;
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(calX, calY, 10, 10);
+      ctx.fillStyle = '#38BDF8';
+      ctx.fillRect(calX, calY, 10, 3);
+
+      ctx.fillStyle = '#E2E8F0';
+      ctx.font = '600 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(dateTxt, dateRect.x + dateRect.width - 1, dateRect.y + dateRect.height * 0.5 + 3.5);
+    } else {
+      // Compact calendar glyph with day number inside
+      const calX = dateRect.x + (dateRect.width - 15) * 0.5;
+      const calY = dateRect.y + (dateRect.height - 15) * 0.5;
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(calX, calY, 15, 15);
+      ctx.fillStyle = '#38BDF8';
+      ctx.fillRect(calX, calY, 15, 3.5);
+      ctx.fillStyle = '#E2E8F0';
+      ctx.font = '700 8px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(ddStr, calX + 7.5, calY + 12.5);
+    }
+  }
+
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
   ctx.fillStyle = '#CBD5E1';
@@ -677,17 +809,20 @@ export function renderTaskbar(
 export function renderRecycleBin(
   ctx: CanvasRenderingContext2D,
   world: DesktopWorld,
-  time: number
+  time: number,
+  drawTrappedActors?: () => void
 ): void {
   const bin = world.recycleBin;
   const r = bin.rect;
   if (r.width <= 0 || r.height <= 0) return;
 
-  const shakeX = bin.shakeTimer > 0 ? Math.sin(time * 75) * 4.5 * Math.min(1, bin.shakeTimer * 4) : 0;
-  const shakeY = bin.shakeTimer > 0 ? Math.cos(time * 62) * 2.0 * Math.min(1, bin.shakeTimer * 4) : 0;
-  const bx = r.x + shakeX;
-  const by = r.y + shakeY;
   const hasVictim = bin.trappedCharacterId !== null;
+  const hitShakeX = bin.shakeTimer > 0 ? Math.sin(time * 75) * 4.5 * Math.min(1, bin.shakeTimer * 4) : 0;
+  const hitShakeY = bin.shakeTimer > 0 ? Math.cos(time * 62) * 2.0 * Math.min(1, bin.shakeTimer * 4) : 0;
+  const squirmRattleX = hasVictim ? Math.sin(time * 24) * 1.05 : 0;
+  const squirmRattleY = hasVictim ? Math.abs(Math.cos(time * 18)) * 0.55 : 0;
+  const bx = r.x + hitShakeX + squirmRattleX;
+  const by = r.y + hitShakeY + squirmRattleY;
   const flash = bin.hitFlash > 0.1;
 
   ctx.save();
@@ -696,25 +831,81 @@ export function renderRecycleBin(
   if (hasVictim || flash) {
     ctx.fillStyle = flash
       ? 'rgba(251, 191, 36, 0.25)'
-      : 'rgba(239, 68, 68, 0.16)';
+      : 'rgba(239, 68, 68, 0.15)';
     ctx.fillRect(bx - 4, by - 4, r.width + 8, r.height + 16);
-    ctx.strokeStyle = flash ? '#FBBF24' : 'rgba(248, 113, 113, 0.6)';
+    ctx.strokeStyle = flash ? '#FBBF24' : 'rgba(248, 113, 113, 0.55)';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(bx - 4, by - 4, r.width + 8, r.height + 16);
   }
 
-  // Bin body (classic tapered desktop trash / recycle can)
   const canLeft = bx + 11;
   const canRight = bx + r.width - 11;
   const canTop = by + 15;
   const canBottom = by + r.height - 10;
+  const midX = bx + r.width * 0.5;
 
+  // Back Pass: tilted open lid (behind rim) + dark interior cavity when someone is trapped inside
+  if (hasVictim) {
+    ctx.save();
+    ctx.translate(canLeft - 3, canTop - 2);
+    ctx.rotate(-0.34);
+    ctx.translate(-(canLeft - 3), -(canTop - 2));
+    ctx.fillStyle = flash ? '#FDE68A' : '#64748B';
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 1.6;
+    ctx.fillRect(canLeft - 4, canTop - 5, canRight - canLeft + 8, 5);
+    ctx.strokeRect(canLeft - 4, canTop - 5, canRight - canLeft + 8, 5);
+    ctx.fillRect(midX - 6, canTop - 9, 12, 4);
+    ctx.strokeRect(midX - 6, canTop - 9, 12, 4);
+    ctx.restore();
+
+    // Inner dark basket cavity + back rim edge behind trapped character
+    ctx.fillStyle = '#0F172A';
+    ctx.beginPath();
+    ctx.ellipse(midX, canTop, (canRight - canLeft) * 0.5, 4.6, 0, Math.PI, Math.PI * 2);
+    ctx.lineTo(canRight, canTop);
+    ctx.lineTo(canRight - 4, canBottom);
+    ctx.lineTo(canLeft + 4, canBottom);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = flash ? '#F59E0B' : '#94A3B8';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(midX, canTop, (canRight - canLeft) * 0.5, 4.6, 0, Math.PI, Math.PI * 2);
+    ctx.stroke();
+
+    // Draw trapped character wedged inside: upper torso/head/arms extend freely above the rim,
+    // while lower body is bounded strictly within the basket silhouette before front wall draws over it
+    if (drawTrappedActors) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(bx - 48, by - 72);
+      ctx.lineTo(bx + r.width + 48, by - 72);
+      ctx.lineTo(bx + r.width + 48, canTop + 2);
+      ctx.lineTo(canRight - 1, canTop + 2);
+      ctx.lineTo(canRight - 5, canBottom - 2);
+      ctx.lineTo(canLeft + 5, canBottom - 2);
+      ctx.lineTo(canLeft + 1, canTop + 2);
+      ctx.lineTo(bx - 48, canTop + 2);
+      ctx.closePath();
+      ctx.clip();
+      drawTrappedActors();
+      ctx.restore();
+    }
+  }
+
+  // Front Basket Pass: opaque tapered bin body (naturally occludes trapped player's lower body below rim)
   ctx.fillStyle = flash ? '#FEF3C7' : hasVictim ? '#475569' : '#334155';
   ctx.strokeStyle = flash ? '#F59E0B' : hasVictim ? '#FCA5A5' : '#94A3B8';
   ctx.lineWidth = 1.8;
   ctx.beginPath();
   ctx.moveTo(canLeft, canTop);
-  ctx.lineTo(canRight, canTop);
+  if (hasVictim) {
+    ctx.quadraticCurveTo(midX, canTop + 4.5, canRight, canTop);
+  } else {
+    ctx.lineTo(canRight, canTop);
+  }
   ctx.lineTo(canRight - 4, canBottom);
   ctx.lineTo(canLeft + 4, canBottom);
   ctx.closePath();
@@ -724,7 +915,6 @@ export function renderRecycleBin(
   // Vertical bin slats
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
   ctx.lineWidth = 1.3;
-  const midX = bx + r.width * 0.5;
   for (const off of [-7, 0, 7]) {
     ctx.beginPath();
     ctx.moveTo(midX + off, canTop + 5);
@@ -732,29 +922,31 @@ export function renderRecycleBin(
     ctx.stroke();
   }
 
-  // Crisp green/white recycle arrow emblem in center
+  // Crisp green/amber recycle arrow emblem in center
   ctx.strokeStyle = hasVictim ? '#FBBF24' : '#34D399';
   ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.arc(midX, (canTop + canBottom) * 0.5, 6.5, 0.3, Math.PI * 1.75);
   ctx.stroke();
 
-  // Bin lid (slightly tilted open if someone is trapped inside)
-  ctx.save();
-  if (hasVictim) {
-    ctx.translate(canLeft - 3, canTop - 2);
-    ctx.rotate(-0.26);
-    ctx.translate(-(canLeft - 3), -(canTop - 2));
+  // Closed lid sits on top only when bin is empty
+  if (!hasVictim) {
+    ctx.fillStyle = flash ? '#FDE68A' : '#64748B';
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 1.6;
+    ctx.fillRect(canLeft - 4, canTop - 5, canRight - canLeft + 8, 5);
+    ctx.strokeRect(canLeft - 4, canTop - 5, canRight - canLeft + 8, 5);
+    ctx.fillRect(midX - 6, canTop - 9, 12, 4);
+    ctx.strokeRect(midX - 6, canTop - 9, 12, 4);
+  } else {
+    // Crisp front lip rim highlight overlapping the trapped character's waist/chest
+    ctx.strokeStyle = flash ? '#FDE68A' : '#E2E8F0';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(canLeft - 1, canTop);
+    ctx.quadraticCurveTo(midX, canTop + 4.5, canRight + 1, canTop);
+    ctx.stroke();
   }
-  ctx.fillStyle = flash ? '#FDE68A' : '#64748B';
-  ctx.strokeStyle = '#CBD5E1';
-  ctx.lineWidth = 1.6;
-  ctx.fillRect(canLeft - 4, canTop - 5, canRight - canLeft + 8, 5);
-  ctx.strokeRect(canLeft - 4, canTop - 5, canRight - canLeft + 8, 5);
-  // Lid handle
-  ctx.fillRect(midX - 6, canTop - 9, 12, 4);
-  ctx.strokeRect(midX - 6, canTop - 9, 12, 4);
-  ctx.restore();
 
   // Rescue hit progress pips while someone is trapped inside
   if (hasVictim) {
@@ -803,20 +995,21 @@ export function renderContextMenu(
   ctx.lineWidth = 1.2;
   ctx.strokeRect(cm.x, cm.y, cm.width, cm.height);
 
-  let drewSeparator = false;
   for (let i = 0; i < cm.items.length; i++) {
     const item = cm.items[i];
     const r = item.rect;
 
-    if (item.isEmptySlot && !drewSeparator) {
-      drewSeparator = true;
-      const sepY = r.y - 4;
-      ctx.strokeStyle = '#CBD5E1';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(cm.x + 6, sepY);
-      ctx.lineTo(cm.x + cm.width - 6, sepY);
-      ctx.stroke();
+    if (i > 0) {
+      const prev = cm.items[i - 1].rect;
+      if (r.y - (prev.y + prev.height) >= 4) {
+        const sepY = (prev.y + prev.height + r.y) * 0.5;
+        ctx.strokeStyle = '#CBD5E1';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cm.x + 6, sepY);
+        ctx.lineTo(cm.x + cm.width - 6, sepY);
+        ctx.stroke();
+      }
     }
 
     // Highlight strictly ONLY the item currently under the cursor (never pre-highlight!)
@@ -934,7 +1127,7 @@ export function renderStickman(
   }
 
   // Soft ground shadow
-  if (stickman.grounded) {
+  if (stickman.grounded && !stickman.trappedInBin) {
     const footMidX = (p.lFoot.x + p.rFoot.x) * 0.5;
     const footMaxY = Math.max(p.lFoot.y, p.rFoot.y) + 4;
     ctx.fillStyle = 'rgba(2, 6, 23, 0.3)';

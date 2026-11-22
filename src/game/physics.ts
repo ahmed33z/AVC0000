@@ -1248,11 +1248,20 @@ export function stepStickmanPhysics(
   }
 
   if (stickman.trappedInBin) {
+    stickman.idlePhase += clampedDt * 6.8;
     const bin = world.recycleBin.rect;
-    const shakeX =
-      world.recycleBin.shakeTimer > 0 ? Math.sin(world.recycleBin.shakeTimer * 65) * 4.5 : 0;
-    const cx = bin.x + bin.width * 0.5 + shakeX;
-    const rimY = bin.y + 16;
+    const rattleX =
+      world.recycleBin.shakeTimer > 0
+        ? Math.sin(world.recycleBin.shakeTimer * 65) * 4.5
+        : Math.sin(stickman.idlePhase * 3.1) * 0.9;
+    const squirmX = Math.sin(stickman.idlePhase * 1.4) * 2.2;
+    const bobY = Math.abs(Math.sin(stickman.idlePhase * 1.05)) * 2.2;
+    const cx = bin.x + bin.width * 0.5 + rattleX + squirmX * 0.5;
+    const rimY = bin.y + 15;
+    const lWave = Math.sin(stickman.idlePhase * 2.3) * 8.0;
+    const rWave = Math.cos(stickman.idlePhase * 2.5) * 8.0;
+    const headRoll = Math.sin(stickman.idlePhase * 1.6) * 2.5;
+
     const ptsBin = stickman.points;
     const snap = (k: StickPointKey, x: number, y: number) => {
       ptsBin[k].x = x;
@@ -1260,18 +1269,21 @@ export function stepStickmanPhysics(
       ptsBin[k].prevX = x;
       ptsBin[k].prevY = y;
     };
-    snap('head', cx, rimY - 12);
-    snap('neck', cx, rimY - 2);
-    snap('chest', cx, rimY + 9);
-    snap('pelvis', cx, rimY + 22);
-    snap('lElbow', cx - 10, rimY + 3);
-    snap('lHand', cx - 15, rimY - 2);
-    snap('rElbow', cx + 10, rimY + 3);
-    snap('rHand', cx + 15, rimY - 2);
-    snap('lKnee', cx - 6, rimY + 32);
-    snap('lFoot', cx - 7, rimY + 41);
-    snap('rKnee', cx + 6, rimY + 32);
-    snap('rFoot', cx + 7, rimY + 41);
+    // Upper head, shoulders, and flailing arms peek cleanly above the Recycle Bin rim
+    snap('head', cx + headRoll, rimY - 12 + bobY);
+    snap('neck', cx + headRoll * 0.45, rimY - 2 + bobY * 0.6);
+    snap('chest', cx, rimY + 8);
+    snap('lElbow', cx - 11 - squirmX * 0.3, rimY - 1 + lWave * 0.35);
+    snap('lHand', cx - 16 - Math.abs(lWave) * 0.25, rimY - 9 + lWave);
+    snap('rElbow', cx + 11 - squirmX * 0.3, rimY - 1 + rWave * 0.35);
+    snap('rHand', cx + 16 + Math.abs(rWave) * 0.25, rimY - 9 - rWave);
+    // Lower torso and legs stay tucked inside the basket interior
+    snap('pelvis', cx - squirmX * 0.25, rimY + 20);
+    snap('lKnee', cx - 5, rimY + 29);
+    snap('lFoot', cx - 6, rimY + 36);
+    snap('rKnee', cx + 5, rimY + 29);
+    snap('rFoot', cx + 6, rimY + 36);
+
     stickman.grounded = false;
     stickman.cursorGrabbed = false;
     stickman.wallClingSide = 0;

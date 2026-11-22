@@ -192,8 +192,15 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
     systemMetrics: {
       cpuUsage: 18,
       temperatureC: 42,
-      cpuIconRect: { x: 0, y: 0, width: 58, height: 32 },
-      tempIconRect: { x: 0, y: 0, width: 60, height: 32 },
+      wifiConnected: true,
+      languageCode: 'EN',
+      antivirusActive: true,
+      cpuIconRect: { x: 0, y: 0, width: 56, height: 32 },
+      tempIconRect: { x: 0, y: 0, width: 58, height: 32 },
+      wifiIconRect: { x: 0, y: 0, width: 28, height: 32 },
+      dateIconRect: { x: 0, y: 0, width: 54, height: 32 },
+      languageIconRect: { x: 0, y: 0, width: 30, height: 32 },
+      shieldIconRect: { x: 0, y: 0, width: 28, height: 32 },
     },
     contextMenu: {
       isOpen: false,
@@ -310,16 +317,42 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
     height: startSize,
   };
 
-  const trayReserve = compact ? 156 : 218;
-  const availableW = Math.max(160, width - (startX + startSize + 14) - trayReserve);
-  const gap = compact ? 6 : 10;
+  // Bottom-right taskbar system tray icons: CPU, Temperature, Antivirus Shield, Wi-Fi, Language, Date (to the left of clock)
+  const clockReserve = compact ? 46 : 58;
+  const iconH = compact ? 28 : 30;
+  const iconY = barY + (world.taskbarHeight - iconH) * 0.5;
+  const trayGap = compact ? 7 : 11;
+  const dateW = compact ? 24 : 50;
+  const langW = compact ? 22 : 24;
+  const wifiW = compact ? 20 : 22;
+  const shieldW = compact ? 20 : 22;
+  const tempW = compact ? 42 : 50;
+  const cpuW = compact ? 40 : 48;
+
+  const dateX = width - clockReserve - dateW - (compact ? 6 : 8);
+  const langX = dateX - langW - trayGap;
+  const wifiX = langX - wifiW - trayGap;
+  const shieldX = wifiX - shieldW - trayGap;
+  const tempX = shieldX - tempW - trayGap;
+  const cpuX = tempX - cpuW - trayGap;
+
+  world.systemMetrics.dateIconRect = { x: dateX, y: iconY, width: dateW, height: iconH };
+  world.systemMetrics.languageIconRect = { x: langX, y: iconY, width: langW, height: iconH };
+  world.systemMetrics.wifiIconRect = { x: wifiX, y: iconY, width: wifiW, height: iconH };
+  world.systemMetrics.shieldIconRect = { x: shieldX, y: iconY, width: shieldW, height: iconH };
+  world.systemMetrics.tempIconRect = { x: tempX, y: iconY, width: tempW, height: iconH };
+  world.systemMetrics.cpuIconRect = { x: cpuX, y: iconY, width: cpuW, height: iconH };
+
+  const trayReserve = Math.max(compact ? 266 : 348, width - cpuX + 10);
+  const availableW = Math.max(150, width - (startX + startSize + 14) - trayReserve);
+  const gap = compact ? 5 : 10;
   const slotW = clamp(
     (availableW - gap * (world.apps.length - 1)) / world.apps.length,
-    40,
-    compact ? 92 : 126
+    36,
+    compact ? 84 : 126
   );
 
-  let cursorX = startX + startSize + (compact ? 10 : 14);
+  let cursorX = startX + startSize + (compact ? 8 : 14);
   for (const app of world.apps) {
     app.taskbarRect = {
       x: cursorX,
@@ -329,17 +362,6 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
     };
     cursorX += slotW + gap;
   }
-
-  // Bottom-right taskbar system tray CPU (%) & Temperature (°C) icon rects (to the left of the clock)
-  const clockReserve = compact ? 54 : 68;
-  const iconH = 32;
-  const iconY = barY + (world.taskbarHeight - iconH) * 0.5;
-  const tempW = compact ? 48 : 62;
-  const cpuW = compact ? 46 : 58;
-  const tempX = width - clockReserve - tempW - 6;
-  const cpuX = tempX - cpuW - 6;
-  world.systemMetrics.tempIconRect = { x: tempX, y: iconY, width: tempW, height: iconH };
-  world.systemMetrics.cpuIconRect = { x: cpuX, y: iconY, width: cpuW, height: iconH };
 
   // Top-left corner Recycle Bin desktop icon (clear of HUD utility bar and windows)
   world.recycleBin.rect = {
@@ -366,11 +388,15 @@ const CONTEXT_MENU_DEFINITIONS: Array<{
   label: string;
   isEmptySlot: boolean;
 }> = [
+  { id: 'open', label: 'Open', isEmptySlot: false },
+  { id: 'refresh', label: 'Refresh', isEmptySlot: false },
+  { id: 'fix', label: 'Fix', isEmptySlot: false },
   { id: 'delete', label: 'Delete', isEmptySlot: false },
-  { id: 'recycle', label: 'Recycle', isEmptySlot: false },
-  { id: 'promote', label: 'Give Super Power / Promote', isEmptySlot: false },
   { id: 'empty1', label: '<empty>', isEmptySlot: true },
   { id: 'empty2', label: '<empty>', isEmptySlot: true },
+  { id: 'promote', label: 'Give super power', isEmptySlot: false },
+  { id: 'recycle', label: 'Recycle', isEmptySlot: false },
+  { id: 'empty3', label: '<empty>', isEmptySlot: true },
 ];
 
 export function openContextMenu(
@@ -380,17 +406,17 @@ export function openContextMenu(
   targetKind: 'desktop' | 'recycleBin' | 'stickman' = 'desktop',
   targetCharacterId: CharacterId | null = null
 ): void {
-  const menuW = 218;
-  const rowH = 28;
+  const menuW = 196;
+  const rowH = 26;
   const padY = 5;
-  const sepGap = 7;
-  const menuH = padY * 2 + CONTEXT_MENU_DEFINITIONS.length * rowH + sepGap;
+  const sepGap = 6;
+  const menuH = padY * 2 + CONTEXT_MENU_DEFINITIONS.length * rowH + sepGap * 2;
 
   const x = clamp(rawX, 8, Math.max(8, world.width - menuW - 8));
   const y = clamp(rawY, 8, Math.max(8, world.height - world.taskbarHeight - menuH - 8));
 
   const items: ContextMenuItem[] = CONTEXT_MENU_DEFINITIONS.map((def, idx) => {
-    const extraSep = def.isEmptySlot ? sepGap : 0;
+    const extraSep = (idx >= 4 ? sepGap : 0) + (idx >= 6 ? sepGap : 0);
     return {
       id: def.id,
       label: def.label,

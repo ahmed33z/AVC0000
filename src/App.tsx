@@ -562,7 +562,17 @@ export default function App() {
         }
 
         renderDesktopBackground(ctx, sim.world.width, sim.world.height, sim.elapsed);
-        renderRecycleBin(ctx, sim.world, sim.elapsed);
+        renderRecycleBin(ctx, sim.world, sim.elapsed, () => {
+          if (sim.partner.trappedInBin && !sim.partner.eliminated) {
+            renderStickman(ctx, sim.partner, sim.elapsed);
+          }
+          if (sim.redPlayer.trappedInBin && !sim.redPlayer.eliminated) {
+            renderStickman(ctx, sim.redPlayer, sim.elapsed);
+          }
+          if (sim.player.trappedInBin && !sim.player.eliminated) {
+            renderStickman(ctx, sim.player, sim.elapsed);
+          }
+        });
         renderWindowsLayered(ctx, sim.world, focusActor, (appId) => {
           if (sim.partner.insideWindowId === appId && !sim.partner.eliminated) {
             renderStickman(ctx, sim.partner, sim.elapsed);
@@ -577,13 +587,13 @@ export default function App() {
         renderDrawnCreatures(ctx, sim.creatures);
         renderStartMenu(ctx, sim.world);
         renderTaskbar(ctx, sim.world, focusActor);
-        if (!sim.partner.insideWindowId && !sim.partner.eliminated) {
+        if (!sim.partner.insideWindowId && !sim.partner.trappedInBin && !sim.partner.eliminated) {
           renderStickman(ctx, sim.partner, sim.elapsed);
         }
-        if (!sim.redPlayer.insideWindowId && !sim.redPlayer.eliminated) {
+        if (!sim.redPlayer.insideWindowId && !sim.redPlayer.trappedInBin && !sim.redPlayer.eliminated) {
           renderStickman(ctx, sim.redPlayer, sim.elapsed);
         }
-        if (!sim.player.insideWindowId && !sim.player.eliminated) {
+        if (!sim.player.insideWindowId && !sim.player.trappedInBin && !sim.player.eliminated) {
           renderStickman(ctx, sim.player, sim.elapsed);
         }
         renderContextMenu(ctx, sim.world);
