@@ -482,6 +482,8 @@ export function stepFixedSimulationTick(
   let interactRes: StickmanWorldFeedback = {
     openedAppId: null,
     minimizedAppId: null,
+    maximizedAppId: null,
+    restoredAppId: null,
     closedAppId: null,
     toggledStartMenu: false,
   };
@@ -516,6 +518,15 @@ export function stepFixedSimulationTick(
       const mb = app.minimizeButtonRect;
       spawnBurst(sim, mb.x + mb.width * 0.5, mb.y + mb.height * 0.5, 1, '#60A5FA', 0, 'ring');
       spawnBurst(sim, mb.x + mb.width * 0.5, mb.y + mb.height * 0.5, 10, '#93C5FD', 180, 'spark');
+    }
+  } else if (interactRes.maximizedAppId || interactRes.restoredAppId) {
+    sounds.push('startToggle');
+    const targetAppId = interactRes.maximizedAppId ?? interactRes.restoredAppId;
+    const app = sim.world.apps.find((a) => a.id === targetAppId);
+    if (app) {
+      const xb = app.maximizeButtonRect;
+      spawnBurst(sim, xb.x + xb.width * 0.5, xb.y + xb.height * 0.5, 1, '#34D399', 0, 'ring');
+      spawnBurst(sim, xb.x + xb.width * 0.5, xb.y + xb.height * 0.5, 10, '#6EE7B7', 180, 'spark');
     }
   } else if (interactRes.closedAppId) {
     sounds.push('windowClose');

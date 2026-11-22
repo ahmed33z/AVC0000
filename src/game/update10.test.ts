@@ -2,9 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createDesktopWorld,
+  executeInteractTarget,
+  getActiveBrowserTab,
+  handleBrowserPointClick,
   openAppFromStickman,
+  resolveMaximizedWindowRect,
   stepDesktopWorld,
   TASKBAR_HEIGHT,
+  toggleMaximizeAppFromStickman,
+  tryStartStickmanInteract,
 } from './desktopState';
 import {
   awakenDrawnCreature,
@@ -13,8 +19,26 @@ import {
   finalizeCreatureStep,
   stepCursorAndCreatures,
 } from './cursorAi';
-import { createStickman } from './physics';
-import { DrawnCreatureState } from './types';
+import { createStickman, stepStickmanPhysics } from './physics';
+import { getOpenWindowSurfaces } from './windowLayers';
+import { DrawnCreatureState, InputState } from './types';
+
+function emptyInput(): InputState {
+  return {
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    downPressed: false,
+    jumpPressed: false,
+    jumpHeld: false,
+    dashPressed: false,
+    attackPressed: false,
+    interactPressed: false,
+    pickThrowPressed: false,
+    coopPressed: false,
+  };
+}
 
 function createAwakeDrawnSwordsman(
   paintApp: ReturnType<typeof createDesktopWorld>['apps'][number],
@@ -210,3 +234,218 @@ test('Drawn entity supports full window traversal: dropping through inner floor,
   }
   assert.equal(enteredBrowserInner, true, 'Drawn creature must be able to enter an open window and stand on its inner floor');
 });
+
+test('Thrown sword breaks/disappears immediately on Selection Box impact and counts as 1 hit toward 3-sword break threshold', () => {
+  const world = createDesktopWorld(1440, 900);
+  const floorY = world.height - TASKBAR_HEIGHT;
+  const orange = createStickman('player', 300, floorY);
+  const red = createStickman('red', 550, floorY);
+  const cursor = createCursorEnemy(world.width, world.height);
+  cursor.mode = 'stalk';
+
+  world.selectionCages = [
+    {
+      active: true,
+      isDragging: false,
+      targetStickmanId: 'red',
+      rect: { x: 500, y: floorY - 114, width: 112, height: 114 },
+      startX: 500,
+      startY: floorY - 114,
+      endX: 612,
+      endY: floorY,
+      dragProgress: 1,
+      allyMeleeHits: 0,
+      swordHits: 0,
+      insideMeleeHits: 0,
+      hitCooldown: 0,
+      hitFlash: 0,
+      shakeTimer: 0,
+    },
+  ];
+
+  // Hit 1: normal Grab/Throw sword impacts box -> must vanish immediately and register exactly 1 hit over 60 frames
+  cursor.droppedSwords = [
+    {
+      id: 7001,
+      x: 496,
+      y: floorY - 60,
+      vx: 720,
+      vy: 0,
+      angle: 0,
+      length: 34,
+      grounded: false,
+      glowPhase: 0,
+      thrownByPlayer: true,
+      bypassBarriers: false,
+      hitCooldown: 0,
+    },
+  ];
+
+  const ev1 = stepCursorAndCreatures(cursor, [], world, orange, 1 / 60, false, [], orange, undefined, [orange, red]);
+  assert.equal(ev1.selectionBoxBroken, false);
+  assert.equal(cursor.droppedSwords.length, 0, 'Thrown sword must be consumed/removed immediately on Selection Box impact');
+  assert.equal(world.selectionCages[0].swordHits, 1, 'First thrown sword must count as exactly 1 hit');
+
+  for (let i = 0; i < 60; i++) {
+    stepCursorAndCreatures(cursor, [], world, orange, 1 / 60, false, [], orange, undefined, [orange, red]);
+  }
+  assert.equal(cursor.droppedSwords.length, 0);
+  assert.equal(world.selectionCages[0].swordHits, 1, 'Consumed sword must never linger or register extra hits');
+
+  // Hit 2: Attack-thrown sword (bypassBarriers: true) impacts box -> also consumed immediately and registers hit 2/3
+  cursor.droppedSwords = [
+    {
+      id: 7002,
+      x: 618,
+      y: floorY - 60,
+      vx: -720,
+      vy: 0,
+      angle: Math.PI,
+      length: 34,
+      grounded: false,
+      glowPhase: 0,
+      thrownByPlayer: true,
+      bypassBarriers: true,
+      hitCooldown: 0,
+    },
+  ];
+  const ev2 = stepCursorAndCreatures(cursor, [], world, orange, 1 / 60, false, [], orange, undefined, [orange, red]);
+  assert.equal(ev2.selectionBoxBroken, false);
+  assert.equal(cursor.droppedSwords.length, 0, 'Attack-thrown sword must also break/disappear on Selection Box impact');
+  assert.equal(world.selectionCages[0].swordHits, 2);
+
+  // Hit 3: 3rd thrown sword shatters the Selection Box and is also consumed
+  cursor.droppedSwords = [
+    {
+      id: 7003,
+      x: 496,
+      y: floorY - 60,
+      vx: 720,
+      vy: 0,
+      angle: 0,
+      length: 34,
+      grounded: false,
+      glowPhase: 0,
+      thrownByPlayer: true,
+      bypassBarriers: false,
+      hitCooldown: 0,
+    },
+  ];
+  const ev3 = stepCursorAndCreatures(cursor, [], world, orange, 1 / 60, false, [], orange, undefined, [orange, red]);
+  assert.equal(ev3.selectionBoxBroken, true, '3rd thrown sword hit must shatter the Selection Box');
+  assert.equal(world.selectionCages.length, 0);
+  assert.equal(cursor.droppedSwords.length, 0, '3rd thrown sword must also be consumed on shatter');
+});
+
+test('Windows have larger default sizes and functional Maximize/Restore updates traversal bounds dynamically', () => {
+  const world = createDesktopWorld(1440, 900);
+  openAppFromStickman(world, 'browser');
+  for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
+
+  const browser = world.apps.find((a) => a.id === 'browser')!;
+  const normalRect = { ...browser.currentRect };
+  assert.ok(normalRect.width >= 490 && normalRect.height >= 290, 'Default Browser window should be noticeably larger');
+
+  // Verify titlebar button ordering: Minimize | Maximize | Close
+  assert.ok(browser.minimizeButtonRect.x + browser.minimizeButtonRect.width <= browser.maximizeButtonRect.x);
+  assert.ok(browser.maximizeButtonRect.x + browser.maximizeButtonRect.width <= browser.closeButtonRect.x);
+
+  // Stickman interacts with Maximize button to expand window
+  const maxBtn = browser.maximizeButtonRect;
+  const actor = createStickman('player', maxBtn.x + maxBtn.width * 0.5, browser.currentRect.y);
+  const startedReach = tryStartStickmanInteract(world, actor);
+  assert.equal(startedReach, true);
+  assert.equal(actor.interactReach?.targetKind, 'maximize');
+  const maxFeedback = executeInteractTarget(world, actor.interactReach!);
+  assert.equal(maxFeedback.maximizedAppId, 'browser');
+  assert.equal(browser.isMaximized, true);
+
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+  const expectedMax = resolveMaximizedWindowRect(1440, 900);
+  assert.ok(Math.abs(browser.currentRect.width - expectedMax.width) < 1);
+  assert.ok(Math.abs(browser.currentRect.height - expectedMax.height) < 1);
+  assert.ok(browser.currentRect.width > normalRect.width + 400);
+  assert.ok(browser.currentRect.height > normalRect.height + 200);
+
+  // Verify dynamic top & inner traversal surfaces reflect the expanded bounds and allow standing inside & on top
+  const maxSurfaces = getOpenWindowSurfaces(world);
+  const maxTop = maxSurfaces.find((s) => s.appId === 'browser' && s.kind === 'top')!;
+  const maxInner = maxSurfaces.find((s) => s.appId === 'browser' && s.kind === 'inner')!;
+  assert.ok(maxTop && maxInner);
+  assert.equal(Math.round(maxTop.rect.width), Math.round(expectedMax.width));
+
+  const walker = createStickman('player', expectedMax.x + expectedMax.width * 0.85, maxInner.surfaceY);
+  for (let i = 0; i < 6; i++) stepStickmanPhysics(walker, world, emptyInput(), 1 / 60);
+  assert.equal(walker.grounded, true);
+  assert.equal(walker.standingSurface?.appId, 'browser');
+  assert.equal(walker.standingSurface?.kind, 'inner');
+  assert.equal(walker.insideWindowId, 'browser');
+
+  // Restore window back to normal bounds cleanly
+  const restoreRes = toggleMaximizeAppFromStickman(world, 'browser');
+  assert.equal(restoreRes, 'restored');
+  assert.equal(browser.isMaximized, false);
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+  assert.ok(Math.abs(browser.currentRect.width - normalRect.width) < 1);
+  assert.ok(Math.abs(browser.currentRect.height - normalRect.height) < 1);
+  assert.ok(Math.abs(browser.currentRect.x - normalRect.x) < 1);
+  assert.ok(Math.abs(browser.currentRect.y - normalRect.y) < 1);
+});
+
+test('Authentic Browser window supports interactive tabs, Back/Forward history, Refresh, and online/offline states', () => {
+  const world = createDesktopWorld(1440, 900);
+  openAppFromStickman(world, 'browser');
+  for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
+
+  const bState = world.browser;
+  assert.equal(bState.tabs.length, 2);
+  assert.equal(getActiveBrowserTab(world).pageKind, 'stage');
+  assert.ok(getActiveBrowserTab(world).url.startsWith('https://'));
+
+  // 1. Click (+) New Tab button
+  const nb = bState.newTabButtonRect;
+  assert.equal(handleBrowserPointClick(world, nb.x + nb.width * 0.5, nb.y + nb.height * 0.5), true);
+  assert.equal(bState.tabs.length, 3);
+  assert.equal(getActiveBrowserTab(world).pageKind, 'newtab');
+
+  // 2. Click a quick-link card ('lab') in New Tab viewport -> navigates & pushes history
+  const labLink = bState.quickLinkRects.find((q) => q.pageKind === 'lab')!;
+  assert.ok(labLink);
+  assert.equal(
+    handleBrowserPointClick(world, labLink.rect.x + labLink.rect.width * 0.5, labLink.rect.y + labLink.rect.height * 0.5),
+    true
+  );
+  assert.equal(getActiveBrowserTab(world).pageKind, 'lab');
+  assert.equal(getActiveBrowserTab(world).history.length, 2);
+
+  // 3. Back & Forward buttons
+  const backBtn = bState.backButtonRect;
+  const fwdBtn = bState.forwardButtonRect;
+  assert.equal(handleBrowserPointClick(world, backBtn.x + backBtn.width * 0.5, backBtn.y + backBtn.height * 0.5), true);
+  assert.equal(getActiveBrowserTab(world).pageKind, 'newtab');
+  assert.equal(handleBrowserPointClick(world, fwdBtn.x + fwdBtn.width * 0.5, fwdBtn.y + fwdBtn.height * 0.5), true);
+  assert.equal(getActiveBrowserTab(world).pageKind, 'lab');
+
+  // 4. Refresh button starts refresh indicator
+  bState.refreshTimer = 0;
+  const refBtn = bState.refreshButtonRect;
+  assert.equal(handleBrowserPointClick(world, refBtn.x + refBtn.width * 0.5, refBtn.y + refBtn.height * 0.5), true);
+  assert.ok(bState.refreshTimer > 0);
+
+  // 5. Switch to Tab 2 (Docs) and close Tab 3
+  const tab2Rect = bState.tabRects[1];
+  assert.equal(handleBrowserPointClick(world, tab2Rect.rect.x + 12, tab2Rect.rect.y + 8), true);
+  assert.equal(getActiveBrowserTab(world).pageKind, 'docs');
+  const tab3Close = bState.tabRects[2].closeRect;
+  assert.equal(handleBrowserPointClick(world, tab3Close.x + tab3Close.width * 0.5, tab3Close.y + tab3Close.height * 0.5), true);
+  assert.equal(bState.tabs.length, 2);
+
+  // 6. Disconnected Wi-Fi shows offline state; clicking Retry reconnects
+  world.systemMetrics.wifiConnected = false;
+  stepDesktopWorld(world, 1 / 60);
+  const retryBtn = bState.quickLinkRects[0].rect;
+  assert.equal(handleBrowserPointClick(world, retryBtn.x + retryBtn.width * 0.5, retryBtn.y + retryBtn.height * 0.5), true);
+  assert.equal(world.systemMetrics.wifiConnected, true);
+});
+
+

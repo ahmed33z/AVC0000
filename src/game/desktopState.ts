@@ -1,5 +1,9 @@
 import {
   AppId,
+  BrowserPageEntry,
+  BrowserPageKind,
+  BrowserTab,
+  BrowserWindowState,
   CharacterId,
   ContextMenuItem,
   ContextMenuOptionId,
@@ -16,6 +20,62 @@ export const CLOSE_BTN_WIDTH = 36;
 export const CLOSE_BTN_HEIGHT = 28;
 export const START_MENU_AUTO_CLOSE_SECONDS = 3.5;
 const SCREEN_WINDOW_MARGIN = 8;
+
+const BROWSER_PAGES: Record<BrowserPageKind, BrowserPageEntry> = {
+  stage: {
+    pageKind: 'stage',
+    title: 'Animator Stage',
+    url: 'https://stickos.local/animator-stage',
+    accent: '#34D399',
+  },
+  docs: {
+    pageKind: 'docs',
+    title: 'StickOS Docs',
+    url: 'https://docs.stickos.local/verlet-guide',
+    accent: '#38BDF8',
+  },
+  lab: {
+    pageKind: 'lab',
+    title: 'Physics Lab',
+    url: 'https://lab.stickos.local/collisions',
+    accent: '#A78BFA',
+  },
+  newtab: {
+    pageKind: 'newtab',
+    title: 'New Tab',
+    url: 'https://home.stickos.local/newtab',
+    accent: '#F59E0B',
+  },
+};
+
+function createBrowserTab(id: number, pageKind: BrowserPageKind): BrowserTab {
+  const entry = BROWSER_PAGES[pageKind];
+  return {
+    id,
+    title: entry.title,
+    url: entry.url,
+    accent: entry.accent,
+    pageKind: entry.pageKind,
+    history: [{ ...entry }],
+    historyIndex: 0,
+  };
+}
+
+export function createDefaultBrowserState(): BrowserWindowState {
+  return {
+    tabs: [createBrowserTab(1, 'stage'), createBrowserTab(2, 'docs')],
+    activeTabId: 1,
+    nextTabId: 3,
+    refreshTimer: 0,
+    tabRects: [],
+    newTabButtonRect: { x: 0, y: 0, width: 0, height: 0 },
+    backButtonRect: { x: 0, y: 0, width: 0, height: 0 },
+    forwardButtonRect: { x: 0, y: 0, width: 0, height: 0 },
+    refreshButtonRect: { x: 0, y: 0, width: 0, height: 0 },
+    addressBarRect: { x: 0, y: 0, width: 0, height: 0 },
+    quickLinkRects: [],
+  };
+}
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -51,16 +111,18 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       status: 'minimized',
       taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
       windowLayout: {
-        xRatio: 0.08,
-        yRatio: 0.76,
-        wRatio: 0.28,
-        hRatio: 0.22,
-        minW: 190,
-        minH: 130,
-        maxW: 415,
-        maxH: 195,
+        xRatio: 0.05,
+        yRatio: 0.75,
+        wRatio: 0.30,
+        hRatio: 0.27,
+        minW: 240,
+        minH: 155,
+        maxW: 432,
+        maxH: 216,
       },
       animProgress: 0,
+      isMaximized: false,
+      maximizeProgress: 0,
       pushOffsetX: 0,
       pushVx: 0,
       dragOffsetY: 0,
@@ -68,8 +130,10 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       prevRect: { x: 0, y: 0, width: 0, height: 0 },
       currentRect: { x: 0, y: 0, width: 0, height: 0 },
       minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      maximizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
       closeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
       minimizeHitFlash: 0,
+      maximizeHitFlash: 0,
       xHitFlash: 0,
       openBounce: 0,
       interactionPulse: 0,
@@ -83,16 +147,18 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       status: 'closed',
       taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
       windowLayout: {
-        xRatio: 0.37,
+        xRatio: 0.36,
         yRatio: 0.56,
-        wRatio: 0.28,
+        wRatio: 0.31,
         hRatio: 0.27,
-        minW: 200,
-        minH: 140,
-        maxW: 400,
+        minW: 250,
+        minH: 165,
+        maxW: 430,
         maxH: 215,
       },
       animProgress: 0,
+      isMaximized: false,
+      maximizeProgress: 0,
       pushOffsetX: 0,
       pushVx: 0,
       dragOffsetY: 0,
@@ -100,8 +166,10 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       prevRect: { x: 0, y: 0, width: 0, height: 0 },
       currentRect: { x: 0, y: 0, width: 0, height: 0 },
       minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      maximizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
       closeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
       minimizeHitFlash: 0,
+      maximizeHitFlash: 0,
       xHitFlash: 0,
       openBounce: 0,
       interactionPulse: 0,
@@ -115,16 +183,18 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       status: 'minimized',
       taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
       windowLayout: {
-        xRatio: 0.16,
-        yRatio: 0.24,
-        wRatio: 0.31,
-        hRatio: 0.25,
-        minW: 210,
-        minH: 130,
-        maxW: 440,
-        maxH: 215,
+        xRatio: 0.10,
+        yRatio: 0.12,
+        wRatio: 0.36,
+        hRatio: 0.36,
+        minW: 290,
+        minH: 205,
+        maxW: 500,
+        maxH: 300,
       },
       animProgress: 0,
+      isMaximized: false,
+      maximizeProgress: 0,
       pushOffsetX: 0,
       pushVx: 0,
       dragOffsetY: 0,
@@ -132,8 +202,10 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       prevRect: { x: 0, y: 0, width: 0, height: 0 },
       currentRect: { x: 0, y: 0, width: 0, height: 0 },
       minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      maximizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
       closeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
       minimizeHitFlash: 0,
+      maximizeHitFlash: 0,
       xHitFlash: 0,
       openBounce: 0,
       interactionPulse: 0,
@@ -148,15 +220,17 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
       windowLayout: {
         xRatio: 0.68,
-        yRatio: 0.76,
-        wRatio: 0.26,
-        hRatio: 0.22,
-        minW: 190,
-        minH: 130,
-        maxW: 370,
-        maxH: 195,
+        yRatio: 0.70,
+        wRatio: 0.29,
+        hRatio: 0.28,
+        minW: 240,
+        minH: 170,
+        maxW: 440,
+        maxH: 235,
       },
       animProgress: 0,
+      isMaximized: false,
+      maximizeProgress: 0,
       pushOffsetX: 0,
       pushVx: 0,
       dragOffsetY: 0,
@@ -164,8 +238,10 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       prevRect: { x: 0, y: 0, width: 0, height: 0 },
       currentRect: { x: 0, y: 0, width: 0, height: 0 },
       minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      maximizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
       closeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
       minimizeHitFlash: 0,
+      maximizeHitFlash: 0,
       xHitFlash: 0,
       openBounce: 0,
       interactionPulse: 0,
@@ -231,6 +307,7 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       ejectAnimTimer: 0,
     },
     selectionCages: [],
+    browser: createDefaultBrowserState(),
   };
 
   layoutDesktopWorld(world, width, height);
@@ -254,6 +331,18 @@ export function resolveBaseWindowRect(app: TaskbarApp, width: number, height: nu
   return { x, y, width: w, height: h };
 }
 
+export function resolveMaximizedWindowRect(width: number, height: number): Rect {
+  const marginX = Math.min(44, Math.max(16, Math.round(width * 0.032)));
+  const topY = 46;
+  const bottomY = Math.max(topY + 180, height - TASKBAR_HEIGHT - 82);
+  return {
+    x: marginX,
+    y: topY,
+    width: Math.max(240, width - marginX * 2),
+    height: Math.max(180, bottomY - topY),
+  };
+}
+
 export function resolveTargetWindowRect(app: TaskbarApp, width: number, height: number): Rect {
   const base = resolveBaseWindowRect(app, width, height);
   const minX = SCREEN_WINDOW_MARGIN;
@@ -266,7 +355,20 @@ export function resolveTargetWindowRect(app: TaskbarApp, width: number, height: 
   const y = clamp(base.y + app.dragOffsetY, minY, maxY);
   app.dragOffsetY = y - base.y;
 
-  return { x, y, width: base.width, height: base.height };
+  const normalRect: Rect = { x, y, width: base.width, height: base.height };
+  if (app.maximizeProgress <= 0.001) {
+    return normalRect;
+  }
+
+  const maxRect = resolveMaximizedWindowRect(width, height);
+  const mt = clamp(app.maximizeProgress, 0, 1);
+  const easedMt = mt * mt * (3 - 2 * mt);
+  return {
+    x: lerp(normalRect.x, maxRect.x, easedMt),
+    y: lerp(normalRect.y, maxRect.y, easedMt),
+    width: lerp(normalRect.width, maxRect.width, easedMt),
+    height: lerp(normalRect.height, maxRect.height, easedMt),
+  };
 }
 
 function updateStartMenuCurrentRect(world: DesktopWorld): void {
@@ -386,6 +488,7 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
   for (const app of world.apps) {
     updateAppCurrentRect(app, width, height);
   }
+  updateBrowserLayoutRects(world);
 }
 
 const CONTEXT_MENU_DEFINITIONS: Array<{
@@ -515,6 +618,7 @@ export function updateAppCurrentRect(app: TaskbarApp, width: number, height: num
       height: app.taskbarRect.height,
     };
     app.minimizeButtonRect = { x: -100, y: -100, width: 0, height: 0 };
+    app.maximizeButtonRect = { x: -100, y: -100, width: 0, height: 0 };
     app.closeButtonRect = { x: -100, y: -100, width: 0, height: 0 };
     return;
   }
@@ -539,7 +643,7 @@ export function updateAppCurrentRect(app: TaskbarApp, width: number, height: num
   };
   app.currentRect = rect;
 
-  const btnW = Math.min(CLOSE_BTN_WIDTH, Math.max(24, rect.width * 0.14));
+  const btnW = Math.min(CLOSE_BTN_WIDTH, Math.max(24, rect.width * 0.11));
   const btnH = CLOSE_BTN_HEIGHT;
   const btnY = rect.y + (WINDOW_TITLEBAR_HEIGHT - btnH) * 0.5;
   app.closeButtonRect = {
@@ -548,8 +652,14 @@ export function updateAppCurrentRect(app: TaskbarApp, width: number, height: num
     width: btnW,
     height: btnH,
   };
-  app.minimizeButtonRect = {
+  app.maximizeButtonRect = {
     x: app.closeButtonRect.x - btnW - 6,
+    y: btnY,
+    width: btnW,
+    height: btnH,
+  };
+  app.minimizeButtonRect = {
+    x: app.maximizeButtonRect.x - btnW - 6,
     y: btnY,
     width: btnW,
     height: btnH,
@@ -640,7 +750,7 @@ export function moveWindowByCursor(
   maxSpeed = 760
 ): { dx: number; dy: number; clampedX: boolean; clampedY: boolean } {
   const app = world.apps.find((a) => a.id === appId);
-  if (!app || app.status !== 'open') {
+  if (!app || app.status !== 'open' || app.isMaximized || app.maximizeProgress > 0.1) {
     return { dx: 0, dy: 0, clampedX: false, clampedY: false };
   }
 
@@ -671,6 +781,9 @@ export function moveWindowByCursor(
   app.dragVy = 0;
   app.interactionPulse = Math.max(app.interactionPulse, 0.45);
   updateAppCurrentRect(app, world.width, world.height);
+  if (app.id === 'browser') {
+    updateBrowserLayoutRects(world);
+  }
 
   return {
     dx: app.currentRect.x - app.prevRect.x,
@@ -699,7 +812,7 @@ export function applyWindowPushFromStickman(
   dt: number
 ): boolean {
   const app = world.apps.find((a) => a.id === appId);
-  if (!app || app.status !== 'open') return false;
+  if (!app || app.status !== 'open' || app.isMaximized || app.maximizeProgress > 0.1) return false;
 
   const pushSpeed = 190;
   app.pushVx = pushDir * pushSpeed;
@@ -709,6 +822,9 @@ export function applyWindowPushFromStickman(
   const moved = Math.abs(clampedOffset - app.pushOffsetX) > 0.01;
   app.pushOffsetX = clampedOffset;
   updateAppCurrentRect(app, world.width, world.height);
+  if (app.id === 'browser') {
+    updateBrowserLayoutRects(world);
+  }
   return moved;
 }
 
@@ -717,8 +833,18 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
   for (const app of world.apps) {
     if (app.xHitFlash > 0) app.xHitFlash = Math.max(0, app.xHitFlash - dt * 5);
     if (app.minimizeHitFlash > 0) app.minimizeHitFlash = Math.max(0, app.minimizeHitFlash - dt * 5);
+    if (app.maximizeHitFlash > 0) app.maximizeHitFlash = Math.max(0, app.maximizeHitFlash - dt * 5);
     if (app.openBounce > 0) app.openBounce = Math.max(0, app.openBounce - dt * 4);
     if (app.interactionPulse > 0) app.interactionPulse = Math.max(0, app.interactionPulse - dt * 3);
+
+    if (app.status === 'open' || app.status === 'opening') {
+      const targetMax = app.isMaximized ? 1 : 0;
+      if (app.maximizeProgress < targetMax) {
+        app.maximizeProgress = Math.min(1, app.maximizeProgress + dt * 4.5);
+      } else if (app.maximizeProgress > targetMax) {
+        app.maximizeProgress = Math.max(0, app.maximizeProgress - dt * 4.5);
+      }
+    }
 
     if (app.status === 'opening') {
       app.animProgress = Math.min(1, app.animProgress + dt * 5.2);
@@ -731,6 +857,8 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
       app.animProgress = Math.max(0, app.animProgress - dt * 5.2);
       if (app.animProgress <= 0) {
         app.status = 'closed';
+        app.isMaximized = false;
+        app.maximizeProgress = 0;
         app.pushOffsetX = 0;
         app.pushVx = 0;
         app.dragOffsetY = 0;
@@ -747,7 +875,7 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
       updateAppCurrentRect(app, world.width, world.height);
     } else if (app.status === 'open') {
       app.animProgress = 1;
-      if (Math.abs(app.pushVx) > 2) {
+      if (!app.isMaximized && app.maximizeProgress <= 0.1 && Math.abs(app.pushVx) > 2) {
         const base = resolveBaseWindowRect(app, world.width, world.height);
         const desiredX = base.x + app.pushOffsetX + app.pushVx * dt;
         app.pushOffsetX = clampPushedWindowAgainstObstacles(world, app, desiredX);
@@ -763,6 +891,11 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
       openCount++;
     }
   }
+
+  if (world.browser.refreshTimer > 0) {
+    world.browser.refreshTimer = Math.max(0, world.browser.refreshTimer - dt);
+  }
+  updateBrowserLayoutRects(world);
 
   // Start menu smooth rise + automatic hide after a few seconds
   if (world.startMenu.isOpen) {
@@ -859,6 +992,278 @@ export function closeAppFromStickman(world: DesktopWorld, appId: AppId): boolean
   return false;
 }
 
+export function toggleMaximizeAppFromStickman(
+  world: DesktopWorld,
+  appId: AppId
+): 'maximized' | 'restored' | null {
+  const app = world.apps.find((a) => a.id === appId);
+  if (!app) return null;
+  if (app.status === 'open' || app.status === 'opening') {
+    app.isMaximized = !app.isMaximized;
+    app.maximizeHitFlash = 1;
+    app.interactionPulse = 1;
+    app.pushVx = 0;
+    return app.isMaximized ? 'maximized' : 'restored';
+  }
+  return null;
+}
+
+export function getActiveBrowserTab(world: DesktopWorld): BrowserTab {
+  const found = world.browser.tabs.find((t) => t.id === world.browser.activeTabId);
+  return found ?? world.browser.tabs[0];
+}
+
+export function updateBrowserLayoutRects(world: DesktopWorld): void {
+  const bState = world.browser;
+  const app = world.apps.find((a) => a.id === 'browser');
+  if (!app || (app.status !== 'open' && app.status !== 'opening') || app.animProgress < 0.35) {
+    bState.tabRects = [];
+    bState.newTabButtonRect = { x: -100, y: -100, width: 0, height: 0 };
+    bState.backButtonRect = { x: -100, y: -100, width: 0, height: 0 };
+    bState.forwardButtonRect = { x: -100, y: -100, width: 0, height: 0 };
+    bState.refreshButtonRect = { x: -100, y: -100, width: 0, height: 0 };
+    bState.addressBarRect = { x: -100, y: -100, width: 0, height: 0 };
+    bState.quickLinkRects = [];
+    return;
+  }
+
+  const r = app.currentRect;
+  const bodyX = r.x + 1;
+  const bodyY = r.y + WINDOW_TITLEBAR_HEIGHT;
+  const bodyW = Math.max(0, r.width - 2);
+  const bodyH = Math.max(0, r.height - WINDOW_TITLEBAR_HEIGHT);
+
+  const tabBarH = 30;
+  const navBarH = 34;
+
+  // Tabs
+  const tabs = bState.tabs;
+  const maxTabsArea = Math.max(60, bodyW - 44);
+  const tabW = tabs.length > 0 ? clamp(maxTabsArea / tabs.length, 68, 154) : 120;
+  const tabH = 24;
+  const tabY = bodyY + 6;
+  let curTabX = bodyX + 8;
+
+  bState.tabRects = tabs.map((tab) => {
+    const rect: Rect = { x: curTabX, y: tabY, width: tabW, height: tabH };
+    const closeRect: Rect = {
+      x: rect.x + rect.width - 19,
+      y: rect.y + 5,
+      width: 14,
+      height: 14,
+    };
+    curTabX += tabW + 4;
+    return { id: tab.id, rect, closeRect };
+  });
+
+  bState.newTabButtonRect = {
+    x: Math.min(curTabX + 2, bodyX + bodyW - 28),
+    y: tabY + 1,
+    width: 22,
+    height: 22,
+  };
+
+  // Nav & Address Bar
+  const navY = bodyY + tabBarH + 5;
+  bState.backButtonRect = { x: bodyX + 10, y: navY, width: 24, height: 24 };
+  bState.forwardButtonRect = { x: bodyX + 38, y: navY, width: 24, height: 24 };
+  bState.refreshButtonRect = { x: bodyX + 66, y: navY, width: 24, height: 24 };
+  bState.addressBarRect = {
+    x: bodyX + 98,
+    y: navY - 1,
+    width: Math.max(60, bodyW - 110),
+    height: 26,
+  };
+
+  // Quick-link cards inside Viewport
+  const viewX = bodyX + 14;
+  const viewY = bodyY + tabBarH + navBarH + 8;
+  const viewW = Math.max(40, bodyW - 28);
+  const viewH = Math.max(24, bodyH - (tabBarH + navBarH + 16));
+  const activeTab = getActiveBrowserTab(world);
+
+  if (!world.systemMetrics.wifiConnected) {
+    // Reconnect button rect inside offline viewport
+    const btnW = Math.min(132, Math.max(80, viewW * 0.42));
+    bState.quickLinkRects = [
+      {
+        pageKind: activeTab.pageKind,
+        rect: {
+          x: viewX + (viewW - btnW) * 0.5,
+          y: viewY + Math.min(viewH - 30, Math.max(46, viewH * 0.62)),
+          width: btnW,
+          height: 26,
+        },
+      },
+    ];
+  } else {
+    const links: BrowserPageKind[] = ['stage', 'docs', 'lab'];
+    const gap = 8;
+    const cardW = Math.min(130, Math.max(68, (viewW - gap * (links.length - 1)) / links.length));
+    const cardY = activeTab.pageKind === 'newtab' ? viewY + 38 : viewY + viewH - 34;
+    const cardH = activeTab.pageKind === 'newtab' ? Math.min(54, Math.max(32, viewH - 48)) : 26;
+    bState.quickLinkRects = links.map((pk, idx) => ({
+      pageKind: pk,
+      rect: {
+        x: viewX + idx * (cardW + gap),
+        y: cardY,
+        width: cardW,
+        height: cardH,
+      },
+    }));
+  }
+}
+
+export function selectBrowserTab(world: DesktopWorld, tabId: number): boolean {
+  const exists = world.browser.tabs.some((t) => t.id === tabId);
+  if (!exists) return false;
+  world.browser.activeTabId = tabId;
+  updateBrowserLayoutRects(world);
+  return true;
+}
+
+export function closeBrowserTab(world: DesktopWorld, tabId: number): boolean {
+  const bState = world.browser;
+  const idx = bState.tabs.findIndex((t) => t.id === tabId);
+  if (idx === -1) return false;
+
+  if (bState.tabs.length <= 1) {
+    const fresh = createBrowserTab(bState.nextTabId++, 'newtab');
+    bState.tabs = [fresh];
+    bState.activeTabId = fresh.id;
+    updateBrowserLayoutRects(world);
+    return true;
+  }
+
+  bState.tabs.splice(idx, 1);
+  if (bState.activeTabId === tabId) {
+    const nextIdx = Math.min(idx, bState.tabs.length - 1);
+    bState.activeTabId = bState.tabs[nextIdx].id;
+  }
+  updateBrowserLayoutRects(world);
+  return true;
+}
+
+export function addBrowserTab(world: DesktopWorld, pageKind: BrowserPageKind = 'newtab'): BrowserTab {
+  const bState = world.browser;
+  if (bState.tabs.length >= 5) {
+    const existing = getActiveBrowserTab(world);
+    return existing;
+  }
+  const tab = createBrowserTab(bState.nextTabId++, pageKind);
+  bState.tabs.push(tab);
+  bState.activeTabId = tab.id;
+  updateBrowserLayoutRects(world);
+  return tab;
+}
+
+export function navigateBrowserPage(world: DesktopWorld, pageKind: BrowserPageKind): boolean {
+  const tab = getActiveBrowserTab(world);
+  if (!tab) return false;
+  const entry = BROWSER_PAGES[pageKind];
+  if (tab.pageKind === pageKind) {
+    world.browser.refreshTimer = 0.45;
+    return true;
+  }
+  const nextHistory = tab.history.slice(0, tab.historyIndex + 1);
+  nextHistory.push({ ...entry });
+  tab.history = nextHistory;
+  tab.historyIndex = nextHistory.length - 1;
+  tab.pageKind = entry.pageKind;
+  tab.title = entry.title;
+  tab.url = entry.url;
+  tab.accent = entry.accent;
+  world.browser.refreshTimer = 0.45;
+  updateBrowserLayoutRects(world);
+  return true;
+}
+
+export function browserGoBack(world: DesktopWorld): boolean {
+  const tab = getActiveBrowserTab(world);
+  if (!tab || tab.historyIndex <= 0) return false;
+  tab.historyIndex -= 1;
+  const entry = tab.history[tab.historyIndex];
+  tab.pageKind = entry.pageKind;
+  tab.title = entry.title;
+  tab.url = entry.url;
+  tab.accent = entry.accent;
+  world.browser.refreshTimer = 0.35;
+  updateBrowserLayoutRects(world);
+  return true;
+}
+
+export function browserGoForward(world: DesktopWorld): boolean {
+  const tab = getActiveBrowserTab(world);
+  if (!tab || tab.historyIndex >= tab.history.length - 1) return false;
+  tab.historyIndex += 1;
+  const entry = tab.history[tab.historyIndex];
+  tab.pageKind = entry.pageKind;
+  tab.title = entry.title;
+  tab.url = entry.url;
+  tab.accent = entry.accent;
+  world.browser.refreshTimer = 0.35;
+  updateBrowserLayoutRects(world);
+  return true;
+}
+
+export function browserRefresh(world: DesktopWorld): void {
+  world.browser.refreshTimer = 0.55;
+}
+
+export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: number): boolean {
+  const browserApp = world.apps.find((a) => a.id === 'browser');
+  if (!browserApp || browserApp.status !== 'open' || browserApp.animProgress < 0.6) {
+    return false;
+  }
+  if (!pointInRect(wx, wy, browserApp.currentRect, 0)) {
+    return false;
+  }
+  updateBrowserLayoutRects(world);
+  const bState = world.browser;
+
+  if (pointInRect(wx, wy, bState.newTabButtonRect, 2)) {
+    addBrowserTab(world, 'newtab');
+    return true;
+  }
+
+  for (const tRect of bState.tabRects) {
+    if (pointInRect(wx, wy, tRect.closeRect, 2)) {
+      closeBrowserTab(world, tRect.id);
+      return true;
+    }
+    if (pointInRect(wx, wy, tRect.rect, 0)) {
+      selectBrowserTab(world, tRect.id);
+      return true;
+    }
+  }
+
+  if (pointInRect(wx, wy, bState.backButtonRect, 2)) {
+    return browserGoBack(world);
+  }
+  if (pointInRect(wx, wy, bState.forwardButtonRect, 2)) {
+    return browserGoForward(world);
+  }
+  if (pointInRect(wx, wy, bState.refreshButtonRect, 2)) {
+    browserRefresh(world);
+    return true;
+  }
+
+  for (const ql of bState.quickLinkRects) {
+    if (pointInRect(wx, wy, ql.rect, 2)) {
+      if (!world.systemMetrics.wifiConnected) {
+        world.systemMetrics.wifiConnected = true;
+        browserRefresh(world);
+        updateBrowserLayoutRects(world);
+      } else {
+        navigateBrowserPage(world, ql.pageKind);
+      }
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function getStickmanProbePoints(stickman: Stickman): Array<{ x: number; y: number }> {
   const p = stickman.points;
   return [
@@ -886,6 +1291,8 @@ function closestProbeDist(probes: Array<{ x: number; y: number }>, r: Rect): num
 export interface StickmanWorldFeedback {
   openedAppId: AppId | null;
   minimizedAppId: AppId | null;
+  maximizedAppId: AppId | null;
+  restoredAppId: AppId | null;
   closedAppId: AppId | null;
   toggledStartMenu: boolean;
 }
@@ -899,6 +1306,8 @@ export function triggerStickmanInteractions(
   const feedback: StickmanWorldFeedback = {
     openedAppId: null,
     minimizedAppId: null,
+    maximizedAppId: null,
+    restoredAppId: null,
     closedAppId: null,
     toggledStartMenu: false,
   };
@@ -909,32 +1318,37 @@ export function triggerStickmanInteractions(
 
   const probes = getStickmanProbePoints(stickman);
 
-  // 1. Check Minimize (-) and Close (X) buttons on open windows (pick closest if near both)
+  // 1. Check Minimize (-), Maximize/Restore ([]), and Close (X) buttons on open windows (pick closest)
   for (const app of world.apps) {
     if (app.status !== 'open') continue;
     const pad = isActionTrigger ? 20 : 10;
-    const hitClose = probes.some((pt) => pointInRect(pt.x, pt.y, app.closeButtonRect, pad));
-    const hitMin = probes.some((pt) => pointInRect(pt.x, pt.y, app.minimizeButtonRect, pad));
+    const candidates: Array<{ kind: 'minimize' | 'maximize' | 'close'; rect: Rect }> = [];
+    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.minimizeButtonRect, pad))) {
+      candidates.push({ kind: 'minimize', rect: app.minimizeButtonRect });
+    }
+    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.maximizeButtonRect, pad))) {
+      candidates.push({ kind: 'maximize', rect: app.maximizeButtonRect });
+    }
+    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.closeButtonRect, pad))) {
+      candidates.push({ kind: 'close', rect: app.closeButtonRect });
+    }
 
-    if (hitClose && hitMin) {
-      const distClose = closestProbeDist(probes, app.closeButtonRect);
-      const distMin = closestProbeDist(probes, app.minimizeButtonRect);
-      if (distMin <= distClose) {
-        if (minimizeAppFromStickman(world, app.id)) {
-          feedback.minimizedAppId = app.id;
-          return feedback;
-        }
-      } else if (closeAppFromStickman(world, app.id)) {
-        feedback.closedAppId = app.id;
-        return feedback;
-      }
-    } else if (hitMin) {
-      if (minimizeAppFromStickman(world, app.id)) {
+    if (candidates.length > 0) {
+      candidates.sort(
+        (a, b) => closestProbeDist(probes, a.rect) - closestProbeDist(probes, b.rect)
+      );
+      const best = candidates[0];
+      if (best.kind === 'minimize' && minimizeAppFromStickman(world, app.id)) {
         feedback.minimizedAppId = app.id;
         return feedback;
       }
-    } else if (hitClose) {
-      if (closeAppFromStickman(world, app.id)) {
+      if (best.kind === 'maximize') {
+        const res = toggleMaximizeAppFromStickman(world, app.id);
+        if (res === 'maximized') feedback.maximizedAppId = app.id;
+        else if (res === 'restored') feedback.restoredAppId = app.id;
+        return feedback;
+      }
+      if (best.kind === 'close' && closeAppFromStickman(world, app.id)) {
         feedback.closedAppId = app.id;
         return feedback;
       }
@@ -993,33 +1407,27 @@ export function findBestInteractTarget(
   let appId: AppId | undefined;
   let clampInsideX = false;
 
-  // 1. Open windows' (-) and (X) buttons
+  // 1. Open windows' (-), ([]), and (X) buttons
   for (const app of world.apps) {
     if (app.status !== 'open') continue;
     const pad = 34;
-    const hitClose = probes.some((pt) => pointInRect(pt.x, pt.y, app.closeButtonRect, pad));
-    const hitMin = probes.some((pt) => pointInRect(pt.x, pt.y, app.minimizeButtonRect, pad));
+    const candidates: Array<{ kind: 'minimize' | 'maximize' | 'close'; rect: Rect }> = [];
+    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.minimizeButtonRect, pad))) {
+      candidates.push({ kind: 'minimize', rect: app.minimizeButtonRect });
+    }
+    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.maximizeButtonRect, pad))) {
+      candidates.push({ kind: 'maximize', rect: app.maximizeButtonRect });
+    }
+    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.closeButtonRect, pad))) {
+      candidates.push({ kind: 'close', rect: app.closeButtonRect });
+    }
 
-    if (hitClose && hitMin) {
-      const distClose = closestProbeDist(probes, app.closeButtonRect);
-      const distMin = closestProbeDist(probes, app.minimizeButtonRect);
-      if (distMin <= distClose) {
-        chosenRect = app.minimizeButtonRect;
-        targetKind = 'minimize';
-      } else {
-        chosenRect = app.closeButtonRect;
-        targetKind = 'close';
-      }
-      appId = app.id;
-      break;
-    } else if (hitMin) {
-      chosenRect = app.minimizeButtonRect;
-      targetKind = 'minimize';
-      appId = app.id;
-      break;
-    } else if (hitClose) {
-      chosenRect = app.closeButtonRect;
-      targetKind = 'close';
+    if (candidates.length > 0) {
+      candidates.sort(
+        (a, b) => closestProbeDist(probes, a.rect) - closestProbeDist(probes, b.rect)
+      );
+      chosenRect = candidates[0].rect;
+      targetKind = candidates[0].kind;
       appId = app.id;
       break;
     }
@@ -1070,7 +1478,8 @@ export function findBestInteractTarget(
     ? chosenRect.y + chosenRect.height * 0.35
     : chosenRect.y + chosenRect.height * 0.5;
 
-  const isWindowTopButton = targetKind === 'close' || targetKind === 'minimize';
+  const isWindowTopButton =
+    targetKind === 'close' || targetKind === 'minimize' || targetKind === 'maximize';
   const standingNearFloor = py >= world.height - world.taskbarHeight - 56;
   const limb: 'hand' | 'foot' =
     !isWindowTopButton && isTaskbarTarget && standingNearFloor && targetY >= py + 18
@@ -1112,6 +1521,8 @@ export function executeInteractTarget(
   const feedback: StickmanWorldFeedback = {
     openedAppId: null,
     minimizedAppId: null,
+    maximizedAppId: null,
+    restoredAppId: null,
     closedAppId: null,
     toggledStartMenu: false,
   };
@@ -1123,6 +1534,13 @@ export function executeInteractTarget(
   } else if (reach.targetKind === 'minimize' && reach.appId) {
     if (minimizeAppFromStickman(world, reach.appId)) {
       feedback.minimizedAppId = reach.appId;
+    }
+  } else if (reach.targetKind === 'maximize' && reach.appId) {
+    const res = toggleMaximizeAppFromStickman(world, reach.appId);
+    if (res === 'maximized') {
+      feedback.maximizedAppId = reach.appId;
+    } else if (res === 'restored') {
+      feedback.restoredAppId = reach.appId;
     }
   } else if (
     (reach.targetKind === 'startItem' || reach.targetKind === 'taskbarApp') &&

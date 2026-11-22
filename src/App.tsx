@@ -6,10 +6,14 @@ import { soundEngine } from './game/audio';
 import { CHARACTER_ORDER } from './game/characterState';
 import { triggerContextMenuOption } from './game/cursorAi';
 import {
+  closeAppFromStickman,
   closeContextMenu,
+  handleBrowserPointClick,
   layoutDesktopWorld,
+  minimizeAppFromStickman,
   openContextMenu,
   pointInRect,
+  toggleMaximizeAppFromStickman,
   updateContextMenuHover,
 } from './game/desktopState';
 import {
@@ -81,6 +85,8 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const isSettingsOpenRef = useRef<boolean>(false);
   const [layoutEditorSignal, setLayoutEditorSignal] = useState<number>(0);
+  const [layoutResetSignal, setLayoutResetSignal] = useState<number>(0);
+  const [isCustomizingTouchLayout, setIsCustomizingTouchLayout] = useState<boolean>(false);
 
   const handleSelectCharacter = useCallback((char: PlayableCharacterId) => {
     activeCharacterRef.current = char;
@@ -303,54 +309,94 @@ export default function App() {
     (e: React.MouseEvent<HTMLCanvasElement>) => {
       if (e.button !== 0 || phaseRef.current !== 'playing' || isSettingsOpenRef.current) return;
       const rt = runtimeRef.current;
-      if (!rt || !rt.sim.world.contextMenu.isOpen) return;
+      if (!rt) return;
       const pt = toWorldPoint(e.clientX, e.clientY);
       if (!pt) return;
 
-      const cm = rt.sim.world.contextMenu;
-      const clickedItem = cm.items.find((item) => pointInRect(pt.x, pt.y, item.rect, 0));
-      if (clickedItem) {
-        const activeActor = getActiveStickmanActor(rt.sim, activeCharacterRef.current);
-        triggerContextMenuOption(
-          rt.sim.world,
-          clickedItem.id,
-          [rt.sim.player, rt.sim.redPlayer, rt.sim.partner],
-          rt.sim.cursor,
-          rt.sim.creatures,
-          activeActor,
-          {
-            grabbedPlayer: false,
-            threwPlayer: false,
-            openedAppId: null,
-            toggledStartMenu: false,
-            smashedPlayer: false,
-            crushedAtEdge: false,
-            startedDrawing: false,
-            completedStep: false,
-            awakenedCreature: false,
-            interruptedDrawing: false,
-            creatureHitPlayer: false,
-            creatureDispelled: false,
-            playerHitCreature: false,
-            pickedUpSword: false,
-            threwSword: false,
-            capturedInBin: false,
-            openedContextMenu: false,
-            menuOptionTriggered: null,
-            deletedPlayer: false,
-            rescuedPlayer: false,
-            hitRecycleBin: false,
-            promotedPlayer: false,
-            cursorDistracted: false,
-            selectionBoxTrapped: false,
-            selectionBoxBroken: false,
-            impactX: pt.x,
-            impactY: pt.y,
+      const world = rt.sim.world;
+      const cm = world.contextMenu;
+      if (cm.isOpen) {
+        const clickedItem = cm.items.find((item) => pointInRect(pt.x, pt.y, item.rect, 0));
+        if (clickedItem) {
+          const activeActor = getActiveStickmanActor(rt.sim, activeCharacterRef.current);
+          triggerContextMenuOption(
+            world,
+            clickedItem.id,
+            [rt.sim.player, rt.sim.redPlayer, rt.sim.partner],
+            rt.sim.cursor,
+            rt.sim.creatures,
+            activeActor,
+            {
+              grabbedPlayer: false,
+              threwPlayer: false,
+              openedAppId: null,
+              toggledStartMenu: false,
+              smashedPlayer: false,
+              crushedAtEdge: false,
+              startedDrawing: false,
+              completedStep: false,
+              awakenedCreature: false,
+              interruptedDrawing: false,
+              creatureHitPlayer: false,
+              creatureDispelled: false,
+              playerHitCreature: false,
+              pickedUpSword: false,
+              threwSword: false,
+              capturedInBin: false,
+              openedContextMenu: false,
+              menuOptionTriggered: null,
+              deletedPlayer: false,
+              rescuedPlayer: false,
+              hitRecycleBin: false,
+              promotedPlayer: false,
+              cursorDistracted: false,
+              selectionBoxTrapped: false,
+              selectionBoxBroken: false,
+              impactX: pt.x,
+              impactY: pt.y,
+            }
+          );
+          soundEngine.play('startToggle');
+        } else {
+          closeContextMenu(world);
+        }
+        return;
+      }
+
+      // Check open windows' titlebar buttons (topmost in render order first = reverse array)
+      for (let i = world.apps.length - 1; i >= 0; i--) {
+        const app = world.apps[i];
+        if (app.status !== 'open' || app.animProgress < 0.5) continue;
+        if (pointInRect(pt.x, pt.y, app.closeButtonRect, 2)) {
+          if (closeAppFromStickman(world, app.id)) {
+            soundEngine.play('windowClose');
           }
-        );
+          return;
+        }
+        if (pointInRect(pt.x, pt.y, app.maximizeButtonRect, 2)) {
+          if (toggleMaximizeAppFromStickman(world, app.id)) {
+            soundEngine.play('startToggle');
+          }
+          return;
+        }
+        if (pointInRect(pt.x, pt.y, app.minimizeButtonRect, 2)) {
+          if (minimizeAppFromStickman(world, app.id)) {
+            soundEngine.play('startToggle');
+          }
+          return;
+        }
+      }
+
+      // Check interactive Browser window controls (tabs, nav, refresh, quick-links)
+      if (handleBrowserPointClick(world, pt.x, pt.y)) {
         soundEngine.play('startToggle');
-      } else {
-        closeContextMenu(rt.sim.world);
+        return;
+      }
+
+      // Toggle taskbar Wi-Fi connection icon for online/offline testing
+      if (pointInRect(pt.x, pt.y, world.systemMetrics.wifiIconRect, 4)) {
+        world.systemMetrics.wifiConnected = !world.systemMetrics.wifiConnected;
+        soundEngine.play('startToggle');
       }
     },
     [toWorldPoint]
@@ -656,7 +702,7 @@ export default function App() {
         className="block h-full w-full"
       />
 
-      {hud.phase === 'title' && (
+      {hud.phase === 'title' && !isCustomizingTouchLayout && (
         <TitleOverlay
           showTouchControls={showTouchControls}
           selectedCharacter={activeCharacter}
@@ -673,6 +719,8 @@ export default function App() {
         showTouchControls={showTouchControls}
         activeCharacter={activeCharacter}
         layoutEditorSignal={layoutEditorSignal}
+        layoutResetSignal={layoutResetSignal}
+        onLayoutEditorActiveChange={setIsCustomizingTouchLayout}
         onSelectCharacter={handleSelectCharacter}
         onToggleMute={handleToggleMute}
         onPauseToggle={togglePause}
@@ -693,11 +741,8 @@ export default function App() {
         onResetControls={handleResetControls}
         onToggleMechanic={handleToggleMechanic}
         onToggleTouchControls={setShowTouchControls}
-        onOpenLayoutEditor={
-          hud.phase !== 'title'
-            ? () => setLayoutEditorSignal((n) => n + 1)
-            : undefined
-        }
+        onOpenLayoutEditor={() => setLayoutEditorSignal((n) => n + 1)}
+        onResetTouchLayout={() => setLayoutResetSignal((n) => n + 1)}
       />
     </main>
   );

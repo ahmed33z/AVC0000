@@ -3306,23 +3306,32 @@ export function stepCursorAndCreatures(
         updateContextMenuHover(world, cursor.x, cursor.y);
       }
 
-      // Thrown sword hitting an active Selection Box cage counts toward the 3-sword break limit
-      if (sw.thrownByPlayer && (sw.hitCooldown ?? 0) <= 0) {
+      // Thrown sword hitting an active Selection Box cage counts as 1 hit toward the 3-sword break limit and breaks/disappears immediately
+      if (sw.thrownByPlayer) {
         const dirSign = sw.vx >= 0 ? 1 : -1;
-        const tipX = sw.x + dirSign * (sw.length * 0.4);
+        const speed = Math.hypot(sw.vx, sw.vy);
+        const tipX = speed > 1 ? sw.x + (sw.vx / speed) * (sw.length * 0.4) : sw.x + dirSign * (sw.length * 0.4);
+        const tipY = speed > 1 ? sw.y + (sw.vy / speed) * (sw.length * 0.4) : sw.y;
+        const midX = (prevSwX + sw.x) * 0.5;
+        const midY = (prevSwY + sw.y) * 0.5;
+        let hitCage = false;
         for (let ci = world.selectionCages.length - 1; ci >= 0; ci--) {
           const cage = world.selectionCages[ci];
           if (!cage.active || cage.isDragging) continue;
-          if (pointInRect(sw.x, sw.y, cage.rect, 6) || pointInRect(tipX, sw.y, cage.rect, 6)) {
-            damageSelectionCage(world, cursor, cage, 'sword', sw.x, sw.y, events);
-            sw.hitCooldown = 0.24;
-            const bounces = sw.bounceCount ?? 0;
-            sw.vx = -(sw.vx >= 0 ? 1 : -1) * Math.max(120, Math.abs(sw.vx) * 0.42);
-            sw.vy = -105;
-            sw.bounceCount = bounces + 1;
-            sw.hasBounced = true;
+          if (
+            pointInRect(sw.x, sw.y, cage.rect, 6) ||
+            pointInRect(tipX, tipY, cage.rect, 6) ||
+            pointInRect(midX, midY, cage.rect, 6)
+          ) {
+            if (damageSelectionCage(world, cursor, cage, 'sword', sw.x, sw.y, events)) {
+              cursor.droppedSwords.splice(i, 1);
+              hitCage = true;
+            }
             break;
           }
+        }
+        if (hitCage) {
+          continue;
         }
       }
 

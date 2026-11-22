@@ -68,6 +68,8 @@ interface GameHudProps {
   showTouchControls: boolean;
   activeCharacter: PlayableCharacterId;
   layoutEditorSignal?: number;
+  layoutResetSignal?: number;
+  onLayoutEditorActiveChange?: (active: boolean) => void;
   onSelectCharacter: (char: PlayableCharacterId) => void;
   onToggleMute: () => void;
   onPauseToggle: () => void;
@@ -85,6 +87,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   showTouchControls,
   activeCharacter,
   layoutEditorSignal = 0,
+  layoutResetSignal = 0,
+  onLayoutEditorActiveChange,
   onSelectCharacter,
   onToggleMute,
   onPauseToggle,
@@ -120,13 +124,11 @@ export const GameHud: React.FC<GameHudProps> = ({
   });
 
   useEffect(() => {
-    if (hud.phase === 'title' && isCustomizingLayout) {
-      setIsCustomizingLayout(false);
-    }
-  }, [hud.phase, isCustomizingLayout]);
+    onLayoutEditorActiveChange?.(isCustomizingLayout);
+  }, [isCustomizingLayout, onLayoutEditorActiveChange]);
 
   useEffect(() => {
-    if (layoutEditorSignal > 0 && hud.phase !== 'title') {
+    if (layoutEditorSignal > 0) {
       setDraftOffsets({ ...savedOffsets });
       if (!showTouchControls) {
         onToggleTouchControls(true);
@@ -135,6 +137,19 @@ export const GameHud: React.FC<GameHudProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layoutEditorSignal]);
+
+  useEffect(() => {
+    if (layoutResetSignal > 0) {
+      const defaults = { ...DEFAULT_OFFSETS };
+      setSavedOffsets(defaults);
+      setDraftOffsets(defaults);
+      try {
+        localStorage.removeItem(TOUCH_LAYOUT_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [layoutResetSignal]);
 
   useEffect(() => {
     const releaseAllTouch = () => {
@@ -153,7 +168,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     };
   }, [hud.phase, isCustomizingLayout, onTouchInput, onTouchAim]);
 
-  if (hud.phase === 'title') {
+  if (hud.phase === 'title' && !isCustomizingLayout) {
     return null;
   }
 
@@ -292,7 +307,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   return (
     <div className="fixed inset-0 z-10 pointer-events-none">
       {/* Top Perimeter HUD Bar (compact corner clusters, >=85% playfield clear) */}
-      <div className="flex items-start justify-between p-2 sm:p-4 gap-2 sm:gap-3">
+      {hud.phase !== 'title' && (
+        <div className="flex items-start justify-between p-2 sm:p-4 gap-2 sm:gap-3">
         <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5 sm:gap-2">
           {/* Live OS State Cluster */}
           <div
@@ -459,7 +475,8 @@ export const GameHud: React.FC<GameHudProps> = ({
             <Pause className="h-4 w-4" />
           </button>
         </div>
-      </div>
+        </div>
+      )}
 
       {/* Layout Editor Top Controls (shown only while actively customizing inside Settings) */}
       {isCustomizingLayout && (
@@ -642,7 +659,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-orange-500/40 bg-slate-800/90 px-4 py-2.5 text-xs font-bold text-orange-200 hover:bg-slate-800 cursor-pointer"
               >
                 <Settings className="h-4 w-4 text-orange-400" />
-                <span>الإعدادات (التحكم والميكانيكيات)</span>
+                <span>الإعدادات (التحكم والأزرار والميكانيكيات)</span>
               </button>
 
               <button

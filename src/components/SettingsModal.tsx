@@ -20,7 +20,7 @@ import {
   MechanicsSettings,
 } from '../game/settings';
 
-export type SettingsView = 'menu' | 'controls' | 'mechanics';
+export type SettingsView = 'menu' | 'controls' | 'buttons' | 'mechanics';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -33,6 +33,7 @@ interface SettingsModalProps {
   onToggleMechanic: (key: keyof MechanicsSettings) => void;
   onToggleTouchControls: (enabled: boolean) => void;
   onOpenLayoutEditor?: () => void;
+  onResetTouchLayout?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -46,14 +47,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleMechanic,
   onToggleTouchControls,
   onOpenLayoutEditor,
+  onResetTouchLayout,
 }) => {
   const [activeView, setActiveView] = useState<SettingsView>(initialView);
   const [listeningAction, setListeningAction] = useState<ControlActionKey | null>(null);
+  const [layoutResetNotice, setLayoutResetNotice] = useState<boolean>(false);
 
   useEffect(() => {
     if (isOpen) {
       setActiveView(initialView);
       setListeningAction(null);
+      setLayoutResetNotice(false);
     }
   }, [isOpen, initialView]);
 
@@ -81,20 +85,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleBackToMenu = () => {
     setListeningAction(null);
+    setLayoutResetNotice(false);
     setActiveView('menu');
   };
 
   const handleCloseModal = () => {
     setListeningAction(null);
+    setLayoutResetNotice(false);
     onClose();
   };
 
   const viewTitle =
     activeView === 'controls'
       ? 'التحكم (Controls)'
-      : activeView === 'mechanics'
-        ? 'الميكانيكيات (Mechanics)'
-        : 'الإعدادات';
+      : activeView === 'buttons'
+        ? 'تخصيص الأزرار (Buttons)'
+        : activeView === 'mechanics'
+          ? 'الميكانيكيات (Mechanics)'
+          : 'الإعدادات';
 
   return (
     <div
@@ -126,6 +134,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
             {activeView === 'controls' ? (
               <Keyboard className="h-5 w-5 text-orange-400" />
+            ) : activeView === 'buttons' ? (
+              <SlidersHorizontal className="h-5 w-5 text-amber-400" />
             ) : activeView === 'mechanics' ? (
               <Wrench className="h-5 w-5 text-sky-400" />
             ) : (
@@ -163,7 +173,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div>
                     <div className="text-sm font-bold text-slate-100">التحكم (Controls)</div>
                     <p className="mt-0.5 text-xs text-slate-400">
-                      إعادة تعيين مفاتيح لوحة المفاتيح وإعدادات أزرار اللمس
+                      إعادة تعيين مفاتيح لوحة المفاتيح وتبديل أزرار اللمس
+                    </p>
+                  </div>
+                </div>
+                <ChevronLeft className="h-5 w-5 shrink-0 text-slate-400" />
+              </button>
+
+              <button
+                type="button"
+                data-testid="settings-nav-buttons"
+                onClick={() => {
+                  setListeningAction(null);
+                  setLayoutResetNotice(false);
+                  setActiveView('buttons');
+                }}
+                className="flex w-full items-center justify-between gap-4 rounded-xl border border-slate-700/80 bg-slate-900/80 p-4 text-right transition-colors hover:border-amber-500/60 hover:bg-slate-800/80 cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/15 text-amber-400">
+                    <SlidersHorizontal className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-100">تخصيص الأزرار (Buttons)</div>
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      تعديل أماكن أزرار التحكم على الشاشة وإظهارها أو إخفاؤها
                     </p>
                   </div>
                 </div>
@@ -221,6 +255,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {onOpenLayoutEditor && (
                     <button
                       type="button"
+                      data-testid="settings-controls-layout-btn"
                       onClick={() => {
                         handleCloseModal();
                         onOpenLayoutEditor();
@@ -283,6 +318,88 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   );
                 })}
               </div>
+            </div>
+          )}
+
+          {activeView === 'buttons' && (
+            <div className="space-y-4" data-testid="settings-buttons-view">
+              <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-4 text-right space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-bold text-slate-100">أزرار التحكم على الشاشة</div>
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      إظهار أو إخفاء أزرار اللمس على الشاشة أثناء اللعب
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="settings-toggle-touch-btn"
+                    onClick={() => onToggleTouchControls(!showTouchControls)}
+                    className={`flex shrink-0 items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                      showTouchControls
+                        ? 'border-sky-400/70 bg-sky-500/20 text-sky-200 hover:bg-sky-500/30'
+                        : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                    }`}
+                  >
+                    {showTouchControls ? (
+                      <>
+                        <Smartphone className="h-4 w-4 text-sky-400" />
+                        <span>مفعّلة</span>
+                      </>
+                    ) : (
+                      <>
+                        <Monitor className="h-4 w-4 text-slate-400" />
+                        <span>مخفية</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {onOpenLayoutEditor && (
+                <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-4 text-right space-y-3">
+                  <div>
+                    <div className="text-sm font-bold text-slate-100">تخصيص أماكن الأزرار</div>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                      اسحب كل زر على الشاشة إلى الموضع الذي يناسبك ثم اضغط حفظ، أو استعد الترتيب الافتراضي.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      data-testid="settings-open-layout-editor-btn"
+                      onClick={() => {
+                        handleCloseModal();
+                        onOpenLayoutEditor();
+                      }}
+                      className="flex items-center gap-2 rounded-lg bg-[#FF6B2B] px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-[#ff7e47] cursor-pointer"
+                    >
+                      <SlidersHorizontal className="h-4 w-4" />
+                      <span>فتح محرر أماكن الأزرار</span>
+                    </button>
+
+                    {onResetTouchLayout && (
+                      <button
+                        type="button"
+                        data-testid="settings-reset-layout-btn"
+                        onClick={() => {
+                          onResetTouchLayout();
+                          setLayoutResetNotice(true);
+                        }}
+                        className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>استعادة المواضع الافتراضية</span>
+                      </button>
+                    )}
+                  </div>
+                  {layoutResetNotice && (
+                    <p className="text-xs font-semibold text-emerald-400">
+                      تمت استعادة المواضع الافتراضية للأزرار.
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

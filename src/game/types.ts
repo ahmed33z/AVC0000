@@ -128,7 +128,7 @@ export interface InteractReachState {
   elapsed: number;
   duration: number;
   triggered: boolean;
-  targetKind: 'close' | 'minimize' | 'startButton' | 'startItem' | 'taskbarApp';
+  targetKind: 'close' | 'maximize' | 'minimize' | 'startButton' | 'startItem' | 'taskbarApp';
   appId?: AppId;
 }
 
@@ -260,6 +260,8 @@ export interface TaskbarApp {
     maxH: number;
   };
   animProgress: number; // 0 = at taskbar, 1 = full window
+  isMaximized: boolean;
+  maximizeProgress: number; // 0 = normal size, 1 = maximized
   pushOffsetX: number;
   pushVx: number;
   dragOffsetY: number;
@@ -267,8 +269,10 @@ export interface TaskbarApp {
   prevRect: Rect;
   currentRect: Rect;
   minimizeButtonRect: Rect;
+  maximizeButtonRect: Rect;
   closeButtonRect: Rect;
   minimizeHitFlash: number;
+  maximizeHitFlash: number;
   xHitFlash: number;
   openBounce: number;
   interactionPulse: number;
@@ -367,6 +371,39 @@ export interface RecycleBinState {
   ejectAnimTimer: number;
 }
 
+export type BrowserPageKind = 'stage' | 'docs' | 'lab' | 'newtab';
+
+export interface BrowserPageEntry {
+  title: string;
+  url: string;
+  accent: string;
+  pageKind: BrowserPageKind;
+}
+
+export interface BrowserTab {
+  id: number;
+  title: string;
+  url: string;
+  accent: string;
+  pageKind: BrowserPageKind;
+  history: BrowserPageEntry[];
+  historyIndex: number;
+}
+
+export interface BrowserWindowState {
+  tabs: BrowserTab[];
+  activeTabId: number;
+  nextTabId: number;
+  refreshTimer: number;
+  tabRects: Array<{ id: number; rect: Rect; closeRect: Rect }>;
+  newTabButtonRect: Rect;
+  backButtonRect: Rect;
+  forwardButtonRect: Rect;
+  refreshButtonRect: Rect;
+  addressBarRect: Rect;
+  quickLinkRects: Array<{ pageKind: BrowserPageKind; rect: Rect }>;
+}
+
 export interface DesktopWorld {
   width: number;
   height: number;
@@ -377,6 +414,7 @@ export interface DesktopWorld {
   contextMenu: ContextMenuState;
   recycleBin: RecycleBinState;
   selectionCages: SelectionCageState[];
+  browser: BrowserWindowState;
   openCount: number;
   closedCount: number;
 }

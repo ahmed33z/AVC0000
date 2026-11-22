@@ -1,4 +1,4 @@
-import { WINDOW_TITLEBAR_HEIGHT } from './desktopState';
+import { getActiveBrowserTab, WINDOW_TITLEBAR_HEIGHT } from './desktopState';
 import {
   AppId,
   CursorEnemyState,
@@ -197,7 +197,8 @@ function drawAppIcon(
 function renderWindowBody(
   ctx: CanvasRenderingContext2D,
   id: AppId,
-  rect: Rect
+  rect: Rect,
+  world: DesktopWorld
 ): void {
   const bodyY = rect.y + WINDOW_TITLEBAR_HEIGHT;
   const bodyH = Math.max(0, rect.height - WINDOW_TITLEBAR_HEIGHT);
@@ -233,22 +234,310 @@ function renderWindowBody(
     ctx.lineWidth = 1;
     ctx.strokeRect(rect.x + 36, bodyY + 8, Math.max(20, rect.width - 46), Math.max(16, bodyH - 16));
   } else if (id === 'browser') {
-    ctx.fillStyle = '#F8FAFC';
-    ctx.fillRect(rect.x, bodyY, rect.width, bodyH);
-    // Fake URL bar
-    roundedRectPath(ctx, rect.x + 12, bodyY + 10, rect.width - 24, 24, 6);
+    const bState = world.browser;
+    const activeTab = getActiveBrowserTab(world);
+    const isOnline = world.systemMetrics.wifiConnected;
+    const tabBarH = 30;
+    const navBarH = 34;
+
+    // 1. Tab Bar Strip
     ctx.fillStyle = '#E2E8F0';
+    ctx.fillRect(rect.x, bodyY, rect.width, tabBarH);
+
+    for (const tRect of bState.tabRects) {
+      const tab = bState.tabs.find((t) => t.id === tRect.id);
+      if (!tab) continue;
+      const isActive = tab.id === bState.activeTabId;
+      const tr = tRect.rect;
+
+      roundedRectPath(ctx, tr.x, tr.y, tr.width, tr.height + 5, 6);
+      ctx.fillStyle = isActive ? '#FFFFFF' : '#CBD5E1';
+      ctx.fill();
+      if (!isActive) {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
+      // Favicon dot
+      ctx.beginPath();
+      ctx.arc(tr.x + 11, tr.y + tr.height * 0.5, 4, 0, Math.PI * 2);
+      ctx.fillStyle = isOnline ? tab.accent : '#94A3B8';
+      ctx.fill();
+
+      // Tab title
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(tr.x + 19, tr.y, Math.max(8, tr.width - 38), tr.height);
+      ctx.clip();
+      ctx.fillStyle = isActive ? '#0F172A' : '#475569';
+      ctx.font = `${isActive ? '600' : '500'} 10.5px system-ui, sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.fillText(tab.title, tr.x + 20, tr.y + 15.5);
+      ctx.restore();
+
+      // Tab close (×) button
+      if (tr.width > 52) {
+        const cr = tRect.closeRect;
+        const cx = cr.x + cr.width * 0.5;
+        const cy = cr.y + cr.height * 0.5;
+        ctx.strokeStyle = isActive ? '#64748B' : '#64748B';
+        ctx.lineWidth = 1.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(cx - 3, cy - 3);
+        ctx.lineTo(cx + 3, cy + 3);
+        ctx.moveTo(cx + 3, cy - 3);
+        ctx.lineTo(cx - 3, cy + 3);
+        ctx.stroke();
+      }
+    }
+
+    // New Tab (+) button
+    const nb = bState.newTabButtonRect;
+    if (nb.width > 6) {
+      roundedRectPath(ctx, nb.x, nb.y, nb.width, nb.height, 5);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
+      ctx.fill();
+      const ncx = nb.x + nb.width * 0.5;
+      const ncy = nb.y + nb.height * 0.5;
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 1.7;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ncx - 4, ncy);
+      ctx.lineTo(ncx + 4, ncy);
+      ctx.moveTo(ncx, ncy - 4);
+      ctx.lineTo(ncx, ncy + 4);
+      ctx.stroke();
+    }
+
+    // 2. Navigation & Address Bar
+    const navBarY = bodyY + tabBarH;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(rect.x, navBarY, rect.width, navBarH);
+    ctx.fillStyle = '#E2E8F0';
+    ctx.fillRect(rect.x, navBarY + navBarH - 1, rect.width, 1);
+
+    const canBack = activeTab.historyIndex > 0;
+    const canFwd = activeTab.historyIndex < activeTab.history.length - 1;
+
+    // Back button
+    const backR = bState.backButtonRect;
+    roundedRectPath(ctx, backR.x, backR.y, backR.width, backR.height, 5);
+    ctx.fillStyle = canBack ? '#F1F5F9' : 'transparent';
     ctx.fill();
-    ctx.fillStyle = '#475569';
+    ctx.strokeStyle = canBack ? '#334155' : '#CBD5E1';
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(backR.x + 14, backR.y + 7);
+    ctx.lineTo(backR.x + 9, backR.y + 12);
+    ctx.lineTo(backR.x + 14, backR.y + 17);
+    ctx.stroke();
+
+    // Forward button
+    const fwdR = bState.forwardButtonRect;
+    roundedRectPath(ctx, fwdR.x, fwdR.y, fwdR.width, fwdR.height, 5);
+    ctx.fillStyle = canFwd ? '#F1F5F9' : 'transparent';
+    ctx.fill();
+    ctx.strokeStyle = canFwd ? '#334155' : '#CBD5E1';
+    ctx.beginPath();
+    ctx.moveTo(fwdR.x + 10, fwdR.y + 7);
+    ctx.lineTo(fwdR.x + 15, fwdR.y + 12);
+    ctx.lineTo(fwdR.x + 10, fwdR.y + 17);
+    ctx.stroke();
+
+    // Refresh button
+    const refR = bState.refreshButtonRect;
+    roundedRectPath(ctx, refR.x, refR.y, refR.width, refR.height, 5);
+    ctx.fillStyle = bState.refreshTimer > 0 ? '#ECFDF5' : '#F1F5F9';
+    ctx.fill();
+    const rcx = refR.x + refR.width * 0.5;
+    const rcy = refR.y + refR.height * 0.5;
+    ctx.strokeStyle = bState.refreshTimer > 0 ? '#10B981' : '#334155';
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.arc(rcx, rcy, 5.2, -0.35, Math.PI * 1.45);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(rcx + 3.2, rcy - 5.5);
+    ctx.lineTo(rcx + 6, rcy - 2);
+    ctx.lineTo(rcx + 2, rcy - 1.6);
+    ctx.stroke();
+
+    // Address / URL Bar
+    const addrR = bState.addressBarRect;
+    roundedRectPath(ctx, addrR.x, addrR.y, addrR.width, addrR.height, 13);
+    ctx.fillStyle = isOnline ? '#F1F5F9' : '#FEF2F2';
+    ctx.fill();
+    ctx.strokeStyle = isOnline ? '#CBD5E1' : '#FECACA';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Lock / Connection icon
+    const iconX = addrR.x + 14;
+    const iconY = addrR.y + addrR.height * 0.5;
+    if (isOnline) {
+      ctx.strokeStyle = '#059669';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(iconX, iconY - 1.5, 2.7, Math.PI, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#10B981';
+      ctx.fillRect(iconX - 3.6, iconY - 1, 7.2, 5.5);
+    } else {
+      ctx.beginPath();
+      ctx.arc(iconX, iconY, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#EF4444';
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(iconX - 2, iconY - 2);
+      ctx.lineTo(iconX + 2, iconY + 2);
+      ctx.stroke();
+    }
+
+    // URL text
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(addrR.x + 24, addrR.y, Math.max(20, addrR.width - 32), addrR.height);
+    ctx.clip();
+    ctx.fillStyle = isOnline ? '#334155' : '#B91C1C';
     ctx.font = '500 11px "JetBrains Mono", monospace';
     ctx.textAlign = 'left';
-    ctx.fillText('stickos://animator-stage', rect.x + 22, bodyY + 26);
+    const shownUrl = isOnline ? activeTab.url : 'offline://disconnected — No Internet';
+    ctx.fillText(shownUrl, addrR.x + 26, addrR.y + 16.5);
+    ctx.restore();
 
-    // Timeline track graphic
-    ctx.fillStyle = '#E2E8F0';
-    ctx.fillRect(rect.x + 16, bodyY + 48, rect.width - 32, 34);
-    ctx.fillStyle = '#34D399';
-    ctx.fillRect(rect.x + 22, bodyY + 54, Math.max(24, (rect.width - 48) * 0.45), 22);
+    if (bState.refreshTimer > 0) {
+      const pct = Math.max(0.15, 1 - bState.refreshTimer / 0.55);
+      ctx.fillStyle = '#10B981';
+      ctx.fillRect(rect.x, navBarY + navBarH - 2, rect.width * pct, 2);
+    }
+
+    // 3. Clean Viewport Content Area
+    const viewY = navBarY + navBarH;
+    const viewH = Math.max(0, rect.y + rect.height - viewY);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fillRect(rect.x, viewY, rect.width, viewH);
+
+    if (viewH > 32) {
+      const padX = rect.x + 14;
+      const contentW = Math.max(40, rect.width - 28);
+
+      if (!isOnline) {
+        const midX = rect.x + rect.width * 0.5;
+        const midY = viewY + Math.min(viewH * 0.38, 62);
+        // Offline emblem
+        ctx.strokeStyle = '#94A3B8';
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(midX, midY + 4, 14, Math.PI * 1.2, Math.PI * 1.8);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(midX, midY + 4, 8, Math.PI * 1.2, Math.PI * 1.8);
+        ctx.stroke();
+        ctx.strokeStyle = '#EF4444';
+        ctx.beginPath();
+        ctx.moveTo(midX - 10, midY - 8);
+        ctx.lineTo(midX + 10, midY + 8);
+        ctx.stroke();
+
+        ctx.fillStyle = '#1E293B';
+        ctx.font = '700 13px "IBM Plex Sans Arabic", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('لا يوجد اتصال بالإنترنت — Offline', midX, midY + 28);
+        if (viewH > 95) {
+          ctx.fillStyle = '#64748B';
+          ctx.font = '500 11px "IBM Plex Sans Arabic", system-ui, sans-serif';
+          ctx.fillText('الاتصال مقطوع حالياً', midX, midY + 46);
+        }
+
+        const retryBtn = bState.quickLinkRects[0]?.rect;
+        if (retryBtn && retryBtn.y + retryBtn.height < rect.y + rect.height - 6) {
+          roundedRectPath(ctx, retryBtn.x, retryBtn.y, retryBtn.width, retryBtn.height, 6);
+          ctx.fillStyle = '#0F172A';
+          ctx.fill();
+          ctx.fillStyle = '#F8FAFC';
+          ctx.font = '600 11px "IBM Plex Sans Arabic", system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('إعادة الاتصال', retryBtn.x + retryBtn.width * 0.5, retryBtn.y + 17);
+        }
+      } else if (activeTab.pageKind === 'newtab') {
+        ctx.fillStyle = '#0F172A';
+        ctx.font = '700 14px system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('StickOS Web — Quick Bookmarks', padX, viewY + 24);
+
+        for (const ql of bState.quickLinkRects) {
+          const entryTitle =
+            ql.pageKind === 'stage'
+              ? 'Animator Stage'
+              : ql.pageKind === 'docs'
+                ? 'StickOS Docs'
+                : 'Physics Lab';
+          const entryColor =
+            ql.pageKind === 'stage' ? '#10B981' : ql.pageKind === 'docs' ? '#0EA5E9' : '#8B5CF6';
+          roundedRectPath(ctx, ql.rect.x, ql.rect.y, ql.rect.width, ql.rect.height, 8);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fill();
+          ctx.strokeStyle = '#E2E8F0';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = entryColor;
+          ctx.fillRect(ql.rect.x + 8, ql.rect.y + 10, 6, Math.max(10, ql.rect.height - 20));
+          ctx.fillStyle = '#1E293B';
+          ctx.font = '600 11px system-ui, sans-serif';
+          ctx.fillText(entryTitle, ql.rect.x + 20, ql.rect.y + ql.rect.height * 0.5 + 4);
+        }
+      } else {
+        // Page hero banner + spacious clean interior
+        ctx.fillStyle = '#FFFFFF';
+        roundedRectPath(ctx, padX, viewY + 10, contentW, Math.min(72, Math.max(36, viewH - 52)), 8);
+        ctx.fill();
+        ctx.strokeStyle = '#E2E8F0';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = activeTab.accent;
+        ctx.fillRect(padX + 10, viewY + 19, 4, 24);
+
+        ctx.fillStyle = '#0F172A';
+        ctx.font = '700 13px system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(activeTab.title, padX + 22, viewY + 32);
+
+        ctx.fillStyle = '#64748B';
+        ctx.font = '500 11px "JetBrains Mono", monospace';
+        const subtitle =
+          activeTab.pageKind === 'stage'
+            ? 'Timeline: 60fps Verlet Stage  |  Keyframes Ready'
+            : activeTab.pageKind === 'docs'
+              ? 'Guide: Jump, Ledge Hang, Wall Cling & Window Layers'
+              : 'Sandbox: Solid Barriers & Projectile Arcs';
+        ctx.fillText(subtitle, padX + 22, viewY + 49);
+
+        // Quick bookmark switcher strip near bottom of viewport
+        if (viewH > 96) {
+          for (const ql of bState.quickLinkRects) {
+            const label =
+              ql.pageKind === 'stage' ? 'Stage' : ql.pageKind === 'docs' ? 'Docs' : 'Lab';
+            const active = ql.pageKind === activeTab.pageKind;
+            roundedRectPath(ctx, ql.rect.x, ql.rect.y, ql.rect.width, ql.rect.height, 6);
+            ctx.fillStyle = active ? '#0F172A' : '#E2E8F0';
+            ctx.fill();
+            ctx.fillStyle = active ? '#FFFFFF' : '#334155';
+            ctx.font = '600 10.5px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(label, ql.rect.x + ql.rect.width * 0.5, ql.rect.y + 17);
+          }
+        }
+      }
+    }
   } else {
     // Notepad
     ctx.fillStyle = '#FFFDF8';
@@ -305,7 +594,7 @@ export function renderWindowsLayered(
     ctx.fillStyle = '#F8FAFC';
     ctx.fill();
 
-    renderWindowBody(ctx, app.id, r);
+    renderWindowBody(ctx, app.id, r, world);
 
     // Subtle inner-floor walkable sill highlight
     ctx.fillStyle = app.id === 'terminal' ? 'rgba(52, 211, 153, 0.28)' : 'rgba(148, 163, 184, 0.45)';
@@ -319,8 +608,8 @@ export function renderWindowsLayered(
     ctx.fillRect(r.x, r.y, r.width, WINDOW_TITLEBAR_HEIGHT);
     ctx.restore();
 
-    // Titlebar icon & label (leave clear room for - and X buttons)
-    if (r.width > 140) {
+    // Titlebar icon & label (leave clear room for -, [], and X buttons)
+    if (r.width > 160) {
       drawAppIcon(ctx, app.id, r.x + 10, r.y + 10, 20, app.accent);
       ctx.fillStyle = '#F1F5F9';
       ctx.font = '600 13px "IBM Plex Sans Arabic", sans-serif';
@@ -328,7 +617,7 @@ export function renderWindowsLayered(
       ctx.fillText(app.title, r.x + 38, r.y + 25);
     }
 
-    // Prominent interactive Minimize (-) and Close (X) buttons
+    // Prominent interactive Minimize (-), Maximize/Restore ([]), and Close (X) buttons
     const mb = app.minimizeButtonRect;
     if (mb.width > 12 && app.animProgress > 0.5) {
       const playerNearMin = probePoints.some(
@@ -364,6 +653,48 @@ export function renderWindowsLayered(
       ctx.moveTo(mcx - 6, mcy);
       ctx.lineTo(mcx + 6, mcy);
       ctx.stroke();
+    }
+
+    const xb = app.maximizeButtonRect;
+    if (xb.width > 12 && app.animProgress > 0.5) {
+      const playerNearMax = probePoints.some(
+        (pt) =>
+          pt.x >= xb.x - 20 &&
+          pt.x <= xb.x + xb.width + 20 &&
+          pt.y >= xb.y - 20 &&
+          pt.y <= xb.y + xb.height + 20
+      );
+
+      roundedRectPath(ctx, xb.x, xb.y, xb.width, xb.height, 5);
+      const fillColor =
+        app.maximizeHitFlash > 0.1
+          ? '#FFFFFF'
+          : playerNearMax
+            ? '#059669'
+            : '#334155';
+      ctx.fillStyle = fillColor;
+      ctx.fill();
+
+      if (playerNearMax) {
+        ctx.strokeStyle = '#6EE7B7';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      const xcx = xb.x + xb.width * 0.5;
+      const xcy = xb.y + xb.height * 0.5;
+      ctx.strokeStyle = app.maximizeHitFlash > 0.1 ? '#065F46' : '#F8FAFC';
+      ctx.lineWidth = 2;
+      if (app.isMaximized) {
+        // Restore overlapping squares icon
+        ctx.strokeRect(xcx - 2.5, xcy - 5.5, 8, 8);
+        ctx.fillStyle = fillColor;
+        ctx.fillRect(xcx - 5.5, xcy - 2.5, 8, 8);
+        ctx.strokeRect(xcx - 5.5, xcy - 2.5, 8, 8);
+      } else {
+        // Maximize square icon
+        ctx.strokeRect(xcx - 5.5, xcy - 5.5, 11, 11);
+      }
     }
 
     const cb = app.closeButtonRect;
