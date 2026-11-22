@@ -417,6 +417,19 @@ export function stepFixedSimulationTick(
     sounds.push('hurt');
     spawnBurst(sim, cEvents.impactX, cEvents.impactY, 8, '#EF4444', 160, 'spark');
   }
+  if (cEvents.selectionBoxTrapped) {
+    sounds.push('cursorGrab');
+    sim.trauma = Math.min(1, sim.trauma + 0.24);
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 1, '#38BDF8', 0, 'ring');
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 10, '#7DD3FC', 170, 'spark');
+  }
+  if (cEvents.selectionBoxBroken) {
+    sounds.push('coopLaunch');
+    sim.hitstop = 0.04;
+    sim.trauma = Math.min(1, sim.trauma + 0.32);
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 1, '#38BDF8', 0, 'ring');
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 16, '#BAE6FD', 240, 'spark');
+  }
 
   const emitStickmanFeedback = (
     st: Stickman,

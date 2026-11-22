@@ -1355,11 +1355,23 @@ export function stepStickmanPhysics(
     stickman.fallPeakY = Math.min(stickman.fallPeakY, stickman.points.pelvis.y);
   }
 
+  const activeCage =
+    world.selectionCages.find((c) => c.active && c.targetStickmanId === stickman.id) ?? null;
+  if (activeCage) {
+    stickman.hangState = null;
+    stickman.hangPullUpTimer = 0;
+    stickman.ledgeClimbTimer = 0;
+    stickman.wallClingSide = 0;
+    stickman.wallClingTimer = 0;
+    stickman.dashTimer = 0;
+  }
+
   const canAct = stickman.hurtTimer <= 0 && !stickman.cursorGrabbed;
 
   if (
     input.jumpPressed &&
     canAct &&
+    !activeCage &&
     !stickman.swordThrowAiming &&
     stickman.hangPullUpTimer <= 0 &&
     (stickman.hangClimbCooldown ?? 0) <= 0
@@ -2252,7 +2264,7 @@ export function stepStickmanPhysics(
   stickman.activeSwordHand = stickman.facing === 1 ? 'right' : 'left';
 
   // Co-op upward jump boost for Player & Red (exact Orange copy)
-  if (input.coopPressed && canAct && (stickman.id === 'player' || stickman.id === 'red')) {
+  if (input.coopPressed && canAct && !activeCage && (stickman.id === 'player' || stickman.id === 'red')) {
     if (triggerCoopBoostJump(stickman, clampedDt)) {
       events.coopLaunched = true;
     }
@@ -2285,7 +2297,7 @@ export function stepStickmanPhysics(
           ? 'uppercut'
           : 'punch';
       events.attacked = true;
-      if (stickman.grounded && stickman.dashCooldown <= 0 && stickman.pushingSide === 0) {
+      if (stickman.grounded && !activeCage && stickman.dashCooldown <= 0 && stickman.pushingSide === 0) {
         stickman.dashTimer = DASH_DURATION;
         stickman.dashCooldown = 0.30;
         stickman.wallClingSide = 0;
@@ -3622,6 +3634,38 @@ export function stepStickmanPhysics(
           lastCollision.rightWallTopY = iterCol.rightWallTopY;
         }
       }
+
+      if (activeCage) {
+        const cageMinX = activeCage.rect.x + 8;
+        const cageMaxX = Math.max(cageMinX + 4, activeCage.rect.x + activeCage.rect.width - 8);
+        const cageMinY = activeCage.rect.y + 8;
+        const cageFloorY = Math.min(
+          world.height - TASKBAR_HEIGHT,
+          activeCage.rect.y + activeCage.rect.height
+        );
+        const cageMaxY = Math.max(cageMinY + 4, cageFloorY - 4.5);
+        for (const k of allPointKeys) {
+          const pt = pts[k];
+          if (pt.x < cageMinX) {
+            pt.x = cageMinX;
+            if (pt.prevX < cageMinX) pt.prevX = cageMinX;
+          } else if (pt.x > cageMaxX) {
+            pt.x = cageMaxX;
+            if (pt.prevX > cageMaxX) pt.prevX = cageMaxX;
+          }
+          if (pt.y < cageMinY) {
+            pt.y = cageMinY;
+            if (pt.prevY < cageMinY) pt.prevY = cageMinY;
+          } else if (pt.y > cageMaxY) {
+            pt.y = cageMaxY;
+            if (pt.prevY > cageMaxY) pt.prevY = cageMaxY;
+          }
+        }
+        if (pts.lFoot.y >= cageMaxY - 1.5 || pts.rFoot.y >= cageMaxY - 1.5) {
+          lastCollision.grounded = true;
+          lastCollision.groundSurfaceY = Math.min(lastCollision.groundSurfaceY, cageFloorY);
+        }
+      }
     }
 
     // 6. Post-solver velocity cap: prevent solver/constraint forces from accumulating and slinging character
@@ -3865,6 +3909,7 @@ export function stepStickmanPhysics(
     // Rule B + Roof Catch: Upward jump where hands/upper reach meet window inner floor OR top roof underside -> HANGING
     let caughtHangSurface: WindowSurface | null = null;
     if (
+      !activeCage &&
       !input.down &&
       stickman.hangState === null &&
       stickman.hangPullUpTimer <= 0 &&
@@ -3941,6 +3986,7 @@ export function stepStickmanPhysics(
       }
     } else {
       const canStartCling =
+        !activeCage &&
         !stickman.cursorGrabbed &&
         !input.down &&
         pelvisFloorClearance > 58 &&

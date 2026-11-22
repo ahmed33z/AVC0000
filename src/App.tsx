@@ -24,6 +24,7 @@ import {
   renderDrawnCreatures,
   renderParticles,
   renderRecycleBin,
+  renderSelectionCages,
   renderStartMenu,
   renderStickman,
   renderTaskbar,
@@ -341,6 +342,8 @@ export default function App() {
             hitRecycleBin: false,
             promotedPlayer: false,
             cursorDistracted: false,
+            selectionBoxTrapped: false,
+            selectionBoxBroken: false,
             impactX: pt.x,
             impactY: pt.y,
           }
@@ -596,6 +599,7 @@ export default function App() {
         if (!sim.player.insideWindowId && !sim.player.trappedInBin && !sim.player.eliminated) {
           renderStickman(ctx, sim.player, sim.elapsed);
         }
+        renderSelectionCages(ctx, sim.world, sim.elapsed);
         renderContextMenu(ctx, sim.world);
         renderCursorEnemy(ctx, sim.cursor, focusActor);
         renderParticles(ctx, sim.particles);

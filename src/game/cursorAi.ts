@@ -681,6 +681,8 @@ export interface CursorAndCreaturesEvents {
   hitRecycleBin: boolean;
   promotedPlayer: boolean;
   cursorDistracted: boolean;
+  selectionBoxTrapped: boolean;
+  selectionBoxBroken: boolean;
   impactX: number;
   impactY: number;
 }
@@ -1370,7 +1372,42 @@ export function hitRecycleBin(
   return true;
 }
 
-export function triggerContextMenuOption(
+function damageSelectionCage(
+  world: DesktopWorld,
+  cursor: CursorEnemyState,
+  cage: DesktopWorld['selectionCages'][number],
+  kind: 'allyMelee' | 'sword' | 'insideMelee',
+  impactX: number,
+  impactY: number,
+  events: CursorAndCreaturesEvents
+): boolean {
+  if (!cage.active || cage.isDragging) return false;
+  if (kind !== 'sword' && cage.hitCooldown > 0) return false;
+
+  cage.hitCooldown = kind === 'sword' ? 0.04 : 0.2;
+  cage.hitFlash = 1;
+  cage.shakeTimer = 0.24;
+
+  if (kind === 'allyMelee') cage.allyMeleeHits += 1;
+  else if (kind === 'sword') cage.swordHits += 1;
+  else cage.insideMeleeHits += 1;
+
+  events.impactX = impactX;
+  events.impactY = impactY;
+
+  if (cage.allyMeleeHits >= 5 || cage.swordHits >= 3 || cage.insideMeleeHits >= 7) {
+    cage.active = false;
+    const idx = world.selectionCages.indexOf(cage);
+    if (idx >= 0) world.selectionCages.splice(idx, 1);
+    events.selectionBoxBroken = true;
+    addClickRipple(cursor, cage.rect.x + cage.rect.width * 0.5, cage.rect.y + cage.rect.height * 0.5, '#38BDF8');
+  } else {
+    addClickRipple(cursor, impactX, impactY, '#60A5FA');
+  }
+  return true;
+}
+
+export function executeContextMenuOption(
   world: DesktopWorld,
   optionId: ContextMenuOptionId,
   stickmen: Stickman[],
@@ -1489,6 +1526,41 @@ export function triggerContextMenuOption(
   return true;
 }
 
+export function triggerContextMenuOption(
+  world: DesktopWorld,
+  optionId: ContextMenuOptionId,
+  stickmen: Stickman[],
+  cursor: CursorEnemyState,
+  creatures: DrawnCreatureState[],
+  triggeringStickman: Stickman | null,
+  events: CursorAndCreaturesEvents,
+  immediate = false
+): boolean {
+  const cm = world.contextMenu;
+  if (!cm.isOpen) return false;
+  const itemIdx = cm.items.findIndex((it) => it.id === optionId);
+  if (itemIdx < 0) return false;
+  const item = cm.items[itemIdx];
+
+  if (immediate) {
+    return executeContextMenuOption(world, optionId, stickmen, cursor, creatures, triggeringStickman, events);
+  }
+
+  if (cm.pendingOptionId) {
+    return false;
+  }
+
+  item.hitFlash = 1;
+  cm.hoveredIndex = itemIdx;
+  cm.pendingOptionId = optionId;
+  cm.pendingTriggerStickmanId = triggeringStickman?.id ?? null;
+  cm.pendingPressDuration = 0.14;
+  cm.pendingPressTimer = 0.14;
+  events.impactX = item.rect.x + item.rect.width * 0.5;
+  events.impactY = item.rect.y + item.rect.height * 0.5;
+  return true;
+}
+
 export function stepCursorAndCreatures(
   cursor: CursorEnemyState,
   creatures: DrawnCreatureState[],
@@ -1525,6 +1597,8 @@ export function stepCursorAndCreatures(
     hitRecycleBin: false,
     promotedPlayer: false,
     cursorDistracted: false,
+    selectionBoxTrapped: false,
+    selectionBoxBroken: false,
     impactX: cursor.x,
     impactY: cursor.y,
   };
@@ -1552,6 +1626,28 @@ export function stepCursorAndCreatures(
     }
   }
   if (cursor.stunTimer > 0) cursor.stunTimer = Math.max(0, cursor.stunTimer - clampedDt);
+
+  // Execute pending visual "pressed" option on Context Menu after brief visual delay
+  if (world.contextMenu.isOpen && world.contextMenu.pendingOptionId) {
+    world.contextMenu.pendingPressTimer = Math.max(
+      0,
+      (world.contextMenu.pendingPressTimer ?? 0) - clampedDt
+    );
+    if (world.contextMenu.pendingPressTimer <= 0) {
+      const pendingOpt = world.contextMenu.pendingOptionId;
+      const pendingActor =
+        findStickmanById(stickmen, world.contextMenu.pendingTriggerStickmanId) ?? null;
+      executeContextMenuOption(world, pendingOpt, stickmen, cursor, creatures, pendingActor, events);
+      if (cursor.mode === 'binMenuNavigate' || cursor.mode === 'binRightClick') {
+        cursor.mode = 'stalk';
+        cursor.visual = 'pointer';
+        cursor.binCooldown = 6.5;
+        cursor.grabCooldown = 2.6;
+        cursor.decisionCooldown = 1.0;
+        cursor.modeTimer = 0;
+      }
+    }
+  }
 
   for (let i = cursor.ripples.length - 1; i >= 0; i--) {
     cursor.ripples[i].life += clampedDt;
@@ -1679,6 +1775,8 @@ export function stepCursorAndCreatures(
       cursor.mode === 'binRightClick' ||
       cursor.mode === 'binMenuNavigate' ||
       cursor.mode === 'distractedChase' ||
+      cursor.mode === 'distractedCarrySlam' ||
+      cursor.mode === 'distractedDrawCage' ||
       world.recycleBin.trappedCharacterId !== null;
 
     for (const s of stickmen) {
@@ -1703,14 +1801,27 @@ export function stepCursorAndCreatures(
       if (hitCount >= 3) {
         cursor.stunTimer = 1.05;
         cursor.interruptHitCount = 0;
+        // Finish any in-progress cage drag cleanly if stunned mid-drag
+        for (const cage of world.selectionCages) {
+          if (cage.active && cage.isDragging) {
+            cage.isDragging = false;
+            cage.rect = {
+              x: Math.min(cage.startX, cage.endX),
+              y: Math.min(cage.startY, cage.endY),
+              width: Math.abs(cage.endX - cage.startX),
+              height: Math.abs(cage.endY - cage.startY),
+            };
+          }
+        }
+        cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
+        cursor.modeTimer = 0;
       } else {
         cursor.stunTimer = 0.14;
-      }
-      if (world.recycleBin.trappedCharacterId || cursor.mode !== 'stalk') {
-        cursor.mode = 'distractedChase';
-        cursor.distractedTargetId = attackerId ?? player.id;
-        cursor.distractedTimer = 2.6;
-        cursor.modeTimer = 0;
+        if (world.recycleBin.trappedCharacterId || cursor.mode !== 'stalk') {
+          cursor.mode = 'distractedChase';
+          cursor.distractedTargetId = attackerId ?? player.id;
+          cursor.modeTimer = 0;
+        }
       }
       events.cursorDistracted = true;
     } else {
@@ -1725,7 +1836,7 @@ export function stepCursorAndCreatures(
     events.impactY = cursor.y;
   };
 
-  // Melee / sword swing / kick interacting directly with Open Context Menu options & Recycle Bin
+  // Melee / sword swing / kick interacting directly with Open Context Menu options, Selection Cages, & Recycle Bin
   for (const atk of attackers) {
     const attacking =
       atk.isSwingingSword || atk.isPunching || Boolean(atk.isDashing) || Boolean(atk.isHangKicking);
@@ -1737,6 +1848,33 @@ export function stepCursorAndCreatures(
       : atk.x + atk.facing * reachDist;
     const strikeY = atk.isHangKicking ? (atk.kickFootY ?? atk.y + 6) : atk.y - 6;
 
+    // Active-swing window ensures 1 melee strike = 1 Selection Box hit
+    const isFreshMeleeStrike =
+      atkStickman.attackTimer >= 0.14 ||
+      atkStickman.swordSwingTimer >= 0.16 ||
+      atkStickman.hangKickTimer >= 0.18 ||
+      (atk.isPunching && atkStickman === player && atkStickman.attackTimer === 0);
+
+    if (isFreshMeleeStrike) {
+      for (let ci = world.selectionCages.length - 1; ci >= 0; ci--) {
+        const cage = world.selectionCages[ci];
+        if (!cage.active || cage.isDragging || cage.hitCooldown > 0) continue;
+        if (atk.id === cage.targetStickmanId) {
+          damageSelectionCage(world, cursor, cage, 'insideMelee', strikeX, strikeY, events);
+          break;
+        } else {
+          const pad = atk.isSwingingSword ? 24 : 16;
+          if (
+            pointInRect(strikeX, strikeY, cage.rect, pad) ||
+            pointInRect(atk.x, atk.y, cage.rect, 12)
+          ) {
+            damageSelectionCage(world, cursor, cage, 'allyMelee', strikeX, strikeY, events);
+            break;
+          }
+        }
+      }
+    }
+
     const strikingBin =
       (world.recycleBin.trappedCharacterId !== null ||
         cursor.mode === 'binGrabApproach' ||
@@ -1745,18 +1883,13 @@ export function stepCursorAndCreatures(
         cursor.mode === 'binMenuNavigate') &&
       pointInRect(strikeX, strikeY, world.recycleBin.rect, atk.isSwingingSword ? 26 : 16);
 
-    if (world.contextMenu.isOpen && !strikingBin) {
+    if (world.contextMenu.isOpen && !world.contextMenu.pendingOptionId && !strikingBin) {
       for (const item of world.contextMenu.items) {
         if (
           pointInRect(strikeX, strikeY, item.rect, 10) ||
           pointInRect(atk.x, atk.y, item.rect, 0)
         ) {
           triggerContextMenuOption(world, item.id, stickmen, cursor, creatures, atkStickman, events);
-          if (cursor.mode === 'binMenuNavigate' || cursor.mode === 'binRightClick') {
-            cursor.mode = 'stalk';
-            cursor.visual = 'pointer';
-            cursor.decisionCooldown = 0.8;
-          }
           break;
         }
       }
@@ -1845,11 +1978,15 @@ export function stepCursorAndCreatures(
       const closedApps = world.apps.filter((a) => a.status === 'closed' || a.status === 'minimized');
       const activeCreatures = creatures.filter((c) => c.status === 'active');
       const eligibleBinVictims = stickmen.filter(
-        (s) => !s.eliminated && !s.trappedInBin && !s.cursorGrabbed
+        (s) =>
+          !s.eliminated &&
+          !s.trappedInBin &&
+          !s.cursorGrabbed &&
+          !world.selectionCages.some((c) => c.active && c.targetStickmanId === s.id)
       );
 
-      // 0. If someone is trapped in Recycle Bin and cursor is no longer distracted, return to Delete them
-      if (world.recycleBin.trappedCharacterId && (cursor.distractedTimer ?? 0) <= 0) {
+      // 0. If someone is trapped in Recycle Bin, return to Recycle them
+      if (world.recycleBin.trappedCharacterId) {
         cursor.mode = 'binRightClick';
         cursor.modeTimer = 0;
       } else if (isPlayerNearStartTrapZone(world, player) && cursor.startTrapCooldown <= 0) {
@@ -2030,6 +2167,15 @@ export function stepCursorAndCreatures(
     if (!world.contextMenu.isOpen || !world.recycleBin.trappedCharacterId) {
       cursor.mode = 'stalk';
       cursor.decisionCooldown = 0.5;
+    } else if (world.contextMenu.pendingOptionId) {
+      // Keep cursor poised over the pressed option during brief pressed feedback
+      const pendingItem = world.contextMenu.items.find((it) => it.id === world.contextMenu.pendingOptionId);
+      if (pendingItem) {
+        const tx = pendingItem.rect.x + pendingItem.rect.width * 0.42;
+        const ty = pendingItem.rect.y + pendingItem.rect.height * 0.5;
+        steerCursorToward(cursor, tx, ty, world, clampedDt, 285, 2200);
+        updateContextMenuHover(world, cursor.x, cursor.y);
+      }
     } else {
       const recycleItem = world.contextMenu.items.find((it) => it.id === 'recycle');
       if (!recycleItem) {
@@ -2048,65 +2194,195 @@ export function stepCursorAndCreatures(
           cursor.menuHoverTimer = (cursor.menuHoverTimer ?? 0) + clampedDt;
           if (cursor.menuHoverTimer >= 0.28) {
             triggerContextMenuOption(world, 'recycle', stickmen, cursor, creatures, null, events);
-            cursor.mode = 'stalk';
-            cursor.binCooldown = 6.5;
-            cursor.grabCooldown = 2.6;
-            cursor.decisionCooldown = 1.0;
-            cursor.modeTimer = 0;
           }
         }
       }
     }
   } else if (cursor.mode === 'distractedChase') {
     cursor.visual = 'pointer';
-    const target =
-      findStickmanById(stickmen, cursor.distractedTargetId) ??
-      stickmen.find((s) => !s.eliminated && !s.trappedInBin) ??
-      player;
-    if (!target || target.eliminated || (cursor.distractedTimer ?? 0) <= 0) {
-      if (world.recycleBin.trappedCharacterId) {
-        cursor.mode = 'binRightClick';
-      } else {
-        cursor.mode = 'stalk';
-      }
+    const target = findStickmanById(stickmen, cursor.distractedTargetId);
+    if (!target || target.eliminated || target.trappedInBin) {
+      cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
       cursor.modeTimer = 0;
       cursor.decisionCooldown = 0.4;
     } else {
       const tPelvis = target.points.pelvis;
-      const dist = steerCursorToward(
-        cursor,
-        tPelvis.x + Math.sin(cursor.hoverPhase * 1.6) * 44,
-        tPelvis.y - 34,
-        world,
-        clampedDt,
-        690,
-        3000
-      );
-      if (dist < 44 && cursor.grabCooldown <= 0 && cursor.modeTimer > 0.28 && !target.trappedInBin) {
-        const pushDir: -1 | 1 = tPelvis.x >= cursor.x ? 1 : -1;
-        launchStickmanWithVelocity(target, pushDir * 330, -250, clampedDt, false);
-        if (target.invulnTimer <= 0) {
-          target.hp = Math.max(0, target.hp - 10);
-          target.hurtTimer = 0.18;
-          target.hurtFlash = 0.9;
-          target.invulnTimer = 0.5;
-        }
-        cursor.grabCooldown = 1.4;
-        addClickRipple(cursor, tPelvis.x, tPelvis.y, '#EF4444');
-        events.smashedPlayer = true;
+      const dist = steerCursorToward(cursor, tPelvis.x, tPelvis.y, world, clampedDt, 760, 3600);
+      if (dist < 32 && cursor.modeTimer > 0.12 && target.dashTimer <= 0) {
+        cursor.mode = 'distractedCarrySlam';
+        cursor.visual = 'grab';
+        cursor.grabHoldTime = 0;
+        cursor.modeTimer = 0;
+        target.cursorGrabbed = true;
+        target.wallClingSide = 0;
+        target.wallClingTimer = 0;
+        target.hangState = null;
+        target.hangPullUpTimer = 0;
+        target.ledgeClimbTimer = 0;
+        target.hangKickTimer = 0;
+        target.standingSurface = null;
+        target.insideWindowId = null;
+        target.grounded = false;
+
+        const wallDir: -1 | 1 = tPelvis.x < world.width * 0.5 ? -1 : 1;
+        cursor.smashDirection = wallDir;
+        cursor.throwTargetX = wallDir === -1 ? 34 : world.width - 34;
+        cursor.throwTargetY = clamp(tPelvis.y, 185, floorY - 56);
+        addClickRipple(cursor, tPelvis.x, tPelvis.y, '#F97316');
+        events.grabbedPlayer = true;
         events.impactX = tPelvis.x;
         events.impactY = tPelvis.y;
-      } else if (
-        cursor.modeTimer > 0.9 &&
-        cursor.drawCooldown <= 0 &&
-        creatures.filter((c) => c.status === 'active').length < 1 &&
-        !creatures.some((c) => c.status === 'drawing') &&
-        world.apps.find((a) => a.id === 'paint')?.status === 'open'
-      ) {
-        cursor.mode = 'drawMoveToPaint';
-        cursor.targetAppId = 'paint';
-        cursor.distractedTimer = 0;
+      }
+    }
+  } else if (cursor.mode === 'distractedCarrySlam') {
+    cursor.visual = 'grab';
+    cursor.grabHoldTime += clampedDt;
+    const target = findStickmanById(stickmen, cursor.distractedTargetId);
+    if (!target || target.eliminated || target.trappedInBin) {
+      if (target) target.cursorGrabbed = false;
+      cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
+      cursor.visual = 'pointer';
+      cursor.modeTimer = 0;
+    } else {
+      target.cursorGrabbed = true;
+      const dist = steerCursorToward(
+        cursor,
+        cursor.throwTargetX,
+        cursor.throwTargetY,
+        world,
+        clampedDt,
+        1080,
+        6200
+      );
+
+      const grabbedPt = target.points.pelvis;
+      const pullDx = clamp(cursor.x - grabbedPt.x, -56, 56);
+      const pullDy = clamp(cursor.y - grabbedPt.y, -56, 56);
+      for (const k of Object.keys(target.points) as Array<keyof typeof target.points>) {
+        const weight = k === 'pelvis' ? 0.94 : 0.8;
+        target.points[k].x += pullDx * weight;
+        target.points[k].y += pullDy * weight;
+        target.points[k].prevX = target.points[k].x;
+        target.points[k].prevY = target.points[k].y;
+      }
+      resolveStickmanWorldNow(target, world, clampedDt);
+
+      const atWall =
+        Math.abs(target.points.pelvis.x - cursor.throwTargetX) < 22 ||
+        (dist < 26 && cursor.grabHoldTime >= 0.14) ||
+        cursor.modeTimer > 1.25;
+
+      if (atWall) {
+        target.cursorGrabbed = false;
+        const wallDir = cursor.smashDirection;
+        const cageW = 112;
+        const cageH = 114;
+        const cageX = wallDir === -1 ? 18 : world.width - 18 - cageW;
+        const cageBottom = clamp(cursor.throwTargetY + 48, 260, floorY);
+        const cageTop = Math.max(148, cageBottom - cageH);
+
+        // Hard wall slam damage & impact
+        target.squashX = 0.62;
+        target.squashY = 1.36;
+        target.hp = Math.max(0, target.hp - 16);
+        target.hurtTimer = 0.34;
+        target.hurtFlash = 1.0;
+        target.invulnTimer = 0.45;
+        events.crushedAtEdge = true;
+        events.smashedPlayer = true;
+        events.impactX = target.points.pelvis.x;
+        events.impactY = target.points.pelvis.y;
+        addClickRipple(cursor, events.impactX, events.impactY, '#EF4444');
+
+        // Position slammed player inside the upcoming Selection Box bounds
+        const centerTargetX = cageX + cageW * 0.5;
+        const centerTargetY = cageBottom - 44;
+        const shiftX = centerTargetX - target.points.pelvis.x;
+        const shiftY = centerTargetY - target.points.pelvis.y;
+        for (const k of Object.keys(target.points) as Array<keyof typeof target.points>) {
+          target.points[k].x += shiftX;
+          target.points[k].y += shiftY;
+          target.points[k].prevX = target.points[k].x;
+          target.points[k].prevY = target.points[k].y;
+        }
+
+        // Remove any prior cage for this target and start dragging translucent blue Windows Selection Box
+        for (let ci = world.selectionCages.length - 1; ci >= 0; ci--) {
+          if (world.selectionCages[ci].targetStickmanId === target.id) {
+            world.selectionCages.splice(ci, 1);
+          }
+        }
+        const startX = wallDir === -1 ? cageX : cageX + cageW;
+        const startY = cageTop;
+        const endX = wallDir === -1 ? cageX + cageW : cageX;
+        const endY = cageBottom;
+        world.selectionCages.push({
+          active: true,
+          isDragging: true,
+          targetStickmanId: target.id,
+          rect: { x: startX, y: startY, width: 4, height: 4 },
+          startX,
+          startY,
+          endX,
+          endY,
+          dragProgress: 0,
+          allyMeleeHits: 0,
+          swordHits: 0,
+          insideMeleeHits: 0,
+          hitCooldown: 0,
+          hitFlash: 0,
+          shakeTimer: 0,
+        });
+
+        cursor.x = startX;
+        cursor.y = startY;
+        cursor.vx = 0;
+        cursor.vy = 0;
+        cursor.mode = 'distractedDrawCage';
+        cursor.visual = 'pointer';
         cursor.modeTimer = 0;
+      }
+    }
+  } else if (cursor.mode === 'distractedDrawCage') {
+    cursor.visual = 'pointer';
+    const cage = world.selectionCages.find(
+      (c) => c.active && c.isDragging && c.targetStickmanId === cursor.distractedTargetId
+    );
+    if (!cage) {
+      cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
+      cursor.modeTimer = 0;
+      cursor.decisionCooldown = 0.4;
+    } else {
+      cage.dragProgress = Math.min(1, cage.dragProgress + clampedDt / 0.24);
+      const ease = 1 - Math.pow(1 - cage.dragProgress, 2);
+      const curX = cage.startX + (cage.endX - cage.startX) * ease;
+      const curY = cage.startY + (cage.endY - cage.startY) * ease;
+      cage.rect = {
+        x: Math.min(cage.startX, curX),
+        y: Math.min(cage.startY, curY),
+        width: Math.max(4, Math.abs(curX - cage.startX)),
+        height: Math.max(4, Math.abs(curY - cage.startY)),
+      };
+      cursor.x = curX;
+      cursor.y = curY;
+
+      if (cage.dragProgress >= 1) {
+        cage.isDragging = false;
+        cage.rect = {
+          x: Math.min(cage.startX, cage.endX),
+          y: Math.min(cage.startY, cage.endY),
+          width: Math.abs(cage.endX - cage.startX),
+          height: Math.abs(cage.endY - cage.startY),
+        };
+        events.selectionBoxTrapped = true;
+        events.impactX = cage.endX;
+        events.impactY = cage.endY;
+        addClickRipple(cursor, cage.endX, cage.endY, '#38BDF8');
+
+        // Remember trapped player in Recycle Bin and return immediately to complete Recycle elimination
+        cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
+        cursor.modeTimer = 0;
+        cursor.decisionCooldown = 0.5;
       }
     }
   } else if (cursor.mode === 'openStartTrap') {
@@ -2887,12 +3163,45 @@ export function stepCursorAndCreatures(
       }
 
       // Update menu hover strictly to cursor position (never pre-highlight!)
-      if (world.contextMenu.isOpen) {
+      if (world.contextMenu.isOpen && !world.contextMenu.pendingOptionId) {
         updateContextMenuHover(world, cursor.x, cursor.y);
       }
 
-      // Thrown sword (both Grab/Throw and Attack, even after bouncing!) touching open right-click Context Menu options triggers that option immediately
-      if (sw.thrownByPlayer && world.contextMenu.isOpen && (sw.hitCooldown ?? 0) <= 0) {
+      // Thrown sword hitting an active Selection Box cage counts toward the 3-sword break limit
+      if (sw.thrownByPlayer && (sw.hitCooldown ?? 0) <= 0) {
+        const dirSign = sw.vx >= 0 ? 1 : -1;
+        const tipX = sw.x + dirSign * (sw.length * 0.4);
+        for (let ci = world.selectionCages.length - 1; ci >= 0; ci--) {
+          const cage = world.selectionCages[ci];
+          if (!cage.active || cage.isDragging) continue;
+          if (pointInRect(sw.x, sw.y, cage.rect, 6) || pointInRect(tipX, sw.y, cage.rect, 6)) {
+            damageSelectionCage(world, cursor, cage, 'sword', sw.x, sw.y, events);
+            sw.hitCooldown = 0.24;
+            const bounces = sw.bounceCount ?? 0;
+            sw.vx = -(sw.vx >= 0 ? 1 : -1) * Math.max(120, Math.abs(sw.vx) * 0.42);
+            sw.vy = -105;
+            sw.bounceCount = bounces + 1;
+            sw.hasBounced = true;
+            break;
+          }
+        }
+      }
+
+      // Exception during Recycle Bin elimination: when someone is trapped in Recycle Bin and its menu is open,
+      // thrown swords ignore/pass through the context menu so they hit the AI cursor or Recycle Bin directly.
+      const isBinEliminationMenuOpen =
+        world.contextMenu.isOpen &&
+        world.contextMenu.targetKind === 'recycleBin' &&
+        world.recycleBin.trappedCharacterId !== null;
+
+      // Thrown sword touching open Context Menu (outside Recycle Bin elimination exception) shows pressed feedback & triggers option
+      if (
+        sw.thrownByPlayer &&
+        world.contextMenu.isOpen &&
+        !isBinEliminationMenuOpen &&
+        !world.contextMenu.pendingOptionId &&
+        (sw.hitCooldown ?? 0) <= 0
+      ) {
         const dirSign = sw.vx >= 0 ? 1 : -1;
         const tipX = sw.x + dirSign * (sw.length * 0.4);
         for (const item of world.contextMenu.items) {
@@ -2909,12 +3218,7 @@ export function stepCursorAndCreatures(
               swordUser,
               events
             );
-            if (cursor.mode === 'binMenuNavigate' || cursor.mode === 'binRightClick') {
-              cursor.mode = 'stalk';
-              cursor.visual = 'pointer';
-              cursor.decisionCooldown = 0.8;
-            }
-            sw.hitCooldown = 0.2;
+            sw.hitCooldown = 0.24;
             break;
           }
         }

@@ -175,10 +175,18 @@ test('Recycle Bin capture -> right-click -> hover Recycle (NOT Delete) eliminate
       hitRecycleBin: false,
       promotedPlayer: false,
       cursorDistracted: false,
+      selectionBoxTrapped: false,
+      selectionBoxBroken: false,
       impactX: 0,
       impactY: 0,
     }
   );
+  // Step 12 frames (~0.2s) for brief pressed visual state (0.14s) to finish and execute 'delete'
+  for (let i = 0; i < 12; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'red', raw, controls, true, false);
+    if (!sim.world.contextMenu.isOpen) break;
+  }
+  assert.equal(sim.world.contextMenu.lastTriggeredId, 'delete');
   assert.equal(sim.player.eliminated, false, 'Clicking Delete on bin must NOT eliminate trapped player');
   assert.equal(sim.player.trappedInBin, true);
 
@@ -411,7 +419,7 @@ test('Hitting the Recycle Bin interrupts Cursor into bounded counter-action, sup
   }
   assert.ok(cursor.stunTimer >= 0.8, `3rd interruption hit applies brief stun (stunTimer=${cursor.stunTimer})`);
 
-  // Let stun & bounded counter-action play out: cursor chases/returns to binRightClick to delete orange
+  // Let 3-hit stun finish: cursor returns to binRightClick to delete trapped player
   red.attackTimer = 0;
   for (let t = 0; t < 260; t++) {
     stepCursorAndCreatures(cursor, [], world, red, FIXED_PHYSICS_DT, false, [], red, undefined, [orange, red]);
@@ -419,7 +427,304 @@ test('Hitting the Recycle Bin interrupts Cursor into bounded counter-action, sup
   }
   assert.ok(
     cursor.mode === 'binRightClick' || cursor.mode === 'binMenuNavigate',
-    `Cursor returns to finish deleting trapped player after bounded counter-action (mode=${cursor.mode})`
+    `Cursor returns to finish deleting trapped player after 3-hit stun (mode=${cursor.mode})`
   );
+});
+
+test('Context menu shows brief pressed state before executing, and thrown swords pass through open bin menu during elimination', () => {
+  const sim = createSimulationState(1420, 780);
+  const raw = createRawInputSnapshot();
+  const controls = cloneDefaultControls();
+
+  // 1. Pressed state timing check on desktop context menu
+  openContextMenu(sim.world, 460, 420, 'desktop', null);
+  const res = triggerContextMenuOption(
+    sim.world,
+    'promote',
+    [sim.player, sim.redPlayer, sim.partner],
+    sim.cursor,
+    sim.creatures,
+    sim.player,
+    {
+      grabbedPlayer: false,
+      threwPlayer: false,
+      openedAppId: null,
+      toggledStartMenu: false,
+      smashedPlayer: false,
+      crushedAtEdge: false,
+      startedDrawing: false,
+      completedStep: false,
+      awakenedCreature: false,
+      interruptedDrawing: false,
+      creatureHitPlayer: false,
+      creatureDispelled: false,
+      playerHitCreature: false,
+      pickedUpSword: false,
+      threwSword: false,
+      capturedInBin: false,
+      openedContextMenu: false,
+      menuOptionTriggered: null,
+      deletedPlayer: false,
+      rescuedPlayer: false,
+      hitRecycleBin: false,
+      promotedPlayer: false,
+      cursorDistracted: false,
+      selectionBoxTrapped: false,
+      selectionBoxBroken: false,
+      impactX: 0,
+      impactY: 0,
+    }
+  );
+  assert.equal(res, true);
+  assert.equal(sim.world.contextMenu.isOpen, true, 'Menu stays open briefly during pressed visual feedback');
+  assert.equal(sim.world.contextMenu.pendingOptionId, 'promote');
+  assert.equal(sim.player.superPowerTimer, 0, 'Action executes after pressed feedback completes');
+
+  for (let i = 0; i < 4; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', raw, controls, true, false);
+  }
+  assert.equal(sim.world.contextMenu.pendingOptionId, 'promote', 'Still in pressed state before ~0.14s');
+
+  for (let i = 0; i < 10; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', raw, controls, true, false);
+    if (!sim.world.contextMenu.isOpen) break;
+  }
+  assert.equal(sim.world.contextMenu.isOpen, false, 'Menu closes right after pressed state executes');
+  assert.equal(sim.world.contextMenu.lastTriggeredId, 'promote');
+  assert.ok(sim.player.superPowerTimer > 5, 'Super power granted after pressed visual delay');
+
+  // 2. Thrown sword passes through open Recycle Bin elimination menu and hits Recycle Bin directly as 1 interruption hit
+  sim.player.trappedInBin = true;
+  sim.world.recycleBin.trappedCharacterId = 'orange';
+  openContextMenu(
+    sim.world,
+    sim.world.recycleBin.rect.x + sim.world.recycleBin.rect.width + 6,
+    sim.world.recycleBin.rect.y + 8,
+    'recycleBin',
+    'orange'
+  );
+  sim.cursor.mode = 'binMenuNavigate';
+  sim.cursor.x = 700;
+  sim.cursor.y = 300;
+  const targetItem = sim.world.contextMenu.items[0];
+  sim.cursor.droppedSwords.push({
+    id: 999,
+    x: targetItem.rect.x - 10,
+    y: targetItem.rect.y + targetItem.rect.height * 0.5,
+    vx: 620,
+    vy: 0,
+    angle: 0,
+    length: 44,
+    grounded: false,
+    glowPhase: 0,
+    thrownByPlayer: true,
+    hitCooldown: 0,
+  });
+
+  // Aim sword straight across the open menu toward the Recycle Bin on the left or place menu between sword and bin:
+  sim.cursor.droppedSwords[0].x = sim.world.recycleBin.rect.x + sim.world.recycleBin.rect.width + 120;
+  sim.cursor.droppedSwords[0].vx = -900;
+  sim.cursor.droppedSwords[0].y = sim.world.recycleBin.rect.y + sim.world.recycleBin.rect.height * 0.5;
+
+  let hitBin = false;
+  let distracted = false;
+  for (let i = 0; i < 20; i++) {
+    const ev = stepCursorAndCreatures(
+      sim.cursor,
+      sim.creatures,
+      sim.world,
+      sim.redPlayer,
+      FIXED_PHYSICS_DT,
+      false,
+      [],
+      sim.redPlayer,
+      undefined,
+      [sim.player, sim.redPlayer, sim.partner]
+    );
+    if (ev.hitRecycleBin) hitBin = true;
+    if (ev.cursorDistracted) distracted = true;
+    if (hitBin) break;
+  }
+  assert.equal(sim.world.contextMenu.lastTriggeredId, 'promote', 'Thrown sword ignored/passed through open bin menu without triggering any menu item');
+  assert.equal(hitBin, true, 'Thrown sword hit Recycle Bin directly');
+  assert.equal(distracted, true, 'Hitting Recycle Bin with sword interrupted Cursor');
+  assert.equal(sim.cursor.mode, 'distractedChase');
+});
+
+test('Cursor chases without timeout, wall-slams, locks player in Selection Box, and all 3 break conditions free them', () => {
+  const world = createDesktopWorld(1420, 780);
+  const orange = createStickman('player', 120, world.height - world.taskbarHeight);
+  const red = createStickman('red', 1250, world.height - world.taskbarHeight);
+  const cursor = createCursorEnemy(world.width, world.height);
+
+  // Start distractedChase far away & confirm NO timeout expires chase even after 4 seconds
+  cursor.mode = 'distractedChase';
+  cursor.distractedTargetId = 'red';
+  cursor.x = 120;
+  cursor.y = 200;
+
+  for (let f = 0; f < 240; f++) {
+    // Keep Red running slightly ahead to delay grab > 3.5s
+    if (Math.hypot(cursor.x - red.points.pelvis.x, cursor.y - red.points.pelvis.y) < 120) {
+      const jumpX = red.points.pelvis.x > 700 ? 180 : 1240;
+      const dx = jumpX - red.points.pelvis.x;
+      for (const k of Object.keys(red.points) as Array<keyof typeof red.points>) {
+        red.points[k].x += dx;
+        red.points[k].prevX = red.points[k].x;
+      }
+    }
+    stepCursorAndCreatures(cursor, [], world, red, FIXED_PHYSICS_DT, false, [], red, undefined, [orange, red]);
+    assert.notEqual(cursor.mode, 'drawMoveToPaint', 'Cursor never draws enemy during interruption');
+  }
+  assert.equal(cursor.mode, 'distractedChase', 'Chase does not expire on a timer before grabbing');
+
+  // Now let Cursor catch Red -> wall slam -> Selection Box cage -> returns to stalk/binRightClick
+  const initHp = red.hp;
+  let sawCarrySlam = false;
+  let sawDrawCage = false;
+  let sawTrapped = false;
+  for (let f = 0; f < 240; f++) {
+    const ev = stepCursorAndCreatures(cursor, [], world, red, FIXED_PHYSICS_DT, false, [], red, undefined, [orange, red]);
+    const currentMode: string = cursor.mode;
+    if (currentMode === 'distractedCarrySlam') sawCarrySlam = true;
+    if (currentMode === 'distractedDrawCage') sawDrawCage = true;
+    if (ev.selectionBoxTrapped) {
+      sawTrapped = true;
+      break;
+    }
+  }
+  assert.equal(sawCarrySlam, true, 'Cursor grabbed and carried Red to wall');
+  assert.equal(sawDrawCage, true, 'Cursor dragged translucent blue Selection Box around Red');
+  assert.equal(sawTrapped, true, 'Selection Box locked around Red');
+  assert.ok(red.hp < initHp, 'Wall slam dealt impact damage');
+  assert.equal(world.selectionCages.length, 1);
+
+  // Verify caged player cannot escape Selection Box via movement/jump/dash
+  const cage = world.selectionCages[0];
+  const sim = createSimulationState(1420, 780);
+  sim.world.selectionCages.push({ ...cage, targetStickmanId: 'red', rect: { ...cage.rect } });
+  const simCage = sim.world.selectionCages[0];
+  const shiftX = simCage.rect.x + simCage.rect.width * 0.5 - sim.redPlayer.points.pelvis.x;
+  const shiftY = simCage.rect.y + simCage.rect.height - 40 - sim.redPlayer.points.pelvis.y;
+  for (const k of Object.keys(sim.redPlayer.points) as Array<keyof typeof sim.redPlayer.points>) {
+    sim.redPlayer.points[k].x += shiftX;
+    sim.redPlayer.points[k].prevX = sim.redPlayer.points[k].x;
+    sim.redPlayer.points[k].y += shiftY;
+    sim.redPlayer.points[k].prevY = sim.redPlayer.points[k].y;
+  }
+  const raw = createRawInputSnapshot();
+  const controls = cloneDefaultControls();
+  raw.keysHeld.add('ArrowRight');
+  raw.keysHeld.add('ArrowUp');
+  for (let f = 0; f < 40; f++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'red', raw, controls, true, false);
+  }
+  assert.ok(
+    sim.redPlayer.points.pelvis.x >= simCage.rect.x &&
+      sim.redPlayer.points.pelvis.x <= simCage.rect.x + simCage.rect.width &&
+      sim.redPlayer.points.pelvis.y >= simCage.rect.y &&
+      sim.redPlayer.points.pelvis.y <= simCage.rect.y + simCage.rect.height,
+    'Trapped player remains strictly confined inside Selection Box bounds'
+  );
+
+  // Helper to spawn a fresh Selection Box around Red for each of the 3 break conditions
+  const resetFreshCage = () => {
+    world.selectionCages = [
+      {
+        active: true,
+        isDragging: false,
+        targetStickmanId: 'red',
+        rect: { x: 400, y: world.height - world.taskbarHeight - 114, width: 112, height: 114 },
+        startX: 400,
+        startY: world.height - world.taskbarHeight - 114,
+        endX: 512,
+        endY: world.height - world.taskbarHeight,
+        dragProgress: 1,
+        allyMeleeHits: 0,
+        swordHits: 0,
+        insideMeleeHits: 0,
+        hitCooldown: 0,
+        hitFlash: 0,
+        shakeTimer: 0,
+      },
+    ];
+    for (const k of Object.keys(red.points) as Array<keyof typeof red.points>) {
+      red.points[k].x = 456;
+      red.points[k].prevX = 456;
+      red.points[k].y = world.height - world.taskbarHeight - 44;
+      red.points[k].prevY = red.points[k].y;
+    }
+    for (const k of Object.keys(orange.points) as Array<keyof typeof orange.points>) {
+      orange.points[k].x = 382;
+      orange.points[k].prevX = 382;
+      orange.points[k].y = world.height - world.taskbarHeight - 44;
+      orange.points[k].prevY = orange.points[k].y;
+    }
+    orange.attackTimer = 0;
+    red.attackTimer = 0;
+    cursor.mode = 'stalk';
+    cursor.droppedSwords = [];
+  };
+
+  // Condition 1: Outside ally hits box 5 times
+  resetFreshCage();
+  orange.facing = 1;
+  for (let h = 1; h <= 5; h++) {
+    world.selectionCages[0].hitCooldown = 0;
+    orange.attackTimer = 0.24;
+    const ev = stepCursorAndCreatures(cursor, [], world, orange, FIXED_PHYSICS_DT, false, [], orange, undefined, [orange, red]);
+    if (h < 5) {
+      assert.equal(ev.selectionBoxBroken, false, `Box remains intact on ally hit ${h}/5`);
+      assert.equal(world.selectionCages.length, 1);
+    } else {
+      assert.equal(ev.selectionBoxBroken, true, 'Box shatters on 5th outside ally hit');
+      assert.equal(world.selectionCages.length, 0);
+    }
+  }
+
+  // Condition 2: 3 thrown swords hit the box
+  resetFreshCage();
+  for (let s = 1; s <= 3; s++) {
+    world.selectionCages[0].hitCooldown = 0;
+    cursor.droppedSwords = [
+      {
+        id: 500 + s,
+        x: 396,
+        y: world.height - world.taskbarHeight - 60,
+        vx: 720,
+        vy: 0,
+        angle: 0,
+        length: 44,
+        grounded: false,
+        glowPhase: 0,
+        thrownByPlayer: true,
+        hitCooldown: 0,
+      },
+    ];
+    const ev = stepCursorAndCreatures(cursor, [], world, orange, FIXED_PHYSICS_DT, false, [], orange, undefined, [orange, red]);
+    if (s < 3) {
+      assert.equal(ev.selectionBoxBroken, false, `Box remains intact on thrown sword ${s}/3`);
+      assert.equal(world.selectionCages.length, 1);
+    } else {
+      assert.equal(ev.selectionBoxBroken, true, 'Box shatters on 3rd thrown sword hit');
+      assert.equal(world.selectionCages.length, 0);
+    }
+  }
+
+  // Condition 3: Trapped player inside hits box 7 times
+  resetFreshCage();
+  red.facing = 1;
+  for (let i = 1; i <= 7; i++) {
+    world.selectionCages[0].hitCooldown = 0;
+    red.attackTimer = 0.24;
+    const ev = stepCursorAndCreatures(cursor, [], world, red, FIXED_PHYSICS_DT, false, [], red, undefined, [orange, red]);
+    if (i < 7) {
+      assert.equal(ev.selectionBoxBroken, false, `Box remains intact on trapped player inside hit ${i}/7`);
+      assert.equal(world.selectionCages.length, 1);
+    } else {
+      assert.equal(ev.selectionBoxBroken, true, 'Box shatters on 7th trapped player melee hit from inside');
+      assert.equal(world.selectionCages.length, 0);
+    }
+  }
 });
 

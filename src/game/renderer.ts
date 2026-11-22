@@ -603,10 +603,36 @@ export function renderTaskbar(
   const langRect = world.systemMetrics.languageIconRect;
   const dateRect = world.systemMetrics.dateIconRect;
 
-  const cpuVal = Math.round(world.systemMetrics.cpuUsage);
-  const tempVal = Math.round(world.systemMetrics.temperatureC);
-  const cpuColor = cpuVal >= 75 ? '#EF4444' : cpuVal >= 50 ? '#FBBF24' : '#38BDF8';
-  const tempColor = tempVal >= 78 ? '#EF4444' : tempVal >= 60 ? '#FB923C' : '#34D399';
+  const cpuVal = Math.max(0, Math.min(100, world.systemMetrics.cpuUsage));
+  const tempVal = Math.max(30, Math.min(100, world.systemMetrics.temperatureC));
+  const cpuPct = Math.max(0.08, Math.min(1, cpuVal / 100));
+  const tempPct = Math.max(0.08, Math.min(1, (tempVal - 30) / 70));
+
+  const getMetricLoadColor = (t: number): string => {
+    const clamped = Math.max(0, Math.min(1, t));
+    const stops: Array<[number, [number, number, number]]> = [
+      [0.0, [56, 189, 248]],   // cool blue #38BDF8
+      [0.35, [52, 211, 153]],  // emerald green #34D399
+      [0.62, [250, 204, 21]],  // yellow #FACC15
+      [0.82, [251, 146, 60]],  // orange #FB923C
+      [1.0, [239, 68, 68]],    // red #EF4444
+    ];
+    for (let i = 0; i < stops.length - 1; i++) {
+      const [t0, c0] = stops[i];
+      const [t1, c1] = stops[i + 1];
+      if (clamped <= t1) {
+        const u = (clamped - t0) / Math.max(0.0001, t1 - t0);
+        const r = Math.round(c0[0] + (c1[0] - c0[0]) * u);
+        const g = Math.round(c0[1] + (c1[1] - c0[1]) * u);
+        const b = Math.round(c0[2] + (c1[2] - c0[2]) * u);
+        return `rgb(${r}, ${g}, ${b})`;
+      }
+    }
+    return 'rgb(239, 68, 68)';
+  };
+
+  const cpuColor = getMetricLoadColor(cpuPct);
+  const tempColor = getMetricLoadColor(tempPct);
 
   const activeTrayRects = [
     cpuRect,
@@ -633,44 +659,85 @@ export function renderTaskbar(
   }
 
   if (cpuRect.width > 12) {
-    // Compact CPU microchip icon (no surrounding tray box)
-    const cx = cpuRect.x + 2;
-    const cy = cpuRect.y + cpuRect.height * 0.5 - 5;
-    ctx.strokeStyle = cpuColor;
-    ctx.lineWidth = 1.4;
-    ctx.strokeRect(cx, cy, 9, 9);
-    ctx.fillStyle = cpuColor;
-    ctx.fillRect(cx + 2.5, cy + 2.5, 4, 4);
-    ctx.fillRect(cx + 1.5, cy - 2, 1.5, 2);
-    ctx.fillRect(cx + 6, cy - 2, 1.5, 2);
-    ctx.fillRect(cx + 1.5, cy + 9, 1.5, 2);
-    ctx.fillRect(cx + 6, cy + 9, 1.5, 2);
+    // Dynamic icon-only CPU microchip indicator (no numbers, no surrounding tray box)
+    const size = 13;
+    const cx = cpuRect.x + (cpuRect.width - size) * 0.5;
+    const cy = cpuRect.y + (cpuRect.height - size) * 0.5;
 
-    ctx.fillStyle = '#E2E8F0';
-    ctx.font = '600 10.5px "JetBrains Mono", monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText(`${cpuVal}%`, cpuRect.x + cpuRect.width - 1, cpuRect.y + cpuRect.height * 0.5 + 3.5);
+    // Chip pins on all 4 sides
+    ctx.fillStyle = 'rgba(203, 213, 225, 0.72)';
+    for (const pOff of [2.5, 6, 9.5]) {
+      ctx.fillRect(cx + pOff, cy - 2.5, 1.4, 2.5);
+      ctx.fillRect(cx + pOff, cy + size, 1.4, 2.5);
+      ctx.fillRect(cx - 2.5, cy + pOff, 2.5, 1.4);
+      ctx.fillRect(cx + size, cy + pOff, 2.5, 1.4);
+    }
+
+    // Chip outer die + dark recessed interior
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(cx, cy, size, size);
+    ctx.strokeStyle = '#94A3B8';
+    ctx.lineWidth = 1.25;
+    ctx.strokeRect(cx, cy, size, size);
+
+    // Dynamic internal load bar rising from bottom of chip die
+    const innerPad = 2.2;
+    const innerW = size - innerPad * 2;
+    const innerH = size - innerPad * 2;
+    const fillH = Math.max(1.5, innerH * cpuPct);
+    ctx.fillStyle = cpuColor;
+    ctx.fillRect(cx + innerPad, cy + innerPad + (innerH - fillH), innerW, fillH);
+
+    // Subtle chip core outline over dynamic fill
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.35)';
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(cx + innerPad, cy + innerPad, innerW, innerH);
   }
 
   if (tempRect.width > 12) {
-    // Compact thermometer icon (no surrounding tray box)
-    const tx = tempRect.x + 5;
-    const ty = tempRect.y + tempRect.height * 0.5 - 6;
-    ctx.strokeStyle = tempColor;
-    ctx.lineWidth = 1.5;
+    // Dynamic icon-only Thermometer indicator (no numbers, no surrounding tray box)
+    const tx = tempRect.x + tempRect.width * 0.5;
+    const topY = tempRect.y + tempRect.height * 0.5 - 8.5;
+    const bulbY = topY + 13.5;
+    const bulbR = 3.6;
+    const tubeW = 3.8;
+    const tubeH = 12.2;
+
+    // Glass tube & bulb interior backdrop
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(tx - tubeW * 0.5, topY, tubeW, tubeH);
     ctx.beginPath();
-    ctx.moveTo(tx, ty);
-    ctx.lineTo(tx, ty + 8);
-    ctx.stroke();
-    ctx.fillStyle = tempColor;
-    ctx.beginPath();
-    ctx.arc(tx, ty + 10, 2.8, 0, Math.PI * 2);
+    ctx.arc(tx, bulbY, bulbR, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = '#E2E8F0';
-    ctx.font = '600 10.5px "JetBrains Mono", monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText(`${tempVal}°C`, tempRect.x + tempRect.width - 1, tempRect.y + tempRect.height * 0.5 + 3.5);
+    // Dynamic rising liquid column inside thermometer stem + bulb
+    const maxColH = tubeH - 1.5;
+    const colH = Math.max(1.5, maxColH * tempPct);
+    ctx.fillStyle = tempColor;
+    ctx.fillRect(tx - (tubeW - 1.4) * 0.5, topY + 1.5 + (maxColH - colH), tubeW - 1.4, colH + 1);
+    ctx.beginPath();
+    ctx.arc(tx, bulbY, bulbR - 0.9, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Crisp outer glass thermometer outline
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.arc(tx, topY + 1.5, tubeW * 0.5, Math.PI, 0);
+    ctx.lineTo(tx + tubeW * 0.5, bulbY - 2.3);
+    ctx.arc(tx, bulbY, bulbR, -Math.PI * 0.32, Math.PI * 1.32);
+    ctx.lineTo(tx - tubeW * 0.5, topY + 1.5);
+    ctx.stroke();
+
+    // Tiny graduation tick marks
+    ctx.strokeStyle = 'rgba(203, 213, 225, 0.55)';
+    ctx.lineWidth = 0.9;
+    for (const tickOff of [3.5, 6.5, 9.5]) {
+      ctx.beginPath();
+      ctx.moveTo(tx + tubeW * 0.5 + 1.2, topY + tickOff);
+      ctx.lineTo(tx + tubeW * 0.5 + 3.2, topY + tickOff);
+      ctx.stroke();
+    }
   }
 
   // Antivirus Shield Icon (no surrounding box)
@@ -1012,11 +1079,29 @@ export function renderContextMenu(
       }
     }
 
-    // Highlight strictly ONLY the item currently under the cursor (never pre-highlight!)
+    // Highlight strictly ONLY the item currently under the cursor or actively pressed
+    const isPressed = cm.pendingOptionId === item.id;
     const isHovered = i === cm.hoveredIndex;
     const isFlashing = item.hitFlash > 0.1;
 
-    if (isFlashing) {
+    if (isPressed) {
+      // Distinct brief Windows sharp-edged "pressed" state
+      ctx.fillStyle = '#005A9E';
+      ctx.fillRect(r.x, r.y, r.width, r.height);
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(r.x + 0.5, r.y + r.height - 0.5);
+      ctx.lineTo(r.x + 0.5, r.y + 0.5);
+      ctx.lineTo(r.x + r.width - 0.5, r.y + 0.5);
+      ctx.stroke();
+      ctx.strokeStyle = '#BAE6FD';
+      ctx.beginPath();
+      ctx.moveTo(r.x + r.width - 0.5, r.y + 0.5);
+      ctx.lineTo(r.x + r.width - 0.5, r.y + r.height - 0.5);
+      ctx.lineTo(r.x + 0.5, r.y + r.height - 0.5);
+      ctx.stroke();
+    } else if (isFlashing) {
       ctx.fillStyle = '#FACC15';
       ctx.fillRect(r.x, r.y, r.width, r.height);
     } else if (isHovered) {
@@ -1028,16 +1113,77 @@ export function renderContextMenu(
       ? 'italic 12px "Segoe UI", system-ui, sans-serif'
       : '500 12.5px "Segoe UI", system-ui, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillStyle = isFlashing
-      ? '#0F172A'
-      : isHovered
-        ? '#FFFFFF'
-        : item.isEmptySlot
-          ? '#94A3B8'
-          : '#0F172A';
-    ctx.fillText(item.label, r.x + 12, r.y + r.height * 0.5 + 4);
+    ctx.fillStyle = isPressed
+      ? '#FFFFFF'
+      : isFlashing
+        ? '#0F172A'
+        : isHovered
+          ? '#FFFFFF'
+          : item.isEmptySlot
+            ? '#94A3B8'
+            : '#0F172A';
+    ctx.fillText(
+      item.label,
+      r.x + (isPressed ? 13 : 12),
+      r.y + r.height * 0.5 + (isPressed ? 5 : 4)
+    );
   }
 
+  ctx.restore();
+}
+
+export function renderSelectionCages(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld,
+  time: number
+): void {
+  if (!world.selectionCages || world.selectionCages.length === 0) return;
+
+  ctx.save();
+  for (const cage of world.selectionCages) {
+    if (!cage.active && !cage.isDragging) continue;
+    const r = cage.rect;
+    if (r.width <= 1 || r.height <= 1) continue;
+
+    const shakeX =
+      cage.shakeTimer > 0 ? Math.sin(time * 75) * 2.5 * Math.min(1, cage.shakeTimer * 4) : 0;
+    const shakeY =
+      cage.shakeTimer > 0 ? Math.cos(time * 60) * 1.6 * Math.min(1, cage.shakeTimer * 4) : 0;
+    const cx = r.x + shakeX;
+    const cy = r.y + shakeY;
+    const flashing = cage.hitFlash > 0.1;
+
+    // Classic translucent blue Windows desktop selection marquee box
+    ctx.fillStyle = flashing
+      ? 'rgba(56, 189, 248, 0.34)'
+      : 'rgba(0, 120, 215, 0.22)';
+    ctx.fillRect(cx, cy, r.width, r.height);
+
+    ctx.strokeStyle = flashing ? '#FACC15' : '#38BDF8';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(cx, cy, r.width, r.height);
+
+    if (!cage.isDragging) {
+      // Crisp corner handles once box finishes locking around the player
+      const hSize = 4;
+      ctx.fillStyle = '#E0F2FE';
+      ctx.fillRect(cx - hSize * 0.5, cy - hSize * 0.5, hSize, hSize);
+      ctx.fillRect(cx + r.width - hSize * 0.5, cy - hSize * 0.5, hSize, hSize);
+      ctx.fillRect(cx - hSize * 0.5, cy + r.height - hSize * 0.5, hSize, hSize);
+      ctx.fillRect(cx + r.width - hSize * 0.5, cy + r.height - hSize * 0.5, hSize, hSize);
+
+      // Subtle top-border damage progress strip (no text clutter)
+      const dmgFrac = Math.max(
+        cage.allyMeleeHits / 5,
+        cage.swordHits / 3,
+        cage.insideMeleeHits / 7
+      );
+      if (dmgFrac > 0) {
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.9)';
+        ctx.fillRect(cx + 1, cy + 1, Math.max(2, (r.width - 2) * Math.min(1, dmgFrac)), 2.5);
+      }
+    }
+  }
   ctx.restore();
 }
 

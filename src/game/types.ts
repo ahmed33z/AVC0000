@@ -332,6 +332,28 @@ export interface ContextMenuState {
   autoCloseTimer: number;
   lastTriggeredId: ContextMenuOptionId | null;
   lastTriggeredFlash: number;
+  pendingOptionId?: ContextMenuOptionId | null;
+  pendingTriggerStickmanId?: 'player' | 'red' | 'partner' | null;
+  pendingPressTimer?: number;
+  pendingPressDuration?: number;
+}
+
+export interface SelectionCageState {
+  active: boolean;
+  isDragging: boolean;
+  targetStickmanId: 'player' | 'red' | 'partner';
+  rect: Rect;
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  dragProgress: number;
+  allyMeleeHits: number;
+  swordHits: number;
+  insideMeleeHits: number;
+  hitCooldown: number;
+  hitFlash: number;
+  shakeTimer: number;
 }
 
 export interface RecycleBinState {
@@ -354,6 +376,7 @@ export interface DesktopWorld {
   systemMetrics: SystemMetricsState;
   contextMenu: ContextMenuState;
   recycleBin: RecycleBinState;
+  selectionCages: SelectionCageState[];
   openCount: number;
   closedCount: number;
 }
@@ -412,6 +435,8 @@ export type CursorActionMode =
   | 'binRightClick'
   | 'binMenuNavigate'
   | 'distractedChase'
+  | 'distractedCarrySlam'
+  | 'distractedDrawCage'
   | 'openStartTrap'
   | 'openWindow'
   | 'windowGrab'

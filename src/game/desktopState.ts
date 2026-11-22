@@ -215,6 +215,10 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       autoCloseTimer: 0,
       lastTriggeredId: null,
       lastTriggeredFlash: 0,
+      pendingOptionId: null,
+      pendingTriggerStickmanId: null,
+      pendingPressTimer: 0,
+      pendingPressDuration: 0.14,
     },
     recycleBin: {
       rect: { x: 24, y: 82, width: 58, height: 64 },
@@ -226,6 +230,7 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       hitFlash: 0,
       ejectAnimTimer: 0,
     },
+    selectionCages: [],
   };
 
   layoutDesktopWorld(world, width, height);
@@ -326,8 +331,8 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
   const langW = compact ? 22 : 24;
   const wifiW = compact ? 20 : 22;
   const shieldW = compact ? 20 : 22;
-  const tempW = compact ? 42 : 50;
-  const cpuW = compact ? 40 : 48;
+  const tempW = compact ? 20 : 22;
+  const cpuW = compact ? 22 : 24;
 
   const dateX = width - clockReserve - dateW - (compact ? 6 : 8);
   const langX = dateX - langW - trayGap;
@@ -343,7 +348,7 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
   world.systemMetrics.tempIconRect = { x: tempX, y: iconY, width: tempW, height: iconH };
   world.systemMetrics.cpuIconRect = { x: cpuX, y: iconY, width: cpuW, height: iconH };
 
-  const trayReserve = Math.max(compact ? 266 : 348, width - cpuX + 10);
+  const trayReserve = Math.max(compact ? 226 : 292, width - cpuX + 10);
   const availableW = Math.max(150, width - (startX + startSize + 14) - trayReserve);
   const gap = compact ? 5 : 10;
   const slotW = clamp(
@@ -444,6 +449,10 @@ export function openContextMenu(
     autoCloseTimer: 7.5,
     lastTriggeredId: world.contextMenu.lastTriggeredId,
     lastTriggeredFlash: world.contextMenu.lastTriggeredFlash,
+    pendingOptionId: null,
+    pendingTriggerStickmanId: null,
+    pendingPressTimer: 0,
+    pendingPressDuration: 0.14,
   };
 }
 
@@ -451,6 +460,9 @@ export function closeContextMenu(world: DesktopWorld): void {
   world.contextMenu.isOpen = false;
   world.contextMenu.hoveredIndex = -1;
   world.contextMenu.autoCloseTimer = 0;
+  world.contextMenu.pendingOptionId = null;
+  world.contextMenu.pendingTriggerStickmanId = null;
+  world.contextMenu.pendingPressTimer = 0;
 }
 
 export function updateContextMenuHover(
@@ -781,11 +793,23 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
   for (const item of cm.items) {
     if (item.hitFlash > 0) item.hitFlash = Math.max(0, item.hitFlash - dt * 4);
   }
-  if (cm.isOpen && cm.autoCloseTimer > 0) {
+  if (cm.isOpen && cm.autoCloseTimer > 0 && !cm.pendingOptionId) {
     cm.autoCloseTimer = Math.max(0, cm.autoCloseTimer - dt);
     if (cm.autoCloseTimer <= 0) {
       closeContextMenu(world);
     }
+  }
+
+  // Selection Box cage timers
+  for (let i = world.selectionCages.length - 1; i >= 0; i--) {
+    const cage = world.selectionCages[i];
+    if (!cage.active) {
+      world.selectionCages.splice(i, 1);
+      continue;
+    }
+    if (cage.hitCooldown > 0) cage.hitCooldown = Math.max(0, cage.hitCooldown - dt);
+    if (cage.hitFlash > 0) cage.hitFlash = Math.max(0, cage.hitFlash - dt * 4.5);
+    if (cage.shakeTimer > 0) cage.shakeTimer = Math.max(0, cage.shakeTimer - dt);
   }
 }
 
