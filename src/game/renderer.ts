@@ -646,7 +646,8 @@ export function renderStickman(
   _time: number
 ): void {
   const p = stickman.points;
-  const col = stickman.hurtFlash > 0.25 ? '#EF4444' : stickman.color;
+  const baseColor = stickman.visualProfile?.color ?? stickman.color;
+  const col = stickman.hurtFlash > 0.25 ? '#EF4444' : baseColor;
 
   // Dash / Co-op boost motion trail
   for (const t of stickman.trail) {
@@ -822,7 +823,11 @@ export function renderStickman(
   ctx.translate(p.head.x, p.head.y);
   ctx.scale(stickman.squashX, stickman.squashY);
 
-  if (stickman.hollowHead) {
+  const isHollowHead = stickman.visualProfile
+    ? stickman.visualProfile.headStyle === 'hollow'
+    : stickman.hollowHead;
+
+  if (isHollowHead) {
     ctx.strokeStyle = col;
     ctx.lineWidth = 4.4;
     ctx.beginPath();

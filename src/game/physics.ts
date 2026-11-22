@@ -1,4 +1,9 @@
 import {
+  getCharacterVisualProfile,
+  resolveStickmanActionState,
+  stickmanIdToCharacterId,
+} from './characterState';
+import {
   getActiveSolidRects,
   SolidBarrierRect,
   TASKBAR_HEIGHT,
@@ -62,7 +67,7 @@ function makePoint(x: number, y: number, radius: number): VerletPoint {
 }
 
 export function createStickman(
-  id: 'player' | 'partner',
+  id: 'player' | 'red' | 'partner',
   spawnX: number,
   floorY: number
 ): Stickman {
@@ -95,11 +100,17 @@ export function createStickman(
     stiffness,
   }));
 
+  const characterId = stickmanIdToCharacterId(id);
+  const visualProfile = getCharacterVisualProfile(characterId);
+
   return {
     id,
-    color: id === 'player' ? '#FF6B2B' : '#38BDF8',
-    accentColor: id === 'player' ? '#FFF7ED' : '#E0F2FE',
-    hollowHead: id === 'player',
+    characterId,
+    visualProfile,
+    actionState: 'idle',
+    color: visualProfile.color,
+    accentColor: visualProfile.accentColor,
+    hollowHead: visualProfile.headStyle === 'hollow',
     points,
     constraints,
     facing: 1,
@@ -129,6 +140,7 @@ export function createStickman(
     wallTopY: 0,
     wallClingTimer: 0,
     wallClingHitchTimer: 0,
+    wallReleaseTimer: 0,
     wallNearLedge: false,
     wallRegrabCooldown: 0,
     lastWallClingSide: 0,
@@ -1145,6 +1157,7 @@ function detachFromWall(stickman: Stickman, cooldown: number, exhausted = false)
   stickman.wallClingSide = 0;
   stickman.wallClingTimer = 0;
   stickman.wallClingHitchTimer = 0;
+  stickman.wallReleaseTimer = 0;
   stickman.wallNearLedge = false;
   stickman.wallTopY = 0;
 
@@ -1460,6 +1473,7 @@ export function stepStickmanPhysics(
         stickman.hangPullUpAppId,
         stickman.hangPullUpKind
       );
+      stickman.actionState = resolveStickmanActionState(stickman, 0, 0);
       return events;
     }
   }
@@ -2014,6 +2028,7 @@ export function stepStickmanPhysics(
           null,
           null
         );
+        stickman.actionState = resolveStickmanActionState(stickman, 0, 0);
         return events;
       }
     }
@@ -2125,13 +2140,30 @@ export function stepStickmanPhysics(
         null,
         null
       );
+      stickman.actionState = resolveStickmanActionState(stickman, 0, 0);
       return events;
     }
   }
 
-  // Enforce timed wall-cling expiration (hitch runs first before cling timer starts counting down)
+  // Enforce timed wall-cling expiration and smooth Down-button release
   if (stickman.wallClingSide !== 0) {
-    if (stickman.wallClingHitchTimer > 0) {
+    if ((stickman.wallReleaseTimer ?? 0) > 0) {
+      stickman.wallReleaseTimer = Math.max(0, (stickman.wallReleaseTimer ?? 0) - clampedDt);
+      if (stickman.wallReleaseTimer <= 0.001) {
+        const away = (-stickman.wallClingSide) as -1 | 1;
+        detachFromWall(stickman, 0.42, false);
+        const keys = Object.keys(stickman.points) as StickPointKey[];
+        for (const k of keys) {
+          const pt = stickman.points[k];
+          pt.prevX = pt.x - away * 46 * subDt;
+          pt.prevY = pt.y - 78 * subDt;
+        }
+        stickman.hangDropAnimTimer = 0.28;
+      }
+    } else if (canAct && (downJustPressed || input.down)) {
+      stickman.wallReleaseTimer = 0.16;
+      stickman.wallClingHitchTimer = 0;
+    } else if (stickman.wallClingHitchTimer > 0) {
       stickman.wallClingHitchTimer = Math.max(0, stickman.wallClingHitchTimer - clampedDt);
     } else {
       stickman.wallClingTimer = Math.max(0, stickman.wallClingTimer - clampedDt);
@@ -2139,6 +2171,8 @@ export function stepStickmanPhysics(
         detachFromWall(stickman, 0.45, true);
       }
     }
+  } else {
+    stickman.wallReleaseTimer = 0;
   }
 
   const moveDir =
@@ -2153,8 +2187,8 @@ export function stepStickmanPhysics(
   }
   stickman.activeSwordHand = stickman.facing === 1 ? 'right' : 'left';
 
-  // Co-op upward jump boost for Player only (without Partner chasing)
-  if (input.coopPressed && canAct && stickman.id === 'player') {
+  // Co-op upward jump boost for Player & Red (exact Orange copy)
+  if (input.coopPressed && canAct && (stickman.id === 'player' || stickman.id === 'red')) {
     if (triggerCoopBoostJump(stickman, clampedDt)) {
       events.coopLaunched = true;
     }
@@ -2283,6 +2317,7 @@ export function stepStickmanPhysics(
         stickman.wallClingSide = 0;
         stickman.wallClingTimer = 0;
         stickman.wallClingHitchTimer = 0;
+        stickman.wallReleaseTimer = 0;
         stickman.wallNearLedge = false;
         stickman.wallJumpLockTimer = 0.28;
         stickman.jumpBufferTimer = 0;
@@ -2375,7 +2410,15 @@ export function stepStickmanPhysics(
     const isWallCling = stickman.wallClingSide !== 0 && !stickman.grounded && stickman.hurtTimer <= 0;
     const clingRatio = isWallCling ? clamp(stickman.wallClingTimer / WALL_CLING_MAX_DURATION, 0, 1) : 1;
     const rawRelease = isWallCling ? clamp((0.55 - clingRatio) / 0.55, 0, 1) : 0;
-    const clingRelease = rawRelease * rawRelease * (3 - 2 * rawRelease);
+    const manualReleaseT =
+      isWallCling && (stickman.wallReleaseTimer ?? 0) > 0
+        ? clamp(1 - (stickman.wallReleaseTimer ?? 0) / 0.16, 0, 1)
+        : 0;
+    const smoothManualRelease = manualReleaseT * manualReleaseT * (3 - 2 * manualReleaseT);
+    const clingRelease = Math.max(
+      rawRelease * rawRelease * (3 - 2 * rawRelease),
+      smoothManualRelease
+    );
 
     const isIdleGrounded =
       stickman.grounded && pelvisVy >= -50 && moveDir === 0 && stickman.dashTimer <= 0 && stickman.hurtTimer <= 0;
@@ -2534,10 +2577,10 @@ export function stepStickmanPhysics(
 
       const bodyHoldX =
         stickman.wallEdgeX > 0
-          ? stickman.wallEdgeX - side * (pts.pelvis.radius + 7 + clingRelease * 3.5)
+          ? stickman.wallEdgeX - side * (pts.pelvis.radius + 7 + clingRelease * 5.5)
           : px;
-      const holdStrength = 0.34 * (1 - clingRelease * 0.65);
-      springTo(pts.pelvis, bodyHoldX, clingPy, holdStrength);
+      const holdStrength = 0.34 * (1 - clingRelease * 0.72);
+      springTo(pts.pelvis, bodyHoldX, clingPy + smoothManualRelease * 0.9, holdStrength);
 
       const curPx = pts.pelvis.x;
       const isClingSwinging = stickman.hasSword && stickman.swordSwingTimer > 0 && stickman.hurtTimer <= 0;
@@ -2580,7 +2623,7 @@ export function stepStickmanPhysics(
         stickman.wallNearLedge && stickman.wallTopY > 0
           ? Math.max(clingPy - 28, stickman.wallTopY + 1) + clingRelease * 14
           : clingPy - 28 - hitchRatio * 10 + clingRelease * 16;
-      const gripStrength = 0.48 * (1 - clingRelease * 0.68);
+      const gripStrength = 0.48 * (1 - clingRelease * 0.85);
       springTo(backElbow, curPx + side * (2 - clingRelease * 3), clingPy - 24 - hitchRatio * 5 + clingRelease * 7, 0.3);
       springTo(backHand, backHandSurfaceX, backHandSurfaceY, gripStrength);
 
@@ -3830,7 +3873,11 @@ export function stepStickmanPhysics(
         pts[k].prevY = pts[k].y;
       }
     } else {
-      const canStartCling = !stickman.cursorGrabbed && pelvisFloorClearance > 58 && stickman.wallJumpLockTimer <= 0;
+      const canStartCling =
+        !stickman.cursorGrabbed &&
+        !input.down &&
+        pelvisFloorClearance > 58 &&
+        stickman.wallJumpLockTimer <= 0;
       const blockLeft =
         (stickman.wallRegrabCooldown > 0 && stickman.lastWallClingSide === -1) ||
         stickman.wallExhaustedSide === -1;
@@ -3844,6 +3891,7 @@ export function stepStickmanPhysics(
         if (isFreshGrab) {
           stickman.wallClingTimer = WALL_CLING_MAX_DURATION;
           stickman.wallClingHitchTimer = 0;
+          stickman.wallReleaseTimer = 0;
           stickman.wallExhaustedSide = 0;
           for (const k of allPointKeys) {
             pts[k].prevY = pts[k].y;
@@ -3861,6 +3909,7 @@ export function stepStickmanPhysics(
         if (isFreshGrab) {
           stickman.wallClingTimer = WALL_CLING_MAX_DURATION;
           stickman.wallClingHitchTimer = 0;
+          stickman.wallReleaseTimer = 0;
           stickman.wallExhaustedSide = 0;
           for (const k of allPointKeys) {
             pts[k].prevY = pts[k].y;
@@ -3923,7 +3972,7 @@ export function stepStickmanPhysics(
     stickman.standingSurface = null;
   }
 
-  // Determine expressive pose state
+  // Determine expressive pose state & canonical actionState
   const finalVx = (pts.pelvis.x - pts.pelvis.prevX) / subDt;
   if (stickman.hurtTimer > 0) stickman.pose = 'hurt';
   else if (stickman.hangState?.active || stickman.hangPullUpTimer > 0) stickman.pose = 'hang';
@@ -3934,6 +3983,7 @@ export function stepStickmanPhysics(
   else if (!stickman.grounded) stickman.pose = pelvisVy < 0 ? 'jump' : 'fall';
   else if (Math.abs(finalVx) > 28) stickman.pose = 'run';
   else stickman.pose = 'idle';
+  stickman.actionState = resolveStickmanActionState(stickman, finalVx, pelvisVy);
 
   stickman.insideWindowId = resolveInsideWindowId(
     world,

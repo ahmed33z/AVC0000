@@ -1,32 +1,44 @@
 import React from 'react';
-import { Monitor, Smartphone, Play } from 'lucide-react';
+import { Monitor, Smartphone, Play, Settings } from 'lucide-react';
 
-export type PlayableCharacterId = 'orange' | 'blue' | 'fluid';
+import { CHARACTER_ORDER, CHARACTER_VISUAL_PROFILES } from '../game/characterState';
+import { CharacterId } from '../game/types';
+
+export type PlayableCharacterId = CharacterId;
 
 interface TitleOverlayProps {
   showTouchControls: boolean;
   selectedCharacter: PlayableCharacterId;
   onSelectCharacter: (char: PlayableCharacterId) => void;
   onToggleTouchControls: (enabled: boolean) => void;
+  onOpenSettings: () => void;
   onStart: () => void;
 }
 
-const CHARACTER_OPTIONS: Array<{
-  id: PlayableCharacterId;
-  label: string;
-  color: string;
-  ring: string;
-}> = [
-  { id: 'orange', label: 'البرتقالي', color: '#FF6B2B', ring: 'border-orange-400 bg-orange-500/20 text-orange-100' },
-  { id: 'blue', label: 'الأزرق', color: '#38BDF8', ring: 'border-sky-400 bg-sky-500/20 text-sky-100' },
-  { id: 'fluid', label: 'Fluid Stick', color: '#10B981', ring: 'border-emerald-400 bg-emerald-500/20 text-emerald-100' },
-];
+const CHARACTER_RING_CLASSES: Record<CharacterId, string> = {
+  orange: 'border-orange-400 bg-orange-500/20 text-orange-100',
+  red: 'border-red-400 bg-red-500/20 text-red-100',
+  blue: 'border-sky-400 bg-sky-500/20 text-sky-100',
+  fluid: 'border-emerald-400 bg-emerald-500/20 text-emerald-100',
+};
+
+const CHARACTER_OPTIONS = CHARACTER_ORDER.map((id) => {
+  const profile = CHARACTER_VISUAL_PROFILES[id];
+  return {
+    id,
+    label: profile.label,
+    color: profile.color,
+    hollow: profile.headStyle === 'hollow',
+    ring: CHARACTER_RING_CLASSES[id],
+  };
+});
 
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   showTouchControls,
   selectedCharacter,
   onSelectCharacter,
   onToggleTouchControls,
+  onOpenSettings,
   onStart,
 }) => {
   return (
@@ -97,7 +109,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             اختر الشخصية التي تتحكم بها
           </p>
           <div
-            className="grid grid-cols-3 gap-2"
+            className="grid grid-cols-2 sm:grid-cols-4 gap-2"
             role="radiogroup"
             aria-label="اختيار الشخصية"
           >
@@ -117,8 +129,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   }`}
                 >
                   <span
-                    className="h-3.5 w-3.5 rounded-full border-2 border-slate-950 shadow-sm"
-                    style={{ backgroundColor: opt.color }}
+                    className="h-3.5 w-3.5 rounded-full shadow-sm"
+                    style={
+                      opt.hollow
+                        ? { border: `2.5px solid ${opt.color}`, backgroundColor: 'transparent' }
+                        : { backgroundColor: opt.color }
+                    }
                     aria-hidden="true"
                   />
                   <span className="truncate">{opt.label}</span>
@@ -168,16 +184,27 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           </div>
         </div>
 
-        {/* Primary Start Action */}
-        <div className="mt-5">
+        {/* Primary Start & Settings Actions */}
+        <div className="mt-5 flex items-center gap-2.5">
           <button
             type="button"
             data-start="true"
             onClick={onStart}
-            className="inline-flex w-full items-center justify-center gap-2.5 rounded-lg bg-[#FF6B2B] px-6 py-3 text-base font-bold text-slate-950 shadow-lg transition-transform hover:bg-[#ff7e47] active:scale-[0.98] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-400"
+            className="inline-flex flex-1 items-center justify-center gap-2.5 rounded-lg bg-[#FF6B2B] px-6 py-3 text-base font-bold text-slate-950 shadow-lg transition-transform hover:bg-[#ff7e47] active:scale-[0.98] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-400"
           >
             <Play className="h-5 w-5 fill-current" />
             <span>بدء اللعب</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="title-settings-btn"
+            onClick={onOpenSettings}
+            aria-label="الإعدادات"
+            className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800/90 px-4 py-3 text-sm font-bold text-slate-100 shadow-lg transition-colors hover:bg-slate-700 hover:text-white cursor-pointer"
+          >
+            <Settings className="h-4 w-4 text-orange-400" />
+            <span>الإعدادات</span>
           </button>
         </div>
       </div>

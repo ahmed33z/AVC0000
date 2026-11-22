@@ -17,21 +17,15 @@ import {
   Smartphone,
   Monitor,
   SlidersHorizontal,
+  Settings,
   Check,
   X,
 } from 'lucide-react';
-import { HudSnapshot } from '../game/types';
+import { CHARACTER_ORDER, CHARACTER_VISUAL_PROFILES } from '../game/characterState';
+import { HudSnapshot, TouchActionKey } from '../game/types';
 import { PlayableCharacterId } from './TitleOverlay';
 
-export type TouchActionKey =
-  | 'left'
-  | 'down'
-  | 'right'
-  | 'jump'
-  | 'interact'
-  | 'pickThrow'
-  | 'attack'
-  | 'coop';
+export type { TouchActionKey };
 
 type ButtonOffsets = Record<TouchActionKey, { x: number; y: number }>;
 
@@ -73,12 +67,14 @@ interface GameHudProps {
   muted: boolean;
   showTouchControls: boolean;
   activeCharacter: PlayableCharacterId;
+  layoutEditorSignal?: number;
   onSelectCharacter: (char: PlayableCharacterId) => void;
   onToggleMute: () => void;
   onPauseToggle: () => void;
   onRestart: () => void;
   onReturnTitle: () => void;
   onToggleTouchControls: (enabled: boolean) => void;
+  onOpenSettings: () => void;
   onTouchInput: (key: TouchActionKey, pressed: boolean) => void;
   onTouchAim?: (x: number, y: number) => void;
 }
@@ -88,12 +84,14 @@ export const GameHud: React.FC<GameHudProps> = ({
   muted,
   showTouchControls,
   activeCharacter,
+  layoutEditorSignal = 0,
   onSelectCharacter,
   onToggleMute,
   onPauseToggle,
   onRestart,
   onReturnTitle,
   onToggleTouchControls,
+  onOpenSettings,
   onTouchInput,
   onTouchAim,
 }) => {
@@ -122,10 +120,21 @@ export const GameHud: React.FC<GameHudProps> = ({
   });
 
   useEffect(() => {
-    if (hud.phase !== 'paused' && isCustomizingLayout) {
+    if (hud.phase === 'title' && isCustomizingLayout) {
       setIsCustomizingLayout(false);
     }
   }, [hud.phase, isCustomizingLayout]);
+
+  useEffect(() => {
+    if (layoutEditorSignal > 0 && hud.phase !== 'title') {
+      setDraftOffsets({ ...savedOffsets });
+      if (!showTouchControls) {
+        onToggleTouchControls(true);
+      }
+      setIsCustomizingLayout(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layoutEditorSignal]);
 
   useEffect(() => {
     const releaseAllTouch = () => {
@@ -335,20 +344,22 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
           </div>
 
-          {/* Live 3-Character Control Switcher (1 / 2 / 3 or Tab) */}
+          {/* Live 4-Character Control Switcher (1 / 2 / 3 / 4 or Tab) */}
           <div
             className="pointer-events-auto flex items-center gap-1 rounded-lg border border-slate-700/70 p-1 shadow-lg"
             style={{ backgroundColor: 'rgba(11, 19, 32, 0.86)' }}
             role="group"
             aria-label="تبديل الشخصية"
           >
-            {(
-              [
-                { id: 'orange', key: '1', label: 'البرتقالي', color: '#FF6B2B' },
-                { id: 'blue', key: '2', label: 'الأزرق', color: '#38BDF8' },
-                { id: 'fluid', key: '3', label: 'Fluid', color: '#10B981' },
-              ] as const
-            ).map((ch) => {
+            {CHARACTER_ORDER.map((id, idx) => {
+              const profile = CHARACTER_VISUAL_PROFILES[id];
+              const ch = {
+                id,
+                key: String(idx + 1),
+                label: id === 'fluid' ? 'Fluid' : profile.label,
+                color: profile.color,
+                hollow: profile.headStyle === 'hollow',
+              };
               const isActive = activeCharacter === ch.id;
               return (
                 <button
@@ -370,7 +381,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                 >
                   <span
                     className="h-2.5 w-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: ch.color }}
+                    style={
+                      ch.hollow
+                        ? { border: `2px solid ${ch.color}`, backgroundColor: 'transparent' }
+                        : { backgroundColor: ch.color }
+                    }
                     aria-hidden="true"
                   />
                   <span className="hidden sm:inline">{ch.label}</span>
@@ -411,6 +426,22 @@ export const GameHud: React.FC<GameHudProps> = ({
             style={{ backgroundColor: 'rgba(11, 19, 32, 0.86)' }}
           >
             <RotateCcw className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="open-settings-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenSettings();
+            }}
+            aria-label="الإعدادات"
+            title="الإعدادات"
+            className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg border border-slate-700/80 text-slate-200 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer"
+            style={{ backgroundColor: 'rgba(11, 19, 32, 0.86)' }}
+          >
+            <Settings className="h-4 w-4" />
           </button>
 
           <button
@@ -602,8 +633,18 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
             </div>
 
-            {/* Touch Controls & Layout Customization inside Settings */}
+            {/* Touch Controls, Layout Customization & Full Settings */}
             <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                data-testid="pause-settings-btn"
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-orange-500/40 bg-slate-800/90 px-4 py-2.5 text-xs font-bold text-orange-200 hover:bg-slate-800 cursor-pointer"
+              >
+                <Settings className="h-4 w-4 text-orange-400" />
+                <span>الإعدادات (التحكم والميكانيكيات)</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => onToggleTouchControls(!showTouchControls)}

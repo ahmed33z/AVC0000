@@ -7,7 +7,14 @@ import {
   triggerStartMenuByCursor,
 } from './desktopState';
 import {
+  getCharacterVisualProfile,
+  resolveFluidStickActionState,
+} from './characterState';
+import {
   AppId,
+  CharacterActionState,
+  CharacterId,
+  CharacterVisualProfile,
   CursorEnemyState,
   DesktopWorld,
   DrawnCreatureState,
@@ -101,6 +108,9 @@ export interface FluidSwordPickupReach {
 }
 
 export interface FluidStickState {
+  characterId?: CharacterId;
+  visualProfile?: CharacterVisualProfile;
+  actionState?: CharacterActionState;
   x: number;
   y: number;
   vx: number;
@@ -117,6 +127,7 @@ export interface FluidStickState {
   wallNearLedge: boolean;
   wallClingTimer: number;
   wallReleaseTimer: number;
+  wallReleaseFromDown?: boolean;
   wallRegrabCooldown: number;
   lastWallClingSide: -1 | 0 | 1;
   wallExhaustedSide: -1 | 0 | 1;
@@ -265,6 +276,9 @@ function solveTwoBoneIK(
 export function createFluidStick(spawnX: number, floorY: number): FluidStickState {
   const footOffset = FLUID_STICK_CONFIG.thighLen + FLUID_STICK_CONFIG.shinLen;
   return {
+    characterId: 'fluid',
+    visualProfile: getCharacterVisualProfile('fluid'),
+    actionState: 'idle',
     x: spawnX,
     y: floorY - footOffset,
     vx: 0,
@@ -280,6 +294,7 @@ export function createFluidStick(spawnX: number, floorY: number): FluidStickStat
     wallNearLedge: false,
     wallClingTimer: 0,
     wallReleaseTimer: 0,
+    wallReleaseFromDown: false,
     wallRegrabCooldown: 0,
     lastWallClingSide: 0,
     wallExhaustedSide: 0,
@@ -885,6 +900,7 @@ export function stepFluidStick(
       stick.hangPullUpAppId,
       stick.hangPullUpKind
     );
+    stick.actionState = resolveFluidStickActionState(stick);
     return events;
   }
 
@@ -1039,6 +1055,7 @@ export function stepFluidStick(
           stick.hangPullUpAppId,
           stick.hangPullUpKind
         );
+        stick.actionState = resolveFluidStickActionState(stick);
         return events;
       }
 
@@ -1116,6 +1133,7 @@ export function stepFluidStick(
           null,
           null
         );
+        stick.actionState = resolveFluidStickActionState(stick);
         return events;
       }
     }
@@ -1151,6 +1169,7 @@ export function stepFluidStick(
       null,
       null
     );
+    stick.actionState = resolveFluidStickActionState(stick);
     return events;
   }
 
@@ -1184,6 +1203,7 @@ export function stepFluidStick(
         stick.wallExhaustedSide = 0;
         stick.wallClingSide = 0;
         stick.wallReleaseTimer = 0;
+        stick.wallReleaseFromDown = false;
         stick.wallClingTimer = 0;
         stick.wallRegrabCooldown = cfg.wallRegrabCooldown;
         stick.wallJumpLockTimer = 0.13;
@@ -1195,13 +1215,17 @@ export function stepFluidStick(
         stick.vx = awayDir * 48;
         stick.vy = 65;
         stick.lastWallClingSide = wallSide;
-        stick.wallExhaustedSide = wallSide;
+        if (!stick.wallReleaseFromDown) {
+          stick.wallExhaustedSide = wallSide;
+        }
+        stick.wallReleaseFromDown = false;
         stick.wallClingSide = 0;
         stick.wallClingTimer = 0;
         stick.wallNearLedge = false;
         stick.wallRegrabCooldown = cfg.wallRegrabCooldown;
       }
       updateFluidSprings(stick, clampedDt, 0);
+      stick.actionState = resolveFluidStickActionState(stick);
       return events;
     }
 
@@ -1223,6 +1247,7 @@ export function stepFluidStick(
       stick.squashY = 1 + 0.15 * cfg.squashStretchFactor;
       events.wallJumped = true;
       updateFluidSprings(stick, clampedDt, 0);
+      stick.actionState = resolveFluidStickActionState(stick);
       return events;
     }
 
@@ -1236,6 +1261,7 @@ export function stepFluidStick(
       stick.vx = awayDir * 55;
       stick.vy = 35;
       updateFluidSprings(stick, clampedDt, 0);
+      stick.actionState = resolveFluidStickActionState(stick);
       return events;
     }
 
@@ -1251,6 +1277,16 @@ export function stepFluidStick(
       stick.wallClingTimer = 0;
       events.jumped = true;
       updateFluidSprings(stick, clampedDt, 0);
+      stick.actionState = resolveFluidStickActionState(stick);
+      return events;
+    }
+
+    // Pressing Down while wall-clinging -> smooth unclench/release drop
+    if (canAct && (downJustPressed || input.down)) {
+      stick.wallReleaseTimer = cfg.releaseAnimDuration;
+      stick.wallReleaseFromDown = true;
+      updateFluidSprings(stick, clampedDt, 0);
+      stick.actionState = resolveFluidStickActionState(stick);
       return events;
     }
 
@@ -1258,10 +1294,12 @@ export function stepFluidStick(
     stick.wallClingTimer += clampedDt;
     if (stick.wallClingTimer >= cfg.maxHangTime) {
       stick.wallReleaseTimer = cfg.releaseAnimDuration;
+      stick.wallReleaseFromDown = false;
     }
 
     stick.idleSettleTimer = 0;
     updateFluidSprings(stick, clampedDt, 0);
+    stick.actionState = resolveFluidStickActionState(stick);
     return events;
   }
 
@@ -1575,6 +1613,7 @@ export function stepFluidStick(
       stick.wallClingSide = 0;
       stick.wallClingTimer = 0;
     } else if (
+      !input.down &&
       touchedWallSide !== 0 &&
       moveDir === touchedWallSide &&
       touchedWallSide !== stick.wallExhaustedSide &&
@@ -1588,6 +1627,7 @@ export function stepFluidStick(
         touchedWallIsWindow && touchedWallTopY > 30 && Math.abs((stick.y - 22) - touchedWallTopY) < 26;
       stick.wallClingTimer = 0;
       stick.wallReleaseTimer = 0;
+      stick.wallReleaseFromDown = false;
       stick.hangSwingPhase = 0;
       stick.hangSwingAmp = clamp(Math.abs(stick.vy) / 520 + 0.35, 0.35, 1.05);
       stick.facing = (-touchedWallSide) as -1 | 1;
@@ -1653,6 +1693,7 @@ export function stepFluidStick(
     stick.hangPullUpKind
   );
 
+  stick.actionState = resolveFluidStickActionState(stick);
   return events;
 }
 
@@ -2264,7 +2305,7 @@ export function renderFluidStick(
   // 4. Draw smooth Bézier-curved anatomy with rounded caps
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.strokeStyle = cfg.color;
+  ctx.strokeStyle = stick.visualProfile?.color ?? cfg.color;
   ctx.lineWidth = cfg.strokeThickness;
 
   const drawCurvedLimb = (
@@ -2366,14 +2407,24 @@ export function renderFluidStick(
     }
   }
 
-  // Solid filled circular head with clean contrast
-  ctx.fillStyle = cfg.headFill;
+  // Circular head honoring visualProfile style
+  const bodyColor = stick.visualProfile?.color ?? cfg.color;
+  const isHollowHead = stick.visualProfile?.headStyle === 'hollow';
   ctx.beginPath();
   ctx.arc(headX, headY, cfg.headRadius, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = cfg.headOutline;
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
+  if (isHollowHead) {
+    ctx.fillStyle = '#0F172A';
+    ctx.fill();
+    ctx.strokeStyle = bodyColor;
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = stick.visualProfile?.color ?? cfg.headFill;
+    ctx.fill();
+    ctx.strokeStyle = stick.visualProfile?.headOutline ?? cfg.headOutline;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+  }
 
   ctx.restore();
 }

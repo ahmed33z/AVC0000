@@ -46,6 +46,44 @@ export type StickPointKey =
   | 'rKnee'
   | 'rFoot';
 
+export type CharacterId = 'orange' | 'red' | 'blue' | 'fluid';
+
+export type CharacterHeadStyle = 'hollow' | 'solid';
+
+export interface CharacterVisualProfile {
+  id: CharacterId;
+  label: string;
+  color: string;
+  accentColor: string;
+  headStyle: CharacterHeadStyle;
+  headOutline?: string;
+}
+
+export type CharacterActionState =
+  | 'idle'
+  | 'run'
+  | 'wall_cling'
+  | 'wall_drop'
+  | 'jump'
+  | 'fall'
+  | 'hang'
+  | 'push'
+  | 'dash'
+  | 'attack'
+  | 'aim_throw'
+  | 'throw'
+  | 'hurt';
+
+export type TouchActionKey =
+  | 'left'
+  | 'down'
+  | 'right'
+  | 'jump'
+  | 'interact'
+  | 'pickThrow'
+  | 'attack'
+  | 'coop';
+
 export type StickPoseState =
   | 'idle'
   | 'run'
@@ -107,7 +145,10 @@ export interface SwordPickupReachState {
 }
 
 export interface Stickman {
-  id: 'player' | 'partner';
+  id: 'player' | 'red' | 'partner';
+  characterId?: CharacterId;
+  visualProfile?: CharacterVisualProfile;
+  actionState?: CharacterActionState;
   color: string;
   accentColor: string;
   hollowHead: boolean;
@@ -140,6 +181,7 @@ export interface Stickman {
   wallTopY: number;
   wallClingTimer: number;
   wallClingHitchTimer: number;
+  wallReleaseTimer?: number;
   wallNearLedge: boolean;
   wallRegrabCooldown: number;
   lastWallClingSide: -1 | 0 | 1;
