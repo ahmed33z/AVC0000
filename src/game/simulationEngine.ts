@@ -4,7 +4,12 @@ import {
   SerializableActorSnapshot,
   SerializableSimulationSnapshot,
 } from './characterState';
-import { createCursorEnemy, stepCursorAndCreatures } from './cursorAi';
+import {
+  clampCreatureToViewport,
+  clampSwordToViewport,
+  createCursorEnemy,
+  stepCursorAndCreatures,
+} from './cursorAi';
 import {
   createDesktopWorld,
   executeInteractTarget,
@@ -23,7 +28,11 @@ import {
   RawInputSnapshot,
   resolvePlayerInputIntent,
 } from './inputController';
-import { createStickman, stepStickmanPhysics } from './physics';
+import {
+  clampStickmanToViewport,
+  createStickman,
+  stepStickmanPhysics,
+} from './physics';
 import { ControlBindings } from './settings';
 import {
   CharacterId,
@@ -121,17 +130,24 @@ export function resizeSimulationActors(
   newHeight: number
 ): void {
   const deltaY = newHeight - oldHeight;
-  if (Math.abs(deltaY) <= 1) return;
 
   [sim.player, sim.redPlayer, sim.partner].forEach((st) => {
-    if (st.eliminated || st.trappedInBin) return;
-    if (st.grounded) {
+    if (st.eliminated) return;
+    if (!st.trappedInBin && st.grounded && Math.abs(deltaY) > 1) {
       (Object.keys(st.points) as Array<keyof typeof st.points>).forEach((k) => {
         st.points[k].y += deltaY;
         st.points[k].prevY += deltaY;
       });
     }
+    clampStickmanToViewport(st, sim.world.width, sim.world.height);
   });
+
+  for (const creature of sim.creatures) {
+    clampCreatureToViewport(creature, sim.world.width, sim.world.height);
+  }
+  for (const sw of sim.cursor.droppedSwords) {
+    clampSwordToViewport(sw, sim.world.width, sim.world.height);
+  }
 }
 
 export function spawnBurst(
@@ -233,6 +249,9 @@ export function stepFixedSimulationTick(
     stepStickmanPhysics(sim.player, sim.world, IDLE_INPUT, dt, sim.partner);
     stepStickmanPhysics(sim.redPlayer, sim.world, IDLE_INPUT, dt, sim.partner);
     stepStickmanPhysics(sim.partner, sim.world, IDLE_INPUT, dt, sim.player);
+    clampStickmanToViewport(sim.player, sim.world.width, sim.world.height);
+    clampStickmanToViewport(sim.redPlayer, sim.world.width, sim.world.height);
+    clampStickmanToViewport(sim.partner, sim.world.width, sim.world.height);
     return;
   }
 
@@ -556,6 +575,12 @@ export function stepFixedSimulationTick(
     }
   } else if (interactRes.toggledStartMenu || interactRes.browserInteracted) {
     sounds.push('startToggle');
+  }
+
+  for (const st of [sim.player, sim.redPlayer, sim.partner]) {
+    if (!st.eliminated) {
+      clampStickmanToViewport(st, sim.world.width, sim.world.height);
+    }
   }
 }
 

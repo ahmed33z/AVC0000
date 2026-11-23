@@ -697,50 +697,315 @@ function renderWindowBody(
           ctx.restore();
         }
       } else if (activeTab.pageKind === 'content') {
-        // Clean Content Page (NO Online badge) + Interactive Ad Banner + Download Progress Bar
+        // Two-column layout: Left Brushes Content + Warning box, Right Tall Ad Sidebar
         const hasBottomBar = bState.adDownloadActive || bState.adDownloadComplete;
         const bottomBarH = hasBottomBar ? 24 : 0;
         const contentAvailH = Math.max(40, viewH - (hasBottomBar ? 30 : 8));
         const adR = bState.adBannerRect;
-        const sideBySide = rect.width - 28 >= 320 && adR.width > 40;
-        const cardW = sideBySide ? Math.max(80, adR.x - padX - 10) : contentW;
-        const cardH = Math.min(contentAvailH - 12, sideBySide ? 76 : Math.max(28, adR.y - viewY - 12));
+        const sideBySide = contentW >= 250 && adR.width > 40;
+        const leftX = padX;
+        const leftY = viewY + 6;
+        const leftW = sideBySide ? Math.max(80, adR.x - leftX - 10) : contentW;
+        const leftH = sideBySide
+          ? Math.max(46, contentAvailH - 6)
+          : Math.max(28, adR.y - viewY - 12);
 
-        // Main article card
-        if (cardH >= 24) {
+        if (leftH >= 36 && leftW >= 60) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(leftX, leftY, leftW, leftH);
+          ctx.clip();
+
+          // Left Main Container Card
+          roundedRectPath(ctx, leftX, leftY, leftW, leftH, 6);
           ctx.fillStyle = '#FFFFFF';
-          roundedRectPath(ctx, padX, viewY + 8, cardW, cardH, 7);
           ctx.fill();
           ctx.strokeStyle = '#E2E8F0';
           ctx.lineWidth = 1;
           ctx.stroke();
 
-          ctx.fillStyle = '#10B981';
-          ctx.fillRect(padX + 8, viewY + 15, 3.5, Math.min(30, cardH - 14));
+          const isLargeLeft = leftW >= 460 && leftH >= 240;
+          const uiScale = isLargeLeft
+            ? Math.max(1, Math.min(1.95, Math.min(leftW / 440, leftH / 230)))
+            : 1;
+          const padIn = isLargeLeft ? 18 : 10;
 
+          // Top Bar: "NEW" badge with paintbrush icon (top-left) + room for "Back to Home" (top-right)
+          const badgeX = leftX + (isLargeLeft ? 16 : 8);
+          const badgeY = leftY + (isLargeLeft ? 12 : 6);
+          const badgeW = Math.round(68 * Math.min(1.38, uiScale));
+          const badgeH = Math.round(20 * Math.min(1.4, uiScale));
+          roundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 4);
+          ctx.fillStyle = '#FEF3C7';
+          ctx.fill();
+          ctx.strokeStyle = '#D97706';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+
+          // Mini vector paintbrush icon inside NEW badge
           ctx.save();
+          ctx.translate(badgeX + Math.round(12 * Math.min(1.35, uiScale)), badgeY + badgeH * 0.5);
+          const miniScale = Math.min(1.35, uiScale);
+          ctx.scale(miniScale, miniScale);
+          ctx.rotate(-0.65);
+          // Brush handle
+          ctx.fillStyle = '#92400E';
+          ctx.fillRect(-7, -1.5, 7, 3);
+          // Metal ferrule
+          ctx.fillStyle = '#94A3B8';
+          ctx.fillRect(0, -1.8, 3, 3.6);
+          // Bristle tip
+          ctx.fillStyle = '#EF4444';
           ctx.beginPath();
-          ctx.rect(padX + 14, viewY + 10, Math.max(20, cardW - 20), cardH - 4);
-          ctx.clip();
-          ctx.fillStyle = '#0F172A';
-          ctx.font = '700 12px system-ui, sans-serif';
-          ctx.textAlign = 'left';
-          ctx.fillText('Creator News', padX + 18, viewY + 27);
+          ctx.moveTo(3, -2.1);
+          ctx.lineTo(7.5, 0);
+          ctx.lineTo(3, 2.1);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
 
-          if (cardH >= 48) {
-            ctx.fillStyle = '#475569';
-            ctx.font = '500 9.5px system-ui, sans-serif';
-            ctx.fillText('Build log #42: New desktop stage tools', padX + 18, viewY + 43);
+          ctx.fillStyle = '#92400E';
+          ctx.font = `800 ${Math.round(10 * Math.min(1.35, uiScale))}px system-ui, sans-serif`;
+          ctx.textAlign = 'left';
+          ctx.fillText('NEW', badgeX + Math.round(26 * Math.min(1.38, uiScale)), badgeY + badgeH * 0.68);
+
+          // Warning box dimensions (anchored at bottom of left column)
+          const warnH =
+            leftH >= 240
+              ? Math.min(108, Math.max(66, leftH * 0.24))
+              : leftH >= 120
+                ? Math.min(54, Math.max(38, leftH * 0.28))
+                : leftH >= 74
+                  ? 32
+                  : 0;
+          const warnPad = isLargeLeft ? 16 : 8;
+          const midTop = badgeY + badgeH + (isLargeLeft ? 18 : 6);
+          const midBottom = warnH > 0 ? leftY + leftH - warnH - (isLargeLeft ? 20 : 10) : leftY + leftH - 6;
+          const midH = Math.max(0, midBottom - midTop);
+
+          if (midH >= 22) {
+            const cupAreaW =
+              leftW >= 200
+                ? isLargeLeft
+                  ? Math.min(260, Math.max(120, leftW * 0.28))
+                  : Math.min(92, Math.max(60, leftW * 0.30))
+                : 0;
+            const copyW = Math.max(40, leftW - padIn * 2 - (cupAreaW > 0 ? cupAreaW + 14 : 0));
+            const copyX = leftX + padIn;
+
+            // Headline: "try our new brushes, It's special" (clean word-wrap inside copyW)
+            ctx.fillStyle = '#0F172A';
+            const headSize = isLargeLeft
+              ? Math.round(Math.min(26, 15 + (uiScale - 1) * 11))
+              : leftW >= 320 && midH >= 60
+                ? 13
+                : 11;
+            ctx.font = `700 ${headSize}px system-ui, sans-serif`;
+            ctx.textAlign = 'left';
+            const headline = "try our new brushes, It's special";
+            const words = headline.split(' ');
+            const lines: string[] = [];
+            let current = '';
+            for (const w of words) {
+              const test = current ? `${current} ${w}` : w;
+              if (ctx.measureText(test).width <= copyW || !current) {
+                current = test;
+              } else {
+                lines.push(current);
+                current = w;
+              }
+            }
+            if (current) lines.push(current);
+
+            const lineStep = headSize + (isLargeLeft ? 6 : 3);
+            const blockCenterOffset = isLargeLeft ? Math.max(0, (midH - headSize * 5) * 0.25) : 0;
+            let textY = midTop + headSize + blockCenterOffset;
+            for (let li = 0; li < Math.min(2, lines.length); li++) {
+              ctx.fillText(lines[li], copyX, textY);
+              textY += lineStep;
+            }
+
+            // Brief descriptive text lines below headline (wrapped inside copyW)
+            if (midH >= 48) {
+              ctx.fillStyle = '#475569';
+              const descSize = isLargeLeft ? Math.round(Math.min(15, 10.5 + (uiScale - 1) * 4.5)) : 9.5;
+              ctx.font = `500 ${descSize}px system-ui, sans-serif`;
+              const desc = isLargeLeft
+                ? 'Custom artist brush pack for smoother lines, rich layering, and expressive vector strokes across your desktop canvas.'
+                : 'Custom artist brush pack for smoother lines and rich layering.';
+              const descWords = desc.split(' ');
+              const descLines: string[] = [];
+              let dLine = '';
+              for (const dw of descWords) {
+                const candidate = dLine ? `${dLine} ${dw}` : dw;
+                if (ctx.measureText(candidate).width <= copyW || !dLine) {
+                  dLine = candidate;
+                } else {
+                  descLines.push(dLine);
+                  dLine = dw;
+                }
+              }
+              if (dLine) descLines.push(dLine);
+              let descY = textY + (isLargeLeft ? 10 : 3);
+              const maxDescLines = isLargeLeft ? 3 : 2;
+              for (let di = 0; di < Math.min(maxDescLines, descLines.length); di++) {
+                if (descY <= midBottom) {
+                  ctx.fillText(descLines[di], copyX, descY);
+                }
+                descY += descSize + 5;
+              }
+            }
+
+            // Cup/holder with paintbrushes illustration on right side of middle row
+            if (cupAreaW > 0 && midH >= 36) {
+              const cupCx = leftX + leftW - (isLargeLeft ? 24 : 10) - cupAreaW * 0.5;
+              const cupCy = midTop + midH * 0.52;
+              const maxCupScale = isLargeLeft ? 2.55 : 1.15;
+              const scale = Math.min(maxCupScale, Math.max(0.62, Math.min(cupAreaW / 68, midH / 58)));
+
+              ctx.save();
+              ctx.translate(cupCx, cupCy);
+              ctx.scale(scale, scale);
+
+              // Subtle backdrop circle
+              ctx.fillStyle = '#EFF6FF';
+              ctx.beginPath();
+              ctx.arc(0, -2, 27, 0, Math.PI * 2);
+              ctx.fill();
+
+              // 3 angled paintbrushes standing inside the cup
+              const brushes = [
+                { angle: -0.34, x: -7, handle: '#2563EB', tip: '#38BDF8', h: 30 },
+                { angle: 0.04, x: 0, handle: '#D97706', tip: '#F59E0B', h: 33 },
+                { angle: 0.36, x: 7, handle: '#DC2626', tip: '#FB7185', h: 29 },
+              ];
+              for (const br of brushes) {
+                ctx.save();
+                ctx.translate(br.x, 4);
+                ctx.rotate(br.angle);
+                // Wooden/colored handle
+                ctx.fillStyle = br.handle;
+                ctx.fillRect(-2.1, -br.h, 4.2, br.h);
+                // Metal ferrule
+                ctx.fillStyle = '#CBD5E1';
+                ctx.fillRect(-2.3, -br.h - 5, 4.6, 5);
+                // Paintbrush bristles tip
+                ctx.fillStyle = br.tip;
+                ctx.beginPath();
+                ctx.moveTo(-2.5, -br.h - 5);
+                ctx.quadraticCurveTo(-3.2, -br.h - 11, 0, -br.h - 14);
+                ctx.quadraticCurveTo(3.2, -br.h - 11, 2.5, -br.h - 5);
+                ctx.closePath();
+                ctx.fill();
+                ctx.restore();
+              }
+
+              // Tapered cup/holder front body
+              ctx.beginPath();
+              ctx.moveTo(-14, -2);
+              ctx.lineTo(14, -2);
+              ctx.lineTo(10.5, 22);
+              ctx.lineTo(-10.5, 22);
+              ctx.closePath();
+              ctx.fillStyle = '#334155';
+              ctx.fill();
+              ctx.strokeStyle = '#0F172A';
+              ctx.lineWidth = 1.4;
+              ctx.stroke();
+
+              // Cup top rim highlight
+              roundedRectPath(ctx, -15.5, -4.5, 31, 5, 2.5);
+              ctx.fillStyle = '#64748B';
+              ctx.fill();
+              ctx.strokeStyle = '#0F172A';
+              ctx.lineWidth = 1.1;
+              ctx.stroke();
+
+              ctx.restore();
+            }
           }
-          if (cardH >= 64) {
-            ctx.fillStyle = '#94A3B8';
-            ctx.fillRect(padX + 18, viewY + 53, Math.max(24, cardW - 36), 4);
-            ctx.fillRect(padX + 18, viewY + 61, Math.max(18, (cardW - 36) * 0.68), 4);
+
+          // Bottom prominent red-bordered box labeled "Warning"
+          if (warnH > 0) {
+            const wx = leftX + warnPad;
+            const wy = leftY + leftH - warnH - (isLargeLeft ? 14 : 6);
+            const ww = Math.max(40, leftW - warnPad * 2);
+
+            roundedRectPath(ctx, wx, wy, ww, warnH, 5);
+            ctx.fillStyle = '#FEF2F2';
+            ctx.fill();
+            ctx.strokeStyle = '#DC2626';
+            ctx.lineWidth = isLargeLeft ? 2.2 : 1.8;
+            ctx.stroke();
+
+            // Red warning triangle icon
+            const triScale = isLargeLeft ? 1.45 : 1;
+            const triX = wx + Math.round(15 * triScale);
+            const triY = wy + (warnH >= 64 ? 22 : warnH >= 40 ? 13 : warnH * 0.5);
+            ctx.save();
+            ctx.translate(triX, triY);
+            ctx.scale(triScale, triScale);
+            ctx.beginPath();
+            ctx.moveTo(0, -6);
+            ctx.lineTo(6.5, 5);
+            ctx.lineTo(-6.5, 5);
+            ctx.closePath();
+            ctx.fillStyle = '#DC2626';
+            ctx.fill();
+            ctx.fillStyle = '#FFFFFF';
+            ctx.font = '800 8.5px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('!', 0, 3.8);
+            ctx.restore();
+
+            // "Warning" heading + suspicious download/ad copy
+            ctx.fillStyle = '#B91C1C';
+            const warnHeadSize = isLargeLeft ? 15 : 10.5;
+            ctx.font = `800 ${warnHeadSize}px system-ui, sans-serif`;
+            ctx.textAlign = 'left';
+            ctx.fillText('Warning', wx + Math.round(26 * triScale), triY + Math.round(4 * triScale));
+
+            if (warnH >= 38) {
+              ctx.fillStyle = '#7F1D1D';
+              const warnBodySize = isLargeLeft ? 12.5 : 8.5;
+              ctx.font = `500 ${warnBodySize}px system-ui, sans-serif`;
+              const warnText = 'Suspicious ad detected: do not click or run unverified downloads.';
+              const warnMaxW = Math.max(40, ww - 24);
+              const wWords = warnText.split(' ');
+              const wLines: string[] = [];
+              let wl = '';
+              for (const w of wWords) {
+                const candidate = wl ? `${wl} ${w}` : w;
+                if (ctx.measureText(candidate).width <= warnMaxW || !wl) {
+                  wl = candidate;
+                } else {
+                  wLines.push(wl);
+                  wl = w;
+                }
+              }
+              if (wl) wLines.push(wl);
+              if (wLines.length >= 2 && warnH >= 44) {
+                ctx.fillText(wLines[0], wx + (isLargeLeft ? 16 : 10), wy + warnH - (isLargeLeft ? 26 : 17));
+                ctx.fillText(wLines.slice(1).join(' '), wx + (isLargeLeft ? 16 : 10), wy + warnH - (isLargeLeft ? 10 : 6));
+              } else {
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(wx + 8, wy, ww - 16, warnH);
+                ctx.clip();
+                ctx.fillText(wLines[0] ?? warnText, wx + (isLargeLeft ? 16 : 10), wy + warnH - (isLargeLeft ? 14 : 8));
+                ctx.restore();
+              }
+            } else {
+              ctx.fillStyle = '#7F1D1D';
+              ctx.font = '500 8.5px system-ui, sans-serif';
+              ctx.fillText('Suspicious ad download!', wx + 78, triY + 3);
+            }
           }
+
           ctx.restore();
         }
 
-        // Interactive Ad Banner (depressed button feedback on press — strictly NO shaking/vibrating)
+        // Right Tall Sidebar Ad Box (depressed button feedback on press — strictly NO shaking/vibrating)
         if (adR.width > 30 && adR.height > 20 && adR.y + adR.height <= rect.y + rect.height - 4) {
           const isAdHL = isBrowserHL && activeHighlight?.kind === 'browserAd';
           const isPressed = bState.adPressTimer > 0;
@@ -750,51 +1015,168 @@ function renderWindowBody(
 
           // Subtle drop shadow when unpressed
           if (!isPressed) {
-            ctx.fillStyle = 'rgba(127, 29, 29, 0.22)';
-            roundedRectPath(ctx, ax, ay + 2, adR.width, adR.height, 7);
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.14)';
+            roundedRectPath(ctx, ax + 1, ay + 2.5, adR.width, adR.height, 6);
             ctx.fill();
           }
 
-          roundedRectPath(ctx, ax, ay, adR.width, adR.height, 7);
-          ctx.fillStyle = isPressed ? '#B91C1C' : isAdHL ? '#EF4444' : '#DC2626';
+          roundedRectPath(ctx, ax, ay, adR.width, adR.height, 6);
+          ctx.fillStyle = isPressed ? '#FEF9C3' : isAdHL ? '#FFFBEB' : '#F8FAFC';
           ctx.fill();
-          ctx.strokeStyle = isPressed ? '#FDE047' : isAdHL ? '#FEF08A' : '#991B1B';
-          ctx.lineWidth = isPressed || isAdHL ? 2 : 1.2;
+          ctx.strokeStyle = isPressed ? '#D97706' : isAdHL ? '#EF4444' : '#94A3B8';
+          ctx.lineWidth = isPressed || isAdHL ? 2 : 1.4;
           ctx.stroke();
 
           ctx.save();
           ctx.beginPath();
-          ctx.rect(ax + 4, ay + 2, adR.width - 8, adR.height - 4);
+          ctx.rect(ax + 3, ay + 3, adR.width - 6, adR.height - 6);
           ctx.clip();
 
-          // Small "AD" label pill
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
-          roundedRectPath(ctx, ax + 6, ay + 6, 20, 12, 3);
+          // Top Header: "icon" badge on left, small "ad" badge + "×" mark on top-right
+          const isLargeAd = adR.width >= 210 && adR.height >= 240;
+          const hdrH = isLargeAd ? 32 : Math.min(22, adR.height * 0.22);
+          ctx.fillStyle = '#E2E8F0';
+          ctx.fillRect(ax + 1, ay + 1, adR.width - 2, hdrH);
+          ctx.strokeStyle = '#CBD5E1';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(ax + 1, ay + hdrH);
+          ctx.lineTo(ax + adR.width - 1, ay + hdrH);
+          ctx.stroke();
+
+          // Left "icon" graphic + text
+          const iconBoxSize = isLargeAd ? 17 : 13;
+          const iconBoxY = ay + (hdrH - iconBoxSize) * 0.5;
+          roundedRectPath(ctx, ax + 8, iconBoxY, iconBoxSize, iconBoxSize, 3);
+          ctx.fillStyle = '#0F172A';
           ctx.fill();
-          ctx.fillStyle = '#FDE047';
-          ctx.font = '700 8px system-ui, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText('AD', ax + 16, ay + 14.5);
-
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = '700 11px system-ui, sans-serif';
+          ctx.fillStyle = '#38BDF8';
+          ctx.fillRect(ax + 11, iconBoxY + 3, iconBoxSize - 6, iconBoxSize - 6);
+          ctx.fillStyle = '#334155';
+          ctx.font = `700 ${isLargeAd ? 11.5 : 9}px system-ui, sans-serif`;
           ctx.textAlign = 'left';
-          ctx.fillText('FREE BOOSTER PACK!', ax + 31, ay + 16);
+          ctx.fillText('icon', ax + 12 + iconBoxSize, ay + hdrH * 0.64);
 
-          if (adR.height >= 44) {
-            const ctaW = Math.min(92, adR.width - 20);
-            const ctaX = ax + (adR.width - ctaW) * 0.5;
-            const ctaY = ay + adR.height - 23;
-            roundedRectPath(ctx, ctaX, ctaY, ctaW, 17, 4);
-            ctx.fillStyle = isPressed ? '#CA8A04' : '#FACC15';
-            ctx.fill();
+          // Top-right small "ad" badge + "×" mark
+          const closeMarkX = ax + adR.width - (isLargeAd ? 14 : 11);
+          const closeMidY = ay + hdrH * 0.52;
+          const adTagW = isLargeAd ? 24 : 19;
+          const adTagH = isLargeAd ? 14 : 11;
+          const adTagX = closeMarkX - adTagW - 8;
+          roundedRectPath(ctx, adTagX, ay + (hdrH - adTagH) * 0.5, adTagW, adTagH, 3);
+          ctx.fillStyle = '#64748B';
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = `700 ${isLargeAd ? 9.5 : 7.5}px system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText('ad', adTagX + adTagW * 0.5, ay + hdrH * 0.63);
+
+          ctx.strokeStyle = '#475569';
+          ctx.lineWidth = isLargeAd ? 1.8 : 1.5;
+          ctx.beginPath();
+          ctx.moveTo(closeMarkX - 3.5, closeMidY - 3.5);
+          ctx.lineTo(closeMarkX + 3.5, closeMidY + 3.5);
+          ctx.moveTo(closeMarkX + 3.5, closeMidY - 3.5);
+          ctx.lineTo(closeMarkX - 3.5, closeMidY + 3.5);
+          ctx.stroke();
+
+          // Bottom dashed-border "Download Now" button
+          const ctaH = isLargeAd ? 36 : adR.height >= 90 ? 24 : 18;
+          const ctaPadX = isLargeAd ? 12 : 8;
+          const ctaW = Math.max(40, adR.width - ctaPadX * 2);
+          const ctaX = ax + ctaPadX;
+          const ctaY = ay + adR.height - ctaH - (isLargeAd ? 12 : 7);
+
+          // Middle stick-figure promo graphic (between header & button)
+          const stageTop = ay + hdrH + (isLargeAd ? 10 : 6);
+          const stageBot = ctaY - (isLargeAd ? 10 : 7);
+          const stageH = stageBot - stageTop;
+          if (stageH >= 24) {
+            const stageX = ax + (isLargeAd ? 10 : 7);
+            const stageW = adR.width - (isLargeAd ? 20 : 14);
+            roundedRectPath(ctx, stageX, stageTop, stageW, stageH, 4);
             ctx.fillStyle = '#0F172A';
-            ctx.font = '700 9.5px system-ui, sans-serif';
+            ctx.fill();
+            ctx.strokeStyle = '#334155';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+
+            // Stylized stick-figure promo pose inside ad stage
+            const maxFigScale = isLargeAd ? 2.55 : 1.25;
+            const figScale = Math.max(0.5, Math.min(maxFigScale, Math.min(stageW / 66, stageH / 68)));
+            const figCx = stageX + stageW * 0.5;
+            const figCy = stageTop + stageH * 0.55;
+            ctx.save();
+            ctx.translate(figCx, figCy);
+            ctx.scale(figScale, figScale);
+
+            // Subtle spotlight aura behind stick figure
+            ctx.fillStyle = 'rgba(250, 204, 21, 0.16)';
+            ctx.beginPath();
+            ctx.arc(0, -4, 24, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Stick-figure promo body (crimson-orange figure in action pose)
+            ctx.strokeStyle = '#FB923C';
+            ctx.lineWidth = 3;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            // Head
+            ctx.beginPath();
+            ctx.arc(0, -21, 6.5, 0, Math.PI * 2);
+            ctx.fillStyle = '#FB923C';
+            ctx.fill();
+            // Spine
+            ctx.beginPath();
+            ctx.moveTo(0, -14.5);
+            ctx.lineTo(-1, 2);
+            // Left arm pointing up-left
+            ctx.moveTo(0, -11);
+            ctx.lineTo(-10, -15);
+            ctx.lineTo(-15, -23);
+            // Right arm presenting forward
+            ctx.moveTo(0, -11);
+            ctx.lineTo(11, -13);
+            ctx.lineTo(17, -7);
+            // Legs wide stance
+            ctx.moveTo(-1, 2);
+            ctx.lineTo(-9, 13);
+            ctx.lineTo(-13, 23);
+            ctx.moveTo(-1, 2);
+            ctx.lineTo(9, 12);
+            ctx.lineTo(12, 23);
+            ctx.stroke();
+
+            // Sparkle star beside raised hand
+            ctx.fillStyle = '#FACC15';
+            ctx.beginPath();
+            ctx.arc(20, -10, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+
+          // Render "Download Now" CTA with dashed border
+          if (adR.height >= 44) {
+            roundedRectPath(ctx, ctaX, ctaY, ctaW, ctaH, 5);
+            ctx.fillStyle = isPressed ? '#CA8A04' : isAdHL ? '#FACC15' : '#FDE047';
+            ctx.fill();
+
+            ctx.save();
+            ctx.setLineDash(isLargeAd ? [6, 4] : [4, 3]);
+            ctx.strokeStyle = isPressed ? '#991B1B' : '#0F172A';
+            ctx.lineWidth = isLargeAd ? 2 : 1.6;
+            roundedRectPath(ctx, ctaX, ctaY, ctaW, ctaH, 5);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+
+            ctx.fillStyle = '#0F172A';
+            ctx.font = `800 ${isLargeAd ? 13.5 : 9.5}px system-ui, sans-serif`;
             ctx.textAlign = 'center';
             ctx.fillText(
               bState.adDownloadActive ? 'Downloading...' : 'Download Now',
               ctaX + ctaW * 0.5,
-              ctaY + 11.5
+              ctaY + ctaH * 0.5 + (isLargeAd ? 4.5 : 3.5)
             );
           }
           ctx.restore();
@@ -807,7 +1189,7 @@ function renderWindowBody(
             isBrowserHL &&
             activeHighlight?.kind === 'browserPageAction' &&
             activeHighlight.browserActionId === pa.id;
-          roundedRectPath(ctx, pa.rect.x, pa.rect.y, pa.rect.width, pa.rect.height, 6);
+          roundedRectPath(ctx, pa.rect.x, pa.rect.y, pa.rect.width, pa.rect.height, 5);
           ctx.fillStyle = isActHL ? '#0284C7' : '#E2E8F0';
           ctx.fill();
           if (isActHL) {
@@ -818,7 +1200,7 @@ function renderWindowBody(
           ctx.fillStyle = isActHL ? '#FFFFFF' : '#1E293B';
           ctx.font = '600 10px system-ui, sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText(pa.label, pa.rect.x + pa.rect.width * 0.5, pa.rect.y + 15.5);
+          ctx.fillText(pa.label, pa.rect.x + pa.rect.width * 0.5, pa.rect.y + pa.rect.height * 0.5 + 3.5);
         }
 
         // In-Browser Download Progress Bar
@@ -1842,99 +2224,159 @@ export function renderVirusEntity(
   const v = world.virus;
   if (!v.active) return;
 
-  const hoverBob = v.grounded ? Math.sin(v.phase) * 2.4 : 0;
+  const hoverBob = v.grounded ? Math.sin(v.phase * 1.4) * 2.8 : 0;
   const bx = v.x;
   const by = v.y + hoverBob;
+  const coreY = by - 27;
   const flash = v.hitFlash > 0.1;
+  const glitchTick = Math.floor(time * 14);
+  const isGlitchPulse = v.glitchTimer > 0 || glitchTick % 9 === 0;
+  const glitchJitterX = isGlitchPulse ? ((glitchTick % 3) - 1) * 1.8 : 0;
 
   ctx.save();
 
-  // Expanding spawn ring aura
+  // Expanding crimson-glitch octagonal spawn aura
   if (v.spawnAnimTimer > 0) {
     const p = 1 - v.spawnAnimTimer / 0.65;
     ctx.save();
     ctx.globalAlpha = Math.max(0, 1 - p);
-    ctx.strokeStyle = '#10B981';
-    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = '#F43F5E';
+    ctx.lineWidth = 2.2;
+    const rad = 14 + p * 34;
     ctx.beginPath();
-    ctx.arc(bx, by - 26, 14 + p * 34, 0, Math.PI * 2);
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4 + p * 0.6;
+      const rx = bx + Math.cos(a) * rad;
+      const ry = coreY + Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(rx, ry);
+      else ctx.lineTo(rx, ry);
+    }
+    ctx.closePath();
     ctx.stroke();
     ctx.restore();
   }
 
-  // Corrupted ground shadow
-  ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
+  // Dark corrupted floor shadow
+  ctx.fillStyle = 'rgba(127, 29, 29, 0.34)';
   ctx.beginPath();
-  ctx.ellipse(v.x, v.y - 1, 16, 4.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(v.x, v.y - 1, 17, 4.5, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  const headX = bx;
-  const headY = by - 46;
-  const neckY = by - 36;
-  const pelvisY = by - 18;
-
-  // Jagged stick-virus limbs & torso
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.strokeStyle = flash ? '#FEF08A' : '#991B1B';
-  ctx.lineWidth = 4.6;
-  ctx.beginPath();
-  // Spine
-  ctx.moveTo(headX, neckY);
-  ctx.lineTo(bx, pelvisY);
-  // Legs
-  ctx.moveTo(bx, pelvisY);
-  ctx.lineTo(bx - 9, by - 9);
-  ctx.lineTo(bx - 11, by);
-  ctx.moveTo(bx, pelvisY);
-  ctx.lineTo(bx + 9, by - 9);
-  ctx.lineTo(bx + 11, by);
-  // Clawed arms
-  const armWave = Math.sin(time * 7 + v.phase) * 3;
-  ctx.moveTo(headX, neckY + 3);
-  ctx.lineTo(bx - 13, neckY + 9 + armWave);
-  ctx.lineTo(bx - 18, neckY + 18);
-  ctx.moveTo(headX, neckY + 3);
-  ctx.lineTo(bx + 13, neckY + 9 - armWave);
-  ctx.lineTo(bx + 18, neckY + 18);
-  ctx.stroke();
-
-  // Inner bright crimson skeleton core
-  ctx.strokeStyle = flash ? '#FFFFFF' : '#EF4444';
+  // Jagged crimson geometric tendrils reaching downward/outward
+  const pulse = Math.sin(time * 6 + v.phase) * 0.12;
+  ctx.strokeStyle = flash ? '#FEF08A' : '#B91C1C';
   ctx.lineWidth = 2.2;
-  ctx.stroke();
-
-  // Spiky virus antennae on head
-  ctx.strokeStyle = '#10B981';
-  ctx.lineWidth = 1.8;
-  for (const angle of [-2.35, -1.57, -0.78]) {
+  ctx.lineJoin = 'miter';
+  const tendrils = [
+    { angle: Math.PI * 0.68, len: 22 },
+    { angle: Math.PI * 0.32, len: 22 },
+    { angle: Math.PI * 0.88, len: 19 },
+    { angle: Math.PI * 0.12, len: 19 },
+  ];
+  for (let i = 0; i < tendrils.length; i++) {
+    const td = tendrils[i];
+    const a = td.angle + Math.sin(time * 5.2 + i * 1.7) * 0.14;
+    const midX = bx + Math.cos(a) * (td.len * 0.56);
+    const midY = coreY + Math.sin(a) * (td.len * 0.56);
+    const tipX = bx + Math.cos(a + (i % 2 === 0 ? 0.18 : -0.18)) * td.len;
+    const tipY = Math.min(v.y - 2, coreY + Math.sin(a) * td.len);
     ctx.beginPath();
-    ctx.moveTo(headX + Math.cos(angle) * 8, headY + Math.sin(angle) * 8);
-    ctx.lineTo(headX + Math.cos(angle) * 15, headY + Math.sin(angle) * 15);
+    ctx.moveTo(bx + Math.cos(a) * 9, coreY + Math.sin(a) * 9);
+    ctx.lineTo(midX, midY);
+    ctx.lineTo(tipX, tipY);
     ctx.stroke();
   }
 
-  // Head orb
-  ctx.fillStyle = '#0F172A';
-  ctx.strokeStyle = flash ? '#FDE047' : '#EF4444';
-  ctx.lineWidth = 2.4;
+  // Sharp crimson-red radial geometric spikes around the core
+  const spikeCount = 8;
+  for (let i = 0; i < spikeCount; i++) {
+    const baseAngle = (i * Math.PI * 2) / spikeCount + time * 0.55 + pulse;
+    const isMajor = i % 2 === 0;
+    const innerR = 9.5;
+    const outerR = isMajor ? 22.5 : 17.5;
+    const halfSpread = isMajor ? 0.24 : 0.19;
+
+    const tipX = bx + Math.cos(baseAngle) * outerR;
+    const tipY = coreY + Math.sin(baseAngle) * outerR;
+    const leftX = bx + Math.cos(baseAngle - halfSpread) * innerR;
+    const leftY = coreY + Math.sin(baseAngle - halfSpread) * innerR;
+    const rightX = bx + Math.cos(baseAngle + halfSpread) * innerR;
+    const rightY = coreY + Math.sin(baseAngle + halfSpread) * innerR;
+
+    ctx.beginPath();
+    ctx.moveTo(leftX, leftY);
+    ctx.lineTo(tipX, tipY);
+    ctx.lineTo(rightX, rightY);
+    ctx.closePath();
+    ctx.fillStyle = flash ? '#FDE047' : isMajor ? '#DC2626' : '#991B1B';
+    ctx.fill();
+    ctx.strokeStyle = flash ? '#FFFFFF' : '#F43F5E';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+  }
+
+  // Dark obsidian / charcoal faceted core
+  const coreRadius = 11.5;
   ctx.beginPath();
-  ctx.arc(headX, headY, 9.5, 0, Math.PI * 2);
+  for (let i = 0; i < 6; i++) {
+    const a = (i * Math.PI) / 3 - Math.PI / 6;
+    const px = bx + glitchJitterX + Math.cos(a) * coreRadius;
+    const py = coreY + Math.sin(a) * coreRadius;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = flash ? '#7F1D1D' : '#090D16';
   ctx.fill();
+  ctx.strokeStyle = flash ? '#FFFFFF' : '#EF4444';
+  ctx.lineWidth = 2.0;
   ctx.stroke();
 
-  // Glowing emerald-red eyes
-  ctx.fillStyle = '#10B981';
-  ctx.fillRect(headX - 4.5, headY - 2, 3, 3);
-  ctx.fillRect(headX + 1.5, headY - 2, 3, 3);
+  // Inner charcoal bevel polygon
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) {
+    const a = (i * Math.PI) / 3 - Math.PI / 6;
+    const px = bx + glitchJitterX + Math.cos(a) * 7.2;
+    const py = coreY + Math.sin(a) * 7.2;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#18181B';
+  ctx.fill();
 
-  // Orbiting corrupted motes
+  // Menacing glowing crimson angular visor / eye slit
+  const eyeX = bx + glitchJitterX + v.facing * 1.4;
+  ctx.fillStyle = flash ? '#FFFFFF' : '#F43F5E';
+  ctx.beginPath();
+  ctx.moveTo(eyeX - 6.5, coreY - 2.6);
+  ctx.lineTo(eyeX, coreY - 0.6);
+  ctx.lineTo(eyeX + 6.5, coreY - 2.6);
+  ctx.lineTo(eyeX + 4.8, coreY + 1.4);
+  ctx.lineTo(eyeX, coreY + 2.4);
+  ctx.lineTo(eyeX - 4.8, coreY + 1.4);
+  ctx.closePath();
+  ctx.fill();
+
+  // Hot white-pink core slit
+  ctx.fillStyle = '#FFE4E6';
+  ctx.fillRect(eyeX - 3, coreY - 0.8, 6, 1.4);
+
+  // Subtle digital glitch scan-slices & corrupted data shards
+  if (isGlitchPulse) {
+    ctx.fillStyle = 'rgba(244, 63, 94, 0.78)';
+    ctx.fillRect(bx - 16 + glitchJitterX * 2, coreY - 7, 13, 1.8);
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
+    ctx.fillRect(bx + 3 - glitchJitterX * 2, coreY + 5, 11, 1.6);
+  }
+
+  // Sharp orbiting corrupted shard accents (crimson + dark charcoal)
   for (let i = 0; i < 3; i++) {
-    const a = time * 3.4 + (i * Math.PI * 2) / 3;
-    const mx = bx + Math.cos(a) * 20;
-    const my = by - 28 + Math.sin(a * 1.4) * 10;
-    ctx.fillStyle = i % 2 === 0 ? '#10B981' : '#F43F5E';
-    ctx.fillRect(mx - 1.8, my - 1.8, 3.6, 3.6);
+    const a = time * 3.2 + (i * Math.PI * 2) / 3;
+    const mx = bx + Math.cos(a) * 21;
+    const my = coreY + Math.sin(a * 1.35) * 11;
+    ctx.fillStyle = i % 2 === 0 ? '#F43F5E' : '#1E293B';
+    ctx.fillRect(mx - 2.2, my - 1.1, 4.4, 2.2);
   }
 
   ctx.restore();

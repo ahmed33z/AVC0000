@@ -201,6 +201,7 @@ export interface Stickman {
   dropThroughSurfaceKey?: string | null;
   dropThroughTimer: number;
   hangClimbCooldown?: number;
+  suppressedHangSurfaces?: Array<{ appId: AppId; kind: WindowSurfaceKind }>;
   prevDownHeld: boolean;
   coyoteTimer: number;
   jumpBufferTimer: number;

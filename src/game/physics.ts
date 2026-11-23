@@ -203,6 +203,7 @@ export function createStickman(
     trappedInBin: false,
     eliminated: false,
     superPowerTimer: 0,
+    suppressedHangSurfaces: [],
   };
 }
 
@@ -1034,7 +1035,7 @@ export function solveStickmanCollisions(
     // 3. Taskbar floor
     const effectiveFloorY =
       allowFootDip && reach && reach.targetY >= floorY
-        ? Math.max(floorY, reach.targetY + r + 2)
+        ? Math.min(worldHeight - SCREEN_MARGIN, Math.max(floorY, reach.targetY + r + 2))
         : floorY;
     if (pt.y >= effectiveFloorY - r - 2.0) {
       if (pt.y >= effectiveFloorY - r - 0.8) {
@@ -1220,7 +1221,117 @@ export function resolveStickmanWorldNow(
       shortcutSurfaces,
     });
   }
+  clampStickmanToViewport(stickman, world.width, world.height);
   return info;
+}
+
+export function clampStickmanToViewport(
+  stickman: Stickman,
+  worldWidth: number,
+  worldHeight: number
+): void {
+  if (worldWidth <= 0 || worldHeight <= 0) return;
+  const floorY = worldHeight - TASKBAR_HEIGHT;
+  const reach = stickman.interactReach;
+  const footReachKey: StickPointKey | null =
+    reach && reach.active && reach.limb === 'foot'
+      ? reach.side === 'right'
+        ? 'rFoot'
+        : 'lFoot'
+      : null;
+
+  const keys = Object.keys(stickman.points) as StickPointKey[];
+  for (const k of keys) {
+    const pt = stickman.points[k];
+    const r = pt.radius;
+    const minX = Math.min(worldWidth * 0.5, SCREEN_MARGIN + r);
+    const maxX = Math.max(minX, worldWidth - SCREEN_MARGIN - r);
+    const minY = Math.min(worldHeight * 0.5, SCREEN_MARGIN + r);
+
+    const allowFootDip =
+      k === footReachKey &&
+      reach !== null &&
+      Math.abs(pt.x - reach.targetX) < 42 &&
+      reach.targetY >= floorY;
+    const effectiveBottom = allowFootDip
+      ? Math.min(worldHeight - SCREEN_MARGIN, Math.max(floorY, reach.targetY + r + 2))
+      : Math.min(floorY, worldHeight - SCREEN_MARGIN);
+    const maxY = Math.max(minY, effectiveBottom - r);
+
+    if (pt.x < minX) {
+      const vx = pt.x - pt.prevX;
+      pt.x = minX;
+      if (vx < 0 || pt.prevX < minX) pt.prevX = minX;
+    } else if (pt.x > maxX) {
+      const vx = pt.x - pt.prevX;
+      pt.x = maxX;
+      if (vx > 0 || pt.prevX > maxX) pt.prevX = maxX;
+    }
+
+    if (pt.y < minY) {
+      const vy = pt.y - pt.prevY;
+      pt.y = minY;
+      if (vy < 0 || pt.prevY < minY) pt.prevY = minY;
+    } else if (pt.y > maxY) {
+      const vy = pt.y - pt.prevY;
+      pt.y = maxY;
+      if (vy > 0 || pt.prevY > maxY) pt.prevY = maxY;
+    }
+  }
+}
+
+function addSuppressedHangSurface(
+  stickman: Stickman,
+  appId: AppId,
+  kind: WindowSurfaceKind
+): void {
+  if (!stickman.suppressedHangSurfaces) {
+    stickman.suppressedHangSurfaces = [];
+  }
+  if (!stickman.suppressedHangSurfaces.some((s) => s.appId === appId && s.kind === kind)) {
+    stickman.suppressedHangSurfaces.push({ appId, kind });
+  }
+}
+
+function removeSuppressedHangSurface(
+  stickman: Stickman,
+  appId: AppId,
+  kind: WindowSurfaceKind
+): void {
+  if (!stickman.suppressedHangSurfaces || stickman.suppressedHangSurfaces.length === 0) return;
+  stickman.suppressedHangSurfaces = stickman.suppressedHangSurfaces.filter(
+    (s) => !(s.appId === appId && s.kind === kind)
+  );
+}
+
+function isHangSurfaceSuppressed(
+  stickman: Stickman,
+  appId: AppId,
+  kind: WindowSurfaceKind
+): boolean {
+  return Boolean(
+    stickman.suppressedHangSurfaces?.some((s) => s.appId === appId && s.kind === kind)
+  );
+}
+
+function pruneSuppressedHangSurfaces(stickman: Stickman, world: DesktopWorld): void {
+  const list = stickman.suppressedHangSurfaces;
+  if (!list || list.length === 0) return;
+  const pts = stickman.points;
+  const footY = Math.max(pts.lFoot.y, pts.rFoot.y) + 4.5;
+  stickman.suppressedHangSurfaces = list.filter((entry) => {
+    const s = findWindowSurface(world, entry.appId, entry.kind);
+    if (!s) return false;
+    const withinHorizontalBoundary =
+      pts.pelvis.x >= s.rect.x - 16 && pts.pelvis.x <= s.rect.x + s.rect.width + 16;
+    if (!withinHorizontalBoundary) return false;
+    const cleanlyAboveSurface = pts.pelvis.y < s.surfaceY - 22 && footY < s.surfaceY - 4;
+    if (cleanlyAboveSurface) return false;
+    const cleanlyFarBelowBottom =
+      pts.head.y - 26 > s.hangY + 24 && pts.pelvis.y > s.hangY + 92;
+    if (cleanlyFarBelowBottom) return false;
+    return true;
+  });
 }
 
 export function triggerCoopBoostJump(stickman: Stickman, dt: number): boolean {
@@ -1381,6 +1492,8 @@ export function stepStickmanPhysics(
     stickman.superPowerTimer = Math.max(0, stickman.superPowerTimer - clampedDt);
   }
 
+  pruneSuppressedHangSurfaces(stickman, world);
+
   if (stickman.eliminated) {
     stickman.cursorGrabbed = false;
     stickman.trappedInBin = false;
@@ -1427,6 +1540,7 @@ export function stepStickmanPhysics(
     snap('rKnee', cx + 5, rimY + 29);
     snap('rFoot', cx + 6, rimY + 36);
 
+    clampStickmanToViewport(stickman, world.width, world.height);
     stickman.grounded = false;
     stickman.cursorGrabbed = false;
     stickman.wallClingSide = 0;
@@ -1687,6 +1801,7 @@ export function stepStickmanPhysics(
         stickman.pose = 'hang';
       }
 
+      clampStickmanToViewport(stickman, world.width, world.height);
       stickman.insideWindowId = resolveInsideWindowId(
         world,
         ptsPull.pelvis.x,
@@ -1739,6 +1854,7 @@ export function stepStickmanPhysics(
         stickman.standingSurface.kind
       );
       if (surf && !isPointOccludedByFrontWindow(world, surf.appId, stickman.points.pelvis.x, surf.surfaceY)) {
+      removeSuppressedHangSurface(stickman, surf.appId, surf.kind);
       const anchorX = clamp(stickman.points.pelvis.x, surf.minX, surf.maxX);
       stickman.hangState = {
         active: true,
@@ -1784,6 +1900,7 @@ export function stepStickmanPhysics(
     const hang = stickman.hangState;
     const liveSurf = findWindowSurface(world, hang.appId, hang.kind);
     if (!liveSurf || stickman.hurtTimer > 0 || stickman.cursorGrabbed) {
+      addSuppressedHangSurface(stickman, hang.appId, hang.kind);
       stickman.hangState = null;
       stickman.hangKickTimer = 0;
       stickman.grounded = false;
@@ -1853,6 +1970,7 @@ export function stepStickmanPhysics(
         stickman.grounded = false;
         stickman.pose = 'hang';
         events.jumped = true;
+        clampStickmanToViewport(stickman, world.width, world.height);
         stickman.insideWindowId = resolveInsideWindowId(
           world,
           stickman.points.pelvis.x,
@@ -1869,6 +1987,7 @@ export function stepStickmanPhysics(
 
       // Press Down while hanging -> deliberate release & drop to next lower surface
       if (downJustPressed && canAct) {
+        addSuppressedHangSurface(stickman, hang.appId, hang.kind);
         stickman.dropThroughAppId = hang.appId;
         stickman.dropThroughKind = hang.kind;
         stickman.dropThroughTimer = 0.46;
@@ -2261,6 +2380,7 @@ export function stepStickmanPhysics(
           ptsHang[k].prevY = ptsHang[k].y;
         }
 
+        clampStickmanToViewport(stickman, world.width, world.height);
         stickman.grounded = false;
         stickman.standingSurface = null;
         stickman.pose = 'hang';
@@ -2389,6 +2509,7 @@ export function stepStickmanPhysics(
         stickman.grounded = false;
         stickman.pose = 'wallCling';
       }
+      clampStickmanToViewport(stickman, world.width, world.height);
       stickman.insideWindowId = resolveInsideWindowId(
         world,
         ptsClimb.pelvis.x,
@@ -4151,6 +4272,9 @@ export function stepStickmanPhysics(
         ) {
           continue;
         }
+        if (isHangSurfaceSuppressed(stickman, s.appId, s.kind)) {
+          continue;
+        }
         if (isPointOccludedByFrontWindow(world, s.appId, pts.pelvis.x, s.surfaceY)) {
           continue;
         }
@@ -4315,6 +4439,8 @@ export function stepStickmanPhysics(
   } else {
     stickman.standingSurface = null;
   }
+
+  clampStickmanToViewport(stickman, world.width, world.height);
 
   // Determine expressive pose state & canonical actionState
   const finalVx = (pts.pelvis.x - pts.pelvis.prevX) / subDt;

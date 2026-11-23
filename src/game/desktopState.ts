@@ -1125,10 +1125,25 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
     if (virus.spawnAnimTimer > 0) virus.spawnAnimTimer = Math.max(0, virus.spawnAnimTimer - dt);
 
     const floorY = world.height - world.taskbarHeight;
+    const virusMarginX = Math.min(26, Math.max(10, world.width * 0.1));
+    const virusMinY = Math.min(56, floorY);
     const virusGravity = 1480;
     virus.vy = Math.min(1150, virus.vy + virusGravity * dt);
-    virus.x = clamp(virus.x + virus.vx * dt, 20, world.width - 20);
-    const nextY = virus.y + virus.vy * dt;
+    const rawVirusX = virus.x + virus.vx * dt;
+    if (rawVirusX < virusMarginX) {
+      virus.x = virusMarginX;
+      if (virus.vx < 0) virus.vx = 0;
+    } else if (rawVirusX > world.width - virusMarginX) {
+      virus.x = world.width - virusMarginX;
+      if (virus.vx > 0) virus.vx = 0;
+    } else {
+      virus.x = rawVirusX;
+    }
+    let nextY = virus.y + virus.vy * dt;
+    if (nextY < virusMinY) {
+      nextY = virusMinY;
+      if (virus.vy < 0) virus.vy = 0;
+    }
 
     let landed = false;
     let landingY = floorY;
@@ -1155,13 +1170,13 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
     }
 
     if (landed) {
-      virus.y = landingY;
+      virus.y = clamp(landingY, virusMinY, floorY);
       virus.vy = 0;
       virus.vx *= Math.pow(0.0005, dt);
       if (Math.abs(virus.vx) < 4) virus.vx = 0;
       virus.grounded = true;
     } else {
-      virus.y = nextY;
+      virus.y = clamp(nextY, virusMinY, floorY);
       virus.grounded = false;
     }
   }
@@ -1409,21 +1424,21 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.quickLinkRects = [];
 
     const hasBottomBar = bState.adDownloadActive || bState.adDownloadComplete;
-    const bottomReserve = hasBottomBar ? 32 : 8;
+    const bottomReserve = hasBottomBar ? 30 : 8;
     const availH = Math.max(46, viewH - bottomReserve);
 
-    if (viewW >= 320) {
-      const adW = clamp(viewW * 0.41, 148, 224);
-      const adH = clamp(availH * 0.54, 48, 78);
+    if (viewW >= 250) {
+      const adW = clamp(viewW * 0.32, 112, 300);
+      const adH = Math.max(46, availH - 12);
       bState.adBannerRect = {
         x: viewX + viewW - adW - 4,
-        y: viewY + Math.max(8, Math.min(18, (availH - adH) * 0.3)),
+        y: viewY + 6,
         width: adW,
         height: adH,
       };
     } else {
-      const adW = Math.max(120, viewW - 12);
-      const adH = clamp(availH * 0.42, 34, 50);
+      const adW = Math.max(110, viewW - 12);
+      const adH = clamp(availH * 0.42, 34, 52);
       bState.adBannerRect = {
         x: viewX + 6,
         y: viewY + Math.max(26, availH - adH - 6),
@@ -1432,16 +1447,17 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
       };
     }
 
-    if (viewH >= 96) {
-      const btnH = 24;
-      const btnW = Math.min(118, Math.max(82, viewW * 0.28));
+    const leftColW = Math.max(60, bState.adBannerRect.x - viewX - 14);
+    if (viewW >= 250 && viewH >= 96 && leftColW >= 150) {
+      const btnH = availH >= 280 && leftColW >= 460 ? 28 : 20;
+      const btnW = clamp(leftColW * 0.24, 72, 126);
       bState.pageActionRects = [
         {
           id: 'openHome',
           label: 'Back to Home',
           rect: {
-            x: viewX + 6,
-            y: viewY + Math.min(availH - btnH - 4, 82),
+            x: viewX + 4 + leftColW - btnW,
+            y: viewY + (availH >= 280 && leftColW >= 460 ? 12 : 6),
             width: btnW,
             height: btnH,
           },

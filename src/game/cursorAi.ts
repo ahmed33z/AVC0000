@@ -23,10 +23,12 @@ import {
   planCreatureRoute,
 } from './creatureNav';
 import {
+  clampStickmanToViewport,
   GRAVITY,
   launchStickmanWithVelocity,
   resolvePointAgainstRect,
   resolveStickmanWorldNow,
+  SCREEN_MARGIN,
 } from './physics';
 import {
   AppId,
@@ -48,6 +50,70 @@ let nextSwordId = 1;
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
+}
+
+export function clampCreatureToViewport(
+  creature: DrawnCreatureState,
+  worldWidth: number,
+  worldHeight: number
+): void {
+  if (worldWidth <= 0 || worldHeight <= 0) return;
+  const floorY = worldHeight - TASKBAR_HEIGHT;
+  for (let i = 0; i < creature.points.length; i++) {
+    const pt = creature.points[i];
+    const r = pt.radius || 4.5;
+    const minX = Math.min(worldWidth * 0.5, SCREEN_MARGIN + r);
+    const maxX = Math.max(minX, worldWidth - SCREEN_MARGIN - r);
+    const minY = Math.min(worldHeight * 0.5, SCREEN_MARGIN + r);
+    const maxY = Math.max(minY, Math.min(floorY, worldHeight - SCREEN_MARGIN) - r);
+
+    if (pt.x < minX) {
+      const vx = pt.x - pt.prevX;
+      pt.x = minX;
+      if (vx < 0 || pt.prevX < minX) pt.prevX = minX;
+    } else if (pt.x > maxX) {
+      const vx = pt.x - pt.prevX;
+      pt.x = maxX;
+      if (vx > 0 || pt.prevX > maxX) pt.prevX = maxX;
+    }
+
+    if (pt.y < minY) {
+      const vy = pt.y - pt.prevY;
+      pt.y = minY;
+      if (vy < 0 || pt.prevY < minY) pt.prevY = minY;
+    } else if (pt.y > maxY) {
+      const vy = pt.y - pt.prevY;
+      pt.y = maxY;
+      if (vy > 0 || pt.prevY > maxY) pt.prevY = maxY;
+    }
+  }
+}
+
+export function clampSwordToViewport(
+  sw: DroppedSword,
+  worldWidth: number,
+  worldHeight: number
+): void {
+  if (worldWidth <= 0 || worldHeight <= 0) return;
+  const floorY = worldHeight - TASKBAR_HEIGHT;
+  const minX = Math.min(worldWidth * 0.5, 18);
+  const maxX = Math.max(minX, worldWidth - 18);
+  const minY = Math.min(worldHeight * 0.5, 14);
+  const maxY = Math.max(minY, floorY - 4);
+  if (sw.x < minX) {
+    sw.x = minX;
+    if (sw.vx < 0) sw.vx = 0;
+  } else if (sw.x > maxX) {
+    sw.x = maxX;
+    if (sw.vx > 0) sw.vx = 0;
+  }
+  if (sw.y < minY) {
+    sw.y = minY;
+    if (sw.vy < 0) sw.vy = 0;
+  } else if (sw.y > maxY) {
+    sw.y = maxY;
+    if (sw.vy > 0) sw.vy = 0;
+  }
 }
 
 function makeCreaturePoint(x: number, y: number, radius = 4.5): VerletPoint {
@@ -627,7 +693,7 @@ function spawnDroppedSword(
   canAutoCatch = false,
   bypassBarriers = false,
   insideWindowId: AppId | null = null
-): void {
+): DroppedSword {
   const sword: DroppedSword = {
     id: nextSwordId++,
     x,
@@ -650,6 +716,7 @@ function spawnDroppedSword(
     canAutoCatch,
   };
   cursor.droppedSwords.push(sword);
+  return sword;
 }
 
 function spawnCreatureDroppedSword(
@@ -1039,6 +1106,7 @@ function stepActiveDrawnCreature(
       creature.grounded = false;
       creature.standingSurface = null;
     }
+    clampCreatureToViewport(creature, world.width, world.height);
   } else {
     // Speed scales cleanly with drawn parts: incomplete / legless enemies move slower & limp
     const moveSpeed = creature.isComplete
@@ -1390,6 +1458,7 @@ function stepActiveDrawnCreature(
         setPt(12, swArm.endX + f * 22, swArm.endY - 19);
       }
     }
+    clampCreatureToViewport(creature, world.width, world.height);
   }
 
   // Player melee / sword / dash / hanging-kick attacks hitting the creature
@@ -1433,6 +1502,7 @@ function stepActiveDrawnCreature(
       creature.points[i].prevX = creature.points[i].x - pushDir * 360 * subDt;
       creature.points[i].prevY = creature.points[i].y + 240 * subDt;
     }
+    clampCreatureToViewport(creature, world.width, world.height);
     if (creature.hp <= 0) {
       events.creatureDispelled = true;
       events.impactX = core.x;
@@ -1531,6 +1601,7 @@ export function hitRecycleBin(
         trapped.points[k].prevY = trapped.points[k].y;
       }
       launchStickmanWithVelocity(trapped, ejectDir * 270, -480, Math.max(dt, 1 / 60), false);
+      clampStickmanToViewport(trapped, world.width, world.height);
       trapped.invulnTimer = Math.max(trapped.invulnTimer, 0.75);
       trapped.launchGraceTimer = 0.35;
     }
@@ -1574,8 +1645,18 @@ export function hitDownloadedFile(
     dFile.active = false;
     dFile.hits = 0;
     dFile.comboResetTimer = 0;
-    const cx = dFile.rect.x + dFile.rect.width * 0.5;
-    const cy = dFile.rect.y + dFile.rect.height - 6;
+    const virusMarginX = Math.min(26, Math.max(10, world.width * 0.1));
+    const virusMinY = Math.min(56, world.height - TASKBAR_HEIGHT);
+    const cx = clamp(
+      dFile.rect.x + dFile.rect.width * 0.5,
+      virusMarginX,
+      Math.max(virusMarginX, world.width - virusMarginX)
+    );
+    const cy = clamp(
+      dFile.rect.y + dFile.rect.height - 6,
+      virusMinY,
+      Math.max(virusMinY, world.height - TASKBAR_HEIGHT)
+    );
     world.virus = {
       active: true,
       x: cx,
@@ -2590,9 +2671,15 @@ export function stepCursorAndCreatures(
         const wallDir = cursor.smashDirection;
         const cageW = 112;
         const cageH = 114;
-        const cageX = wallDir === -1 ? 18 : world.width - 18 - cageW;
-        const cageBottom = clamp(cursor.throwTargetY + 48, 260, floorY);
-        const cageTop = Math.max(148, cageBottom - cageH);
+        const cageMarginX = SCREEN_MARGIN + 8;
+        const cageMarginTop = SCREEN_MARGIN + 8;
+        const cageX = clamp(
+          wallDir === -1 ? 18 : world.width - 18 - cageW,
+          cageMarginX,
+          Math.max(cageMarginX, world.width - cageMarginX - cageW)
+        );
+        const cageBottom = clamp(cursor.throwTargetY + 48, Math.min(260, floorY), floorY);
+        const cageTop = Math.max(cageMarginTop, cageBottom - cageH);
 
         // Hard wall slam damage & impact
         target.squashX = 0.62;
@@ -2618,6 +2705,7 @@ export function stepCursorAndCreatures(
           target.points[k].prevX = target.points[k].x;
           target.points[k].prevY = target.points[k].y;
         }
+        clampStickmanToViewport(target, world.width, world.height);
 
         // Remove any prior cage for this target and start dragging translucent blue Windows Selection Box
         for (let ci = world.selectionCages.length - 1; ci >= 0; ci--) {
@@ -2676,8 +2764,8 @@ export function stepCursorAndCreatures(
         width: Math.max(4, Math.abs(curX - cage.startX)),
         height: Math.max(4, Math.abs(curY - cage.startY)),
       };
-      cursor.x = curX;
-      cursor.y = curY;
+      cursor.x = clamp(curX, 10, world.width - 10);
+      cursor.y = clamp(curY, 10, world.height - 10);
 
       if (cage.dragProgress >= 1) {
         cage.isDragging = false;
@@ -3227,6 +3315,7 @@ export function stepCursorAndCreatures(
           creature.points[i].prevX = creature.points[i].x;
           creature.points[i].prevY = creature.points[i].y;
         }
+        clampCreatureToViewport(creature, world.width, world.height);
       }
 
       // Cursor stops drawing ONLY when the player closes the Paint window via its X button
@@ -4168,6 +4257,7 @@ export function stepCursorAndCreatures(
         sw.restingOffsetX = undefined;
       }
     }
+    clampSwordToViewport(sw, world.width, world.height);
   }
 
   // --- STEP ALL ACTIVE DRAWN CREATURES ---
@@ -4177,9 +4267,16 @@ export function stepCursorAndCreatures(
       const alive = stepActiveDrawnCreature(c, creatures, cursor, world, player, clampedDt, events);
       if (!alive) {
         creatures.splice(i, 1);
+      } else {
+        clampCreatureToViewport(c, world.width, world.height);
       }
+    } else {
+      clampCreatureToViewport(c, world.width, world.height);
     }
   }
+
+  cursor.x = clamp(cursor.x, 10, Math.max(10, world.width - 10));
+  cursor.y = clamp(cursor.y, 10, Math.max(10, world.height - 10));
 
   return events;
 }
