@@ -1,4 +1,8 @@
 import {
+  computeAmazingStoreContentLayout,
+  createDefaultSecretBrushState,
+} from './browserContent';
+import {
   AppId,
   BrowserPageEntry,
   BrowserPageKind,
@@ -36,8 +40,8 @@ const BROWSER_PAGES: Record<BrowserPageKind, BrowserPageEntry> = {
   },
   content: {
     pageKind: 'content',
-    title: 'Creator News',
-    url: 'https://feed.stickos.local/showcase',
+    title: 'Amazing Store',
+    url: 'https://amazingstore.tech/digital/desktop',
     accent: '#10B981',
   },
 };
@@ -61,6 +65,9 @@ export function createDefaultBrowserState(): BrowserWindowState {
     activeTabId: 1,
     nextTabId: 2,
     refreshTimer: 0,
+    refreshDuration: 0.72,
+    downloadAnimTime: 0,
+    downloadItemLabel: 'patch_pack.exe',
     tabRects: [],
     newTabButtonRect: { x: 0, y: 0, width: 0, height: 0 },
     backButtonRect: { x: 0, y: 0, width: 0, height: 0 },
@@ -68,9 +75,17 @@ export function createDefaultBrowserState(): BrowserWindowState {
     refreshButtonRect: { x: 0, y: 0, width: 0, height: 0 },
     homeButtonRect: { x: 0, y: 0, width: 0, height: 0 },
     addressBarRect: { x: 0, y: 0, width: 0, height: 0 },
+    profileIconRect: { x: 0, y: 0, width: 0, height: 0 },
+    downloadIconRect: { x: 0, y: 0, width: 0, height: 0 },
+    extensionsIconRect: { x: 0, y: 0, width: 0, height: 0 },
     searchBarRect: { x: 0, y: 0, width: 0, height: 0 },
     searchSubmitRect: { x: 0, y: 0, width: 0, height: 0 },
     adBannerRect: { x: 0, y: 0, width: 0, height: 0 },
+    warningBoxRect: { x: 0, y: 0, width: 0, height: 0 },
+    newHeaderRect: { x: 0, y: 0, width: 0, height: 0 },
+    contentCardRect: { x: 0, y: 0, width: 0, height: 0 },
+    contentTextLines: [],
+    secretBrush: createDefaultSecretBrushState(),
     adPressTimer: 0,
     adDownloadActive: false,
     adDownloadProgress: 0,
@@ -1067,10 +1082,12 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
     world.browser.adPressTimer = Math.max(0, world.browser.adPressTimer - dt);
   }
   if (world.browser.adDownloadActive) {
+    world.browser.downloadAnimTime += dt;
     world.browser.adDownloadProgress = Math.min(1, world.browser.adDownloadProgress + dt * 0.92);
     if (world.browser.adDownloadProgress >= 1) {
       world.browser.adDownloadActive = false;
       world.browser.adDownloadComplete = true;
+      world.browser.downloadAnimTime = 0;
       if (!world.downloadedFile.active && !world.virus.active) {
         world.downloadedFile.active = true;
         world.downloadedFile.hits = 0;
@@ -1079,6 +1096,8 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
         world.downloadedFile.hitFlash = 0.65;
       }
     }
+  } else {
+    world.browser.downloadAnimTime = 0;
   }
   updateBrowserLayoutRects(world);
 
@@ -1225,6 +1244,10 @@ export function openAppFromStickman(world: DesktopWorld, appId: AppId): boolean 
     app.interactionPulse = 1;
     app.pushVx = 0;
     world.startMenu.isOpen = false;
+    if (appId === 'browser') {
+      world.browser.refreshDuration = 0.6;
+      world.browser.refreshTimer = 0.6;
+    }
     return true;
   }
 
@@ -1291,9 +1314,17 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.refreshButtonRect = { ...offRect };
     bState.homeButtonRect = { ...offRect };
     bState.addressBarRect = { ...offRect };
+    bState.profileIconRect = { ...offRect };
+    bState.downloadIconRect = { ...offRect };
+    bState.extensionsIconRect = { ...offRect };
     bState.searchBarRect = { ...offRect };
     bState.searchSubmitRect = { ...offRect };
     bState.adBannerRect = { ...offRect };
+    bState.warningBoxRect = { ...offRect };
+    bState.newHeaderRect = { ...offRect };
+    bState.contentCardRect = { ...offRect };
+    bState.contentTextLines = [];
+    bState.secretBrush.dockRect = { ...offRect };
     bState.quickLinkRects = [];
     bState.pageActionRects = [];
     return;
@@ -1335,16 +1366,27 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     height: 22,
   };
 
-  // Nav & Address Bar
+  // Nav & Address Bar + Top-Right 3 Icons (Profile Avatar, Download Indicator, Extensions)
   const navY = bodyY + tabBarH + 5;
   bState.backButtonRect = { x: bodyX + 10, y: navY, width: 24, height: 24 };
   bState.forwardButtonRect = { x: bodyX + 38, y: navY, width: 24, height: 24 };
   bState.refreshButtonRect = { x: bodyX + 66, y: navY, width: 24, height: 24 };
   bState.homeButtonRect = { x: bodyX + 94, y: navY, width: 24, height: 24 };
+
+  const navIconSize = 22;
+  const navIconGap = 3;
+  const extX = bodyX + bodyW - navIconSize - 10;
+  const dlX = extX - navIconSize - navIconGap;
+  const profX = dlX - navIconSize - navIconGap;
+  bState.profileIconRect = { x: profX, y: navY + 1, width: navIconSize, height: navIconSize };
+  bState.downloadIconRect = { x: dlX, y: navY + 1, width: navIconSize, height: navIconSize };
+  bState.extensionsIconRect = { x: extX, y: navY + 1, width: navIconSize, height: navIconSize };
+
+  const addrX = bodyX + 124;
   bState.addressBarRect = {
-    x: bodyX + 124,
+    x: addrX,
     y: navY - 1,
-    width: Math.max(60, bodyW - 136),
+    width: Math.max(48, profX - addrX - 8),
     height: 26,
   };
 
@@ -1359,6 +1401,11 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.searchBarRect = { ...offRect };
     bState.searchSubmitRect = { ...offRect };
     bState.adBannerRect = { ...offRect };
+    bState.warningBoxRect = { ...offRect };
+    bState.newHeaderRect = { ...offRect };
+    bState.contentCardRect = { ...offRect };
+    bState.contentTextLines = [];
+    bState.secretBrush.dockRect = { ...offRect };
     bState.pageActionRects = [];
     // Reconnect button rect inside offline viewport
     const btnW = Math.min(132, Math.max(80, viewW * 0.42));
@@ -1376,6 +1423,11 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
   } else if (activeTab.pageKind === 'newtab') {
     bState.pageActionRects = [];
     bState.adBannerRect = { ...offRect };
+    bState.warningBoxRect = { ...offRect };
+    bState.newHeaderRect = { ...offRect };
+    bState.contentCardRect = { ...offRect };
+    bState.contentTextLines = [];
+    bState.secretBrush.dockRect = { ...offRect };
     const barW = Math.min(480, Math.max(150, viewW * 0.76));
     const barH = 28;
     const submitW = 44;
@@ -1410,7 +1462,7 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.quickLinkRects = Array.from({ length: shortcutCount }, (_, idx) => ({
       pageKind: (idx === 0 ? 'content' : 'newtab') as BrowserPageKind,
       slotIndex: idx,
-      label: idx === 0 ? 'Creator News' : '<New shortcut >',
+      label: idx === 0 ? 'Amazing Store' : '<New shortcut >',
       rect: {
         x: rowStartX + idx * (cardW + gapX),
         y: gridTop,
@@ -1423,8 +1475,7 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.searchSubmitRect = { ...offRect };
     bState.quickLinkRects = [];
 
-    const hasBottomBar = bState.adDownloadActive || bState.adDownloadComplete;
-    const bottomReserve = hasBottomBar ? 30 : 8;
+    const bottomReserve = 8;
     const availH = Math.max(46, viewH - bottomReserve);
 
     if (viewW >= 250) {
@@ -1447,17 +1498,36 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
       };
     }
 
-    const leftColW = Math.max(60, bState.adBannerRect.x - viewX - 14);
+    const storeLayout = computeAmazingStoreContentLayout(
+      viewX,
+      viewY,
+      viewW,
+      viewH,
+      bState.adBannerRect
+    );
+    bState.contentCardRect = storeLayout.contentCardRect;
+    bState.newHeaderRect = storeLayout.newHeaderRect;
+    bState.warningBoxRect = storeLayout.warningBoxRect;
+    bState.contentTextLines = storeLayout.contentTextLines;
+    bState.secretBrush.dockRect = storeLayout.brushDockRect;
+    bState.secretBrush.scale = storeLayout.brushScale;
+
+    const leftColW = Math.max(60, bState.adBannerRect.x - viewX - 10);
     if (viewW >= 250 && viewH >= 96 && leftColW >= 150) {
       const btnH = availH >= 280 && leftColW >= 460 ? 28 : 20;
-      const btnW = clamp(leftColW * 0.24, 72, 126);
+      const brushRight =
+        storeLayout.brushDockRect.width > 0
+          ? storeLayout.brushDockRect.x + storeLayout.brushDockRect.width + 8
+          : viewX + 90;
+      const maxBtnW = Math.max(58, viewX + leftColW - 10 - brushRight);
+      const btnW = Math.min(maxBtnW, clamp(leftColW * 0.24, 72, 126));
       bState.pageActionRects = [
         {
           id: 'openHome',
           label: 'Back to Home',
           rect: {
-            x: viewX + 4 + leftColW - btnW,
-            y: viewY + (availH >= 280 && leftColW >= 460 ? 12 : 6),
+            x: viewX + leftColW - btnW - 10,
+            y: viewY + (availH >= 280 && leftColW >= 460 ? 16 : 10),
             width: btnW,
             height: btnH,
           },
@@ -1470,6 +1540,11 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.searchBarRect = { ...offRect };
     bState.searchSubmitRect = { ...offRect };
     bState.adBannerRect = { ...offRect };
+    bState.warningBoxRect = { ...offRect };
+    bState.newHeaderRect = { ...offRect };
+    bState.contentCardRect = { ...offRect };
+    bState.contentTextLines = [];
+    bState.secretBrush.dockRect = { ...offRect };
     bState.quickLinkRects = [];
 
     if (viewH >= 96) {
@@ -1536,6 +1611,8 @@ export function addBrowserTab(world: DesktopWorld, pageKind: BrowserPageKind = '
   bState.tabs.push(tab);
   bState.activeTabId = tab.id;
   bState.searchFocused = false;
+  bState.refreshDuration = 0.6;
+  bState.refreshTimer = 0.6;
   updateBrowserLayoutRects(world);
   return tab;
 }
@@ -1546,7 +1623,8 @@ export function navigateBrowserPage(world: DesktopWorld, pageKind: BrowserPageKi
   const entry = BROWSER_PAGES[pageKind];
   world.browser.searchFocused = false;
   if (tab.pageKind === pageKind) {
-    world.browser.refreshTimer = 0.45;
+    world.browser.refreshDuration = 0.72;
+    world.browser.refreshTimer = 0.72;
     return true;
   }
   const nextHistory = tab.history.slice(0, tab.historyIndex + 1);
@@ -1557,7 +1635,8 @@ export function navigateBrowserPage(world: DesktopWorld, pageKind: BrowserPageKi
   tab.title = entry.title;
   tab.url = entry.url;
   tab.accent = entry.accent;
-  world.browser.refreshTimer = 0.45;
+  world.browser.refreshDuration = 0.72;
+  world.browser.refreshTimer = 0.72;
   updateBrowserLayoutRects(world);
   return true;
 }
@@ -1572,7 +1651,8 @@ export function browserGoBack(world: DesktopWorld): boolean {
   tab.url = entry.url;
   tab.accent = entry.accent;
   world.browser.searchFocused = false;
-  world.browser.refreshTimer = 0.35;
+  world.browser.refreshDuration = 0.55;
+  world.browser.refreshTimer = 0.55;
   updateBrowserLayoutRects(world);
   return true;
 }
@@ -1587,20 +1667,33 @@ export function browserGoForward(world: DesktopWorld): boolean {
   tab.url = entry.url;
   tab.accent = entry.accent;
   world.browser.searchFocused = false;
-  world.browser.refreshTimer = 0.35;
+  world.browser.refreshDuration = 0.55;
+  world.browser.refreshTimer = 0.55;
   updateBrowserLayoutRects(world);
   return true;
 }
 
 export function browserRefresh(world: DesktopWorld): void {
-  world.browser.refreshTimer = 0.55;
+  world.browser.refreshDuration = 0.72;
+  world.browser.refreshTimer = 0.72;
 }
 
 export function resolveBrowserSearchTarget(query: string): BrowserPageKind | null {
   const q = query.trim().toLowerCase();
   if (!q) return null;
   if (q === 'home' || q === 'newtab') return 'newtab';
-  if (q === 'content' || q === 'news' || q === 'feed' || q === 'creator') return 'content';
+  if (
+    q === 'content' ||
+    q === 'news' ||
+    q === 'feed' ||
+    q === 'creator' ||
+    q === 'store' ||
+    q === 'amazing' ||
+    q === 'amazingstore' ||
+    q === 'brushes'
+  ) {
+    return 'content';
+  }
   return 'search';
 }
 
@@ -1612,6 +1705,7 @@ export function triggerBrowserAdDownload(world: DesktopWorld): boolean {
       bState.adDownloadActive = true;
       bState.adDownloadProgress = 0;
       bState.adDownloadComplete = false;
+      bState.downloadAnimTime = 0;
     } else {
       bState.adDownloadProgress = 1;
       bState.adDownloadComplete = true;
@@ -1657,7 +1751,8 @@ export function submitBrowserSearch(world: DesktopWorld, customQuery?: string): 
   tab.url = entry.url;
   tab.accent = entry.accent;
   bState.searchFeedback = `Search: "${cleanQuery}"`;
-  bState.refreshTimer = 0.45;
+  bState.refreshDuration = 0.65;
+  bState.refreshTimer = 0.65;
   updateBrowserLayoutRects(world);
   return 'search';
 }

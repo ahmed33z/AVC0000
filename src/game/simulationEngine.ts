@@ -1,4 +1,5 @@
 import { SoundEffect } from './audio';
+import { stepSecretBrushPhysics } from './browserContent';
 import {
   getCharacterVisualProfile,
   SerializableActorSnapshot,
@@ -13,6 +14,7 @@ import {
 import {
   createDesktopWorld,
   executeInteractTarget,
+  isPointOccludedByFrontWindow,
   stepDesktopWorld,
   stepSystemMetrics,
   StickmanWorldFeedback,
@@ -318,6 +320,29 @@ export function stepFixedSimulationTick(
     cursorEnabled
   );
 
+  const dockR = sim.world.browser.secretBrush.dockRect;
+  const isBrushDockUnoccluded =
+    dockR.width > 4 &&
+    !isPointOccludedByFrontWindow(
+      sim.world,
+      'browser',
+      dockR.x + dockR.width * 0.5,
+      dockR.y + dockR.height * 0.5
+    );
+  const brushEvents = stepSecretBrushPhysics(
+    sim.world,
+    [sim.player, sim.redPlayer, sim.partner],
+    activeStickman,
+    {
+      pressed: resolved.intent.pickThrowPressed,
+      rawHeld: resolved.pickThrowHeld,
+      aimX: resolved.intent.throwAimX ?? activeStickman.facing,
+      aimY: resolved.intent.throwAimY ?? 0,
+    },
+    isBrushDockUnoccluded,
+    dt
+  );
+
   stepSystemMetrics(
     sim.world,
     sim.creatures.filter((c) => c.status === 'active').length,
@@ -463,6 +488,25 @@ export function stepFixedSimulationTick(
     spawnBurst(sim, cEvents.impactX, cEvents.impactY, 1, '#EF4444', 0, 'ring');
     spawnBurst(sim, cEvents.impactX, cEvents.impactY, 16, '#10B981', 230, 'spark');
     spawnBurst(sim, cEvents.impactX, cEvents.impactY, 10, '#F43F5E', 190, 'spark');
+  }
+  if (brushEvents.pickedUpBrush) {
+    sounds.push('swordPickup');
+    spawnBurst(sim, brushEvents.impactX, brushEvents.impactY, 5, '#F59E0B', 110, 'spark');
+  }
+  if (brushEvents.threwBrush) {
+    sounds.push('swordSwing');
+    spawnBurst(sim, brushEvents.impactX, brushEvents.impactY, 5, '#38BDF8', 120, 'spark');
+  }
+  if (brushEvents.returnedToBrowser) {
+    sounds.push('startToggle');
+    spawnBurst(sim, brushEvents.impactX, brushEvents.impactY, 6, '#10B981', 120, 'spark');
+  }
+  if (brushEvents.emitDissolveTrail) {
+    spawnBurst(sim, brushEvents.dissolveSparkX, brushEvents.dissolveSparkY, 3, '#CBD5E1', 75, 'dust');
+  }
+  if (brushEvents.emitDissolveBurst) {
+    spawnBurst(sim, brushEvents.dissolveSparkX, brushEvents.dissolveSparkY, 12, '#94A3B8', 140, 'spark');
+    spawnBurst(sim, brushEvents.dissolveSparkX, brushEvents.dissolveSparkY, 6, '#F59E0B', 110, 'dust');
   }
 
   const emitStickmanFeedback = (

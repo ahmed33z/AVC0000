@@ -95,7 +95,14 @@ export type StickPoseState =
   | 'attack'
   | 'hurt';
 
-export type WindowSurfaceKind = 'top' | 'inner' | 'shortcutTop' | 'shortcutBottom';
+export type WindowSurfaceKind =
+  | 'top'
+  | 'inner'
+  | 'shortcutTop'
+  | 'shortcutBottom'
+  | 'warningTop'
+  | 'warningBottom'
+  | 'textLine';
 
 export interface HangState {
   active: boolean;
@@ -245,6 +252,10 @@ export interface Stickman {
   swordThrowAimX: number;
   swordThrowAimY: number;
   swordThrowAnimTimer: number;
+  hasBrush?: boolean;
+  brushThrowAiming?: boolean;
+  brushThrowAimX?: number;
+  brushThrowAimY?: number;
   coopBoostCooldown: number;
   coopBoostFlash: number;
   launchGraceTimer: number;
@@ -450,11 +461,57 @@ export interface BrowserTab {
   historyIndex: number;
 }
 
+export interface BrowserTextLineEntry {
+  text: string;
+  x: number;
+  baselineY: number;
+  lineY: number;
+  width: number;
+  font: string;
+  color: string;
+  revealThreshold: number;
+  isHeadline?: boolean;
+  isNewHeader?: boolean;
+}
+
+export type SecretBrushStatus =
+  | 'docked'
+  | 'carried'
+  | 'thrown'
+  | 'returning'
+  | 'dissolving'
+  | 'dissolved';
+
+export interface SecretBrushState {
+  status: SecretBrushStatus;
+  carrierId: 'player' | 'red' | 'partner' | null;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  grounded: boolean;
+  flightTime: number;
+  landPauseTimer: number;
+  dissolveTimer: number;
+  dissolveDuration: number;
+  dissolveParticleAcc: number;
+  insideWindowId: AppId | null;
+  dockRect: Rect;
+  scale: number;
+  justPickedThisPress: boolean;
+  throwArmed: boolean;
+  throwHoldTime: number;
+}
+
 export interface BrowserWindowState {
   tabs: BrowserTab[];
   activeTabId: number;
   nextTabId: number;
   refreshTimer: number;
+  refreshDuration: number;
+  downloadAnimTime: number;
+  downloadItemLabel: string;
   tabRects: Array<{ id: number; rect: Rect; closeRect: Rect }>;
   newTabButtonRect: Rect;
   backButtonRect: Rect;
@@ -462,9 +519,17 @@ export interface BrowserWindowState {
   refreshButtonRect: Rect;
   homeButtonRect: Rect;
   addressBarRect: Rect;
+  profileIconRect: Rect;
+  downloadIconRect: Rect;
+  extensionsIconRect: Rect;
   searchBarRect: Rect;
   searchSubmitRect: Rect;
   adBannerRect: Rect;
+  warningBoxRect: Rect;
+  newHeaderRect: Rect;
+  contentCardRect: Rect;
+  contentTextLines: BrowserTextLineEntry[];
+  secretBrush: SecretBrushState;
   adPressTimer: number;
   adDownloadActive: boolean;
   adDownloadProgress: number;

@@ -33,6 +33,7 @@ import {
   renderDroppedSwords,
   renderParticles,
   renderRecycleBin,
+  renderSecretBrush,
   renderSelectionCages,
   renderStartMenu,
   renderStickman,
@@ -684,8 +685,10 @@ export default function App() {
           }
           renderDrawnCreatures(ctx, sim.creatures, (c) => c.insideWindowId === appId);
           renderDroppedSwords(ctx, sim.cursor, focusActor, (sw) => sw.insideWindowId === appId);
+          renderSecretBrush(ctx, sim.world, (b) => b.insideWindowId === appId);
         });
         renderDrawnCreatures(ctx, sim.creatures, (c) => !c.insideWindowId);
+        renderSecretBrush(ctx, sim.world, (b) => !b.insideWindowId);
         renderVirusEntity(ctx, sim.world, sim.elapsed);
         renderStartMenu(ctx, sim.world, focusActor);
         renderTaskbar(ctx, sim.world, focusActor);

@@ -28,6 +28,7 @@ import {
   getOpenWindowSurfaces,
   INNER_FLOOR_INSET,
   isInnerFloorUsable,
+  isInPagePlatformKind,
   resolveInsideWindowId,
   WindowSurface,
 } from './windowLayers';
@@ -179,6 +180,10 @@ export function createStickman(
     swordThrowAimX: 1,
     swordThrowAimY: 0,
     swordThrowAnimTimer: 0,
+    hasBrush: false,
+    brushThrowAiming: false,
+    brushThrowAimX: 1,
+    brushThrowAimY: 0,
     coopBoostCooldown: 0,
     coopBoostFlash: 0,
     launchGraceTimer: 0,
@@ -852,7 +857,10 @@ export function solveStickmanCollisions(
           ) {
             continue;
           }
-          const withinShortcutX = pt.x >= sSurf.rect.x - 3 && pt.x <= sSurf.rect.x + sSurf.rect.width + 3;
+          const withinShortcutX =
+            sSurf.kind === 'textLine'
+              ? pt.x >= sSurf.minX - 2 && pt.x <= sSurf.maxX + 2
+              : pt.x >= sSurf.rect.x - 3 && pt.x <= sSurf.rect.x + sSurf.rect.width + 3;
           if (!withinShortcutX) continue;
           if (isRectPointOccludedInSolids(solidRects, browserSolid, pt.x, sSurf.surfaceY)) {
             continue;
@@ -909,8 +917,7 @@ export function solveStickmanCollisions(
         stickman.hangDropAnimTimer > 0 ||
         (stickman.dropThroughTimer > 0 &&
           stickman.dropThroughAppId === rect.appId &&
-          stickman.dropThroughKind !== 'shortcutTop' &&
-          stickman.dropThroughKind !== 'shortcutBottom');
+          !isInPagePlatformKind(stickman.dropThroughKind));
       const isInsideThisWindow = stickman.insideWindowId === rect.appId;
       const comingFromWallJump =
         stickman.wallJumpLockTimer > 0 && stickman.lastWallClingSide !== 0;
@@ -1827,10 +1834,7 @@ export function stepStickmanPhysics(
     stickman.ledgeClimbTimer <= 0 &&
     !stickman.hangState?.active
   ) {
-    if (
-      stickman.standingSurface.kind === 'shortcutTop' ||
-      stickman.standingSurface.kind === 'shortcutBottom'
-    ) {
+    if (isInPagePlatformKind(stickman.standingSurface.kind)) {
       stickman.dropThroughAppId = stickman.standingSurface.appId;
       stickman.dropThroughKind = stickman.standingSurface.kind;
       stickman.dropThroughSurfaceKey = stickman.standingSurface.surfaceKey ?? null;
@@ -3149,7 +3153,10 @@ export function stepStickmanPhysics(
 
       const isSwingingSword = stickman.swordSwingTimer > 0 && stickman.hurtTimer <= 0;
       const isUnarmedAttacking = stickman.attackTimer > 0 && stickman.hurtTimer <= 0;
-      const isAimingThrow = stickman.swordThrowAiming && stickman.hasSword && stickman.hurtTimer <= 0;
+      const isAimingThrow =
+        ((stickman.swordThrowAiming && stickman.hasSword) ||
+          (stickman.brushThrowAiming && stickman.hasBrush)) &&
+        stickman.hurtTimer <= 0;
       const isThrowFollowThrough = stickman.swordThrowAnimTimer > 0 && stickman.hurtTimer <= 0;
 
       // Alan Becker dynamic torso angle across combat, dash, sprint, and landing (0 when idle for zero drift)
@@ -3498,8 +3505,12 @@ export function stepStickmanPhysics(
         const offElbow = f === 1 ? pts.lElbow : pts.rElbow;
 
         // Cocked back throwing windup, off-hand pointing smoothly toward aim direction
-        const aimDx = stickman.swordThrowAimX;
-        const aimDy = stickman.swordThrowAimY;
+        const aimDx = stickman.hasBrush
+          ? stickman.brushThrowAimX ?? f
+          : stickman.swordThrowAimX;
+        const aimDy = stickman.hasBrush
+          ? stickman.brushThrowAimY ?? 0
+          : stickman.swordThrowAimY;
         const throwArm = computeTwoBoneJoint(neckX, neckY, neckX - f * 11, neckY - 12, 13.5, 13.5, -f, 0.3);
         const guideArm = computeTwoBoneJoint(
           neckX,

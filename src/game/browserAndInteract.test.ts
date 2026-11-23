@@ -79,7 +79,7 @@ test('Clean Home browser page starts with single New Tab, centered search bar, <
   assert.equal(bState.quickLinkRects.length, 3);
   for (let i = 0; i < bState.quickLinkRects.length; i++) {
     const ql = bState.quickLinkRects[i];
-    assert.equal(ql.label, i === 0 ? 'Creator News' : '<New shortcut >');
+    assert.equal(ql.label, i === 0 ? 'Amazing Store' : '<New shortcut >');
     assert.equal(ql.pageKind, i === 0 ? 'content' : 'newtab');
     assert.equal(ql.slotIndex, i);
     assert.ok(
