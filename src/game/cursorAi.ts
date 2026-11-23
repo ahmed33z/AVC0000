@@ -41,7 +41,7 @@ import {
   TaskbarApp,
   VerletPoint,
 } from './types';
-import { getOpenWindowSurfaces, resolveInsideWindowId } from './windowLayers';
+import { getOpenWindowSurfaces, INNER_FLOOR_INSET, resolveInsideWindowId } from './windowLayers';
 
 let nextCreatureId = 1;
 let nextSwordId = 1;
@@ -625,7 +625,8 @@ function spawnDroppedSword(
   thrownByPlayer = false,
   originWindowId: AppId | null = null,
   canAutoCatch = false,
-  bypassBarriers = false
+  bypassBarriers = false,
+  insideWindowId: AppId | null = null
 ): void {
   const sword: DroppedSword = {
     id: nextSwordId++,
@@ -641,11 +642,98 @@ function spawnDroppedSword(
     bypassBarriers,
     hitCooldown: 0,
     originWindowId,
+    insideWindowId,
+    restingAppId: null,
+    restingSurfaceKind: null,
     hasBounced: false,
     bounceCount: 0,
     canAutoCatch,
   };
   cursor.droppedSwords.push(sword);
+}
+
+function spawnCreatureDroppedSword(
+  cursor: CursorEnemyState,
+  world: DesktopWorld,
+  creature: DrawnCreatureState,
+  dropPtY: number,
+  tiltSign: -1 | 1
+): void {
+  const core = getCreatureCorePoint(creature);
+  const floorY = world.height - TASKBAR_HEIGHT;
+
+  let insideWinId: AppId | null =
+    creature.insideWindowId ??
+    (creature.standingSurface?.kind === 'inner' ? creature.standingSurface.appId : null);
+
+  if (!insideWinId && creature.standingSurface?.kind !== 'top' && core.y + 35.5 < floorY - 6) {
+    insideWinId = resolveInsideWindowId(
+      world,
+      core.x,
+      core.y + 35.5,
+      core.y - 38.5,
+      creature.standingSurface ?? null,
+      null,
+      0,
+      null,
+      null
+    );
+  }
+
+  const insideApp = insideWinId
+    ? world.apps.find(
+        (a) =>
+          a.id === insideWinId &&
+          (a.status === 'open' || a.status === 'opening') &&
+          a.animProgress > 0.35
+      )
+    : undefined;
+
+  if (insideApp && insideWinId) {
+    const r = insideApp.currentRect;
+    const innerFloorY = Math.min(r.y + r.height - INNER_FLOOR_INSET, floorY);
+    const minX = Math.min(r.x + 14, r.x + r.width * 0.5);
+    const maxX = Math.max(r.x + r.width - 14, r.x + r.width * 0.5);
+    const spawnX = clamp(core.x, minX, maxX);
+    const minY = Math.min(r.y + WINDOW_TITLEBAR_HEIGHT + 6, innerFloorY - 4);
+    const spawnY = clamp(dropPtY - 4, minY, innerFloorY - 4);
+    spawnDroppedSword(
+      cursor,
+      spawnX,
+      spawnY,
+      0,
+      -40,
+      tiltSign * 0.35,
+      false,
+      insideWinId,
+      false,
+      false,
+      insideWinId
+    );
+    return;
+  }
+
+  if (creature.standingSurface?.kind === 'top') {
+    const topApp = world.apps.find(
+      (a) =>
+        a.id === creature.standingSurface!.appId &&
+        (a.status === 'open' || a.status === 'opening') &&
+        a.animProgress > 0.35
+    );
+    if (topApp) {
+      const r = topApp.currentRect;
+      const minX = Math.min(r.x + 12, r.x + r.width * 0.5);
+      const maxX = Math.max(r.x + r.width - 12, r.x + r.width * 0.5);
+      const spawnX = clamp(core.x, minX, maxX);
+      const spawnY = Math.min(dropPtY - 4, r.y - 6);
+      spawnDroppedSword(cursor, spawnX, spawnY, 0, -40, tiltSign * 0.35, false, null, false, false, null);
+      return;
+    }
+  }
+
+  const spawnX = clamp(core.x, 18, world.width - 18);
+  const spawnY = Math.min(dropPtY - 4, floorY - 6);
+  spawnDroppedSword(cursor, spawnX, spawnY, 0, -40, tiltSign * 0.35, false, null, false, false, null);
 }
 
 export interface SwordControlInput {
@@ -700,6 +788,8 @@ export interface CursorAndCreaturesEvents {
   cursorDistracted: boolean;
   selectionBoxTrapped: boolean;
   selectionBoxBroken: boolean;
+  hitDownloadedFile: boolean;
+  spawnedVirus: boolean;
   impactX: number;
   impactY: number;
 }
@@ -1063,6 +1153,7 @@ function stepActiveDrawnCreature(
 
     // Layered one-way window surfaces ('top' and 'inner'), supporting drop-through and entering/exiting
     for (const surf of openSurfaces) {
+      if (surf.kind !== 'top' && surf.kind !== 'inner') continue;
       if (
         creature.dropThroughTimer &&
         creature.dropThroughTimer > 0 &&
@@ -1348,7 +1439,7 @@ function stepActiveDrawnCreature(
       events.impactY = core.y;
       if (creature.kind === 'blackSwordsman' && creature.hasSword) {
         const dropPt = mask[7] ? creature.points[7] : core;
-        spawnDroppedSword(cursor, dropPt.x, dropPt.y - 6, -chaseDir * 75, -220, chaseDir * 0.35, false);
+        spawnCreatureDroppedSword(cursor, world, creature, dropPt.y, chaseDir);
       }
       return false;
     }
@@ -1457,6 +1548,58 @@ export function hitRecycleBin(
     events.rescuedPlayer = true;
     addClickRipple(cursor, bin.rect.x + bin.rect.width * 0.5, bin.rect.y + 12, '#34D399');
   }
+  return true;
+}
+
+export function hitDownloadedFile(
+  world: DesktopWorld,
+  cursor: CursorEnemyState,
+  impactX: number,
+  impactY: number,
+  events: CursorAndCreaturesEvents
+): boolean {
+  const dFile = world.downloadedFile;
+  if (!dFile.active || dFile.hitCooldown > 0) return false;
+
+  dFile.hitCooldown = 0.16;
+  dFile.hits += 1;
+  dFile.comboResetTimer = 4.5;
+  dFile.hitFlash = 1;
+  events.hitDownloadedFile = true;
+  events.impactX = impactX;
+  events.impactY = impactY;
+  addClickRipple(cursor, impactX, impactY, '#F59E0B');
+
+  if (dFile.hits >= dFile.hitsRequired) {
+    dFile.active = false;
+    dFile.hits = 0;
+    dFile.comboResetTimer = 0;
+    const cx = dFile.rect.x + dFile.rect.width * 0.5;
+    const cy = dFile.rect.y + dFile.rect.height - 6;
+    world.virus = {
+      active: true,
+      x: cx,
+      y: cy,
+      prevX: cx,
+      prevY: cy,
+      vx: 115,
+      vy: -250,
+      facing: 1,
+      grounded: false,
+      insideWindowId: null,
+      hp: 120,
+      maxHp: 120,
+      phase: 0,
+      glitchTimer: 0.4,
+      hitFlash: 0.9,
+      spawnAnimTimer: 0.65,
+    };
+    events.spawnedVirus = true;
+    events.impactX = cx;
+    events.impactY = cy;
+    addClickRipple(cursor, cx, cy, '#EF4444');
+  }
+
   return true;
 }
 
@@ -1661,7 +1804,8 @@ export function stepCursorAndCreatures(
   extraAttackers: CombatAttackerProbe[] = [],
   swordActor?: Stickman,
   attackThrowInput?: SwordControlInput,
-  allStickmen?: Stickman[]
+  allStickmen?: Stickman[],
+  cursorEnabled = true
 ): CursorAndCreaturesEvents {
   const events: CursorAndCreaturesEvents = {
     grabbedPlayer: false,
@@ -1689,6 +1833,8 @@ export function stepCursorAndCreatures(
     cursorDistracted: false,
     selectionBoxTrapped: false,
     selectionBoxBroken: false,
+    hitDownloadedFile: false,
+    spawnedVirus: false,
     impactX: cursor.x,
     impactY: cursor.y,
   };
@@ -2022,8 +2168,53 @@ export function stepCursorAndCreatures(
         }
       }
     }
+
+    if (
+      (isFreshMeleeStrike || Boolean(atk.isDashing)) &&
+      world.downloadedFile.active &&
+      world.downloadedFile.hitCooldown <= 0
+    ) {
+      const dfRect = world.downloadedFile.rect;
+      const pad = atk.isSwingingSword ? 26 : 18;
+      const hitFile =
+        pointInRect(strikeX, strikeY, dfRect, pad) ||
+        pointInRect(atk.x, atk.y, dfRect, pad) ||
+        pointInRect(atkStickman.points.lHand.x, atkStickman.points.lHand.y, dfRect, pad) ||
+        pointInRect(atkStickman.points.rHand.x, atkStickman.points.rHand.y, dfRect, pad) ||
+        pointInRect(atkStickman.points.lFoot.x, atkStickman.points.lFoot.y, dfRect, pad) ||
+        pointInRect(atkStickman.points.rFoot.x, atkStickman.points.rFoot.y, dfRect, pad);
+      if (hitFile) {
+        const dMidX = dfRect.x + dfRect.width * 0.5;
+        const dMidY = dfRect.y + dfRect.height * 0.5;
+        hitDownloadedFile(world, cursor, dMidX, dMidY, events);
+      }
+    }
   }
 
+  if (!cursorEnabled) {
+    cursor.vx = 0;
+    cursor.vy = 0;
+    cursor.mode = 'stalk';
+    cursor.visual = 'pointer';
+    cursor.grabReachProgress = 0;
+    cursor.targetAppId = null;
+    cursor.activeCreatureId = null;
+    cursor.targetStickmanId = null;
+    cursor.distractedTargetId = null;
+    cursor.distractedTimer = 0;
+    cursor.trail = [];
+    for (const st of stickmen) {
+      st.cursorGrabbed = false;
+    }
+    for (let ci = creatures.length - 1; ci >= 0; ci--) {
+      if (creatures[ci].status === 'drawing') {
+        creatures.splice(ci, 1);
+      }
+    }
+    for (const cage of world.selectionCages) {
+      cage.isDragging = false;
+    }
+  } else {
   // Melee / sword swing / dash / hanging-kick hitting Cursor outside drawing mode
   if (cursor.stunTimer <= 0 && cursor.mode !== 'drawing' && cursor.mode !== 'drawMoveToPaint') {
     for (const atk of attackers) {
@@ -3107,12 +3298,15 @@ export function stepCursorAndCreatures(
     }
   }
 
-  // Record smooth cursor trail
-  cursor.trail.push({ x: cursor.x, y: cursor.y, alpha: 0.45 });
-  if (cursor.trail.length > 7) cursor.trail.shift();
+  // Record smooth cursor trail when active
+  if (cursorEnabled) {
+    cursor.trail.push({ x: cursor.x, y: cursor.y, alpha: 0.45 });
+    if (cursor.trail.length > 7) cursor.trail.shift();
+  }
   for (let i = cursor.trail.length - 1; i >= 0; i--) {
     cursor.trail[i].alpha -= clampedDt * 2.8;
     if (cursor.trail[i].alpha <= 0) cursor.trail.splice(i, 1);
+  }
   }
 
   // --- BEND-AND-REACH SWORD PICKUP & AUTO/DIRECTED THROW ---
@@ -3181,6 +3375,13 @@ export function stepCursorAndCreatures(
           const footMidY = Math.max(swordUser.points.lFoot.y, swordUser.points.rFoot.y);
           for (let i = 0; i < cursor.droppedSwords.length; i++) {
             const sw = cursor.droppedSwords[i];
+            if (
+              sw.insideWindowId &&
+              swordUser.insideWindowId !== sw.insideWindowId &&
+              isPointOccludedByFrontWindow(world, sw.insideWindowId, sw.x, sw.y)
+            ) {
+              continue;
+            }
             const dPelvis = Math.hypot(sw.x - suPelvis.x, sw.y - (suPelvis.y + 8));
             const dFoot = Math.hypot(sw.x - footMidX, sw.y - footMidY);
             const d = Math.min(dPelvis, dFoot);
@@ -3342,17 +3543,98 @@ export function stepCursorAndCreatures(
       }
     }
 
-    // Drop again if the window beneath a resting sword moved away, closed, or became occluded
-    if (sw.grounded && sw.y < floorY - 8) {
-      const stillSupported = solidRects.some(
-        (rect) =>
-          sw.x >= rect.x + 4 &&
-          sw.x <= rect.x + rect.width - 4 &&
-          Math.abs(sw.y - (rect.y - 4)) <= 10 &&
-          (!rect.appId || !isRectPointOccludedInSolids(solidRects, rect, sw.x, rect.y))
-      );
-      if (!stillSupported) {
-        sw.grounded = false;
+    // Clear insideWindowId if its host window closed or the sword moved outside its bounds
+    if (sw.insideWindowId) {
+      const insideApp = world.apps.find((a) => a.id === sw.insideWindowId);
+      if (
+        !insideApp ||
+        (insideApp.status !== 'open' && insideApp.status !== 'opening') ||
+        insideApp.animProgress <= 0.35 ||
+        (!sw.grounded &&
+          (sw.x < insideApp.currentRect.x - 8 ||
+            sw.x > insideApp.currentRect.x + insideApp.currentRect.width + 8 ||
+            sw.y < insideApp.currentRect.y - 8 ||
+            sw.y > insideApp.currentRect.y + insideApp.currentRect.height + 8))
+      ) {
+        sw.insideWindowId = null;
+        sw.originWindowId = null;
+        if (sw.restingAppId) {
+          sw.restingAppId = null;
+          sw.restingSurfaceKind = null;
+          sw.restingOffsetX = undefined;
+          sw.grounded = false;
+        }
+      }
+    }
+
+    // Track resting window surface or drop again if the supporting surface moved away, closed, or became occluded
+    if (sw.grounded) {
+      if (sw.restingAppId && sw.restingSurfaceKind) {
+        const restApp = world.apps.find((a) => a.id === sw.restingAppId);
+        const restRect = solidRects.find((r) => r.appId === sw.restingAppId);
+        if (
+          !restApp ||
+          !restRect ||
+          (restApp.status !== 'open' && restApp.status !== 'opening') ||
+          restApp.animProgress <= 0.35
+        ) {
+          sw.grounded = false;
+          sw.restingAppId = null;
+          sw.restingSurfaceKind = null;
+          sw.restingOffsetX = undefined;
+          sw.insideWindowId = null;
+          sw.originWindowId = null;
+        } else if (sw.restingSurfaceKind === 'inner') {
+          const minX = restApp.currentRect.x + 8;
+          const maxX = Math.max(minX, restApp.currentRect.x + restApp.currentRect.width - 8);
+          if (sw.restingOffsetX !== undefined) {
+            sw.x = clamp(restApp.currentRect.x + sw.restingOffsetX, minX, maxX);
+            sw.restingOffsetX = sw.x - restApp.currentRect.x;
+          }
+          if (sw.x >= restApp.currentRect.x + 4 && sw.x <= restApp.currentRect.x + restApp.currentRect.width - 4) {
+            const targetInnerY = Math.min(restApp.currentRect.y + restApp.currentRect.height - INNER_FLOOR_INSET, floorY);
+            sw.y = targetInnerY - 4;
+            sw.insideWindowId = restApp.id;
+          } else {
+            sw.grounded = false;
+            sw.restingAppId = null;
+            sw.restingSurfaceKind = null;
+            sw.restingOffsetX = undefined;
+            sw.insideWindowId = null;
+            sw.originWindowId = null;
+          }
+        } else if (sw.restingSurfaceKind === 'top') {
+          if (sw.restingOffsetX !== undefined) {
+            const minX = restApp.currentRect.x + 8;
+            const maxX = Math.max(minX, restApp.currentRect.x + restApp.currentRect.width - 8);
+            sw.x = clamp(restApp.currentRect.x + sw.restingOffsetX, minX, maxX);
+            sw.restingOffsetX = sw.x - restApp.currentRect.x;
+          }
+          const occluded = isRectPointOccludedInSolids(solidRects, restRect, sw.x, restRect.y);
+          if (
+            !occluded &&
+            sw.x >= restApp.currentRect.x + 4 &&
+            sw.x <= restApp.currentRect.x + restApp.currentRect.width - 4
+          ) {
+            sw.y = restApp.currentRect.y - 4;
+          } else {
+            sw.grounded = false;
+            sw.restingAppId = null;
+            sw.restingSurfaceKind = null;
+            sw.restingOffsetX = undefined;
+          }
+        }
+      } else if (sw.y < floorY - 8) {
+        const stillSupported = solidRects.some(
+          (rect) =>
+            sw.x >= rect.x + 4 &&
+            sw.x <= rect.x + rect.width - 4 &&
+            Math.abs(sw.y - (rect.y - 4)) <= 10 &&
+            (!rect.appId || !isRectPointOccludedInSolids(solidRects, rect, sw.x, rect.y))
+        );
+        if (!stillSupported) {
+          sw.grounded = false;
+        }
       }
     }
 
@@ -3538,6 +3820,31 @@ export function stepCursorAndCreatures(
         }
       }
 
+      if (
+        sw.thrownByPlayer &&
+        (sw.hitCooldown ?? 0) <= 0 &&
+        world.downloadedFile.active &&
+        world.downloadedFile.hitCooldown <= 0
+      ) {
+        const dirSign = sw.vx >= 0 ? 1 : -1;
+        const tipX = sw.x + dirSign * (sw.length * 0.4);
+        if (
+          pointInRect(sw.x, sw.y, world.downloadedFile.rect, 12) ||
+          pointInRect(tipX, sw.y, world.downloadedFile.rect, 12)
+        ) {
+          if (hitDownloadedFile(world, cursor, sw.x, sw.y, events)) {
+            sw.hitCooldown = 0.2;
+            if (!bypassBarriers) {
+              const bounces = sw.bounceCount ?? 0;
+              sw.vx = bounces < 1 ? -sw.vx * 0.36 : sw.vx * 0.25;
+              sw.vy = -85;
+              sw.bounceCount = bounces + 1;
+              sw.hasBounced = true;
+            }
+          }
+        }
+      }
+
       // Thrown sword (both Grab/Throw and Attack, even after bouncing!) touching topmost visible window's Close (X) button closes it normally
       if (sw.thrownByPlayer) {
         let closedWindow = false;
@@ -3672,17 +3979,7 @@ export function stepCursorAndCreatures(
               events.creatureDispelled = true;
               if (c.kind === 'blackSwordsman' && c.hasSword) {
                 const dropPt = c.drawnPointMask[7] ? c.points[7] : core;
-                spawnDroppedSword(
-                  cursor,
-                  dropPt.x,
-                  dropPt.y - 6,
-                  -pushDir * 75,
-                  -220,
-                  pushDir * 0.35,
-                  false,
-                  null,
-                  false
-                );
+                spawnCreatureDroppedSword(cursor, world, c, dropPt.y, pushDir);
               }
               creatures.splice(ci, 1);
             }
@@ -3755,8 +4052,40 @@ export function stepCursorAndCreatures(
         }
       }
 
+      // Sword dropped inside an open window lands cleanly on that window's inner floor
+      if (sw.insideWindowId) {
+        const innerApp = world.apps.find((a) => a.id === sw.insideWindowId);
+        if (
+          innerApp &&
+          (innerApp.status === 'open' || innerApp.status === 'opening') &&
+          innerApp.animProgress > 0.35
+        ) {
+          const ir = innerApp.currentRect;
+          const targetInnerY = Math.min(ir.y + ir.height - INNER_FLOOR_INSET, floorY);
+          if (
+            sw.x >= ir.x + 4 &&
+            sw.x <= ir.x + ir.width - 4 &&
+            sw.vy >= 0 &&
+            prevSwY <= targetInnerY + 14 &&
+            sw.y >= targetInnerY - 4
+          ) {
+            sw.y = targetInnerY - 4;
+            sw.vy = 0;
+            sw.vx = 0;
+            sw.angle = 0.12;
+            sw.grounded = true;
+            sw.thrownByPlayer = false;
+            sw.bypassBarriers = false;
+            sw.originWindowId = null;
+            sw.restingAppId = innerApp.id;
+            sw.restingSurfaceKind = 'inner';
+            sw.restingOffsetX = sw.x - ir.x;
+          }
+        }
+      }
+
       // Grab/Throw swords collide with topmost visible windows & barriers; Attack-thrown swords ignore/bypass them completely
-      if (!bypassBarriers) {
+      if (!sw.grounded && !bypassBarriers && !sw.insideWindowId) {
         for (let ri = solidRects.length - 1; ri >= 0; ri--) {
           const rect = solidRects[ri];
           if (sw.originWindowId && rect.appId === sw.originWindowId) {
@@ -3781,9 +4110,13 @@ export function stepCursorAndCreatures(
             sw.thrownByPlayer = false;
             sw.bypassBarriers = false;
             sw.originWindowId = null;
+            sw.restingAppId = rect.appId ?? null;
+            sw.restingSurfaceKind = rect.appId ? 'top' : null;
+            sw.restingOffsetX = rect.appId ? sw.x - rect.x : undefined;
             break;
           }
           if (
+            (sw.thrownByPlayer || Math.abs(sw.vx) > 20) &&
             sw.x >= rect.x - 6 &&
             sw.x <= rect.x + rect.width + 6 &&
             sw.y > rect.y + 8 &&
@@ -3829,6 +4162,10 @@ export function stepCursorAndCreatures(
         sw.thrownByPlayer = false;
         sw.bypassBarriers = false;
         sw.originWindowId = null;
+        sw.insideWindowId = null;
+        sw.restingAppId = null;
+        sw.restingSurfaceKind = null;
+        sw.restingOffsetX = undefined;
       }
     }
   }

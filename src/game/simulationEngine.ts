@@ -222,7 +222,8 @@ export function stepFixedSimulationTick(
   rawInput: RawInputSnapshot,
   controls: ControlBindings,
   allowAttackThrow: boolean,
-  sounds: SoundEffect[]
+  sounds: SoundEffect[],
+  cursorEnabled = true
 ): void {
   const dt = FIXED_PHYSICS_DT;
   sim.physicsTick += 1;
@@ -294,7 +295,8 @@ export function stepFixedSimulationTick(
     otherStickmen.map(toAllyInfo),
     activeStickman,
     resolved.attackThrowInput,
-    [sim.player, sim.redPlayer, sim.partner]
+    [sim.player, sim.redPlayer, sim.partner],
+    cursorEnabled
   );
 
   stepSystemMetrics(
@@ -430,6 +432,19 @@ export function stepFixedSimulationTick(
     spawnBurst(sim, cEvents.impactX, cEvents.impactY, 1, '#38BDF8', 0, 'ring');
     spawnBurst(sim, cEvents.impactX, cEvents.impactY, 16, '#BAE6FD', 240, 'spark');
   }
+  if (cEvents.hitDownloadedFile && !cEvents.spawnedVirus) {
+    sounds.push('attack');
+    sim.trauma = Math.min(1, sim.trauma + 0.16);
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 10, '#F59E0B', 170, 'spark');
+  }
+  if (cEvents.spawnedVirus) {
+    sounds.push('creatureAwake');
+    sim.hitstop = 0.048;
+    sim.trauma = Math.min(1, sim.trauma + 0.36);
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 1, '#EF4444', 0, 'ring');
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 16, '#10B981', 230, 'spark');
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 10, '#F43F5E', 190, 'spark');
+  }
 
   const emitStickmanFeedback = (
     st: Stickman,
@@ -486,6 +501,7 @@ export function stepFixedSimulationTick(
     restoredAppId: null,
     closedAppId: null,
     toggledStartMenu: false,
+    browserInteracted: false,
   };
   for (const st of [sim.player, sim.redPlayer, sim.partner]) {
     const reach = st.interactReach;
@@ -538,7 +554,7 @@ export function stepFixedSimulationTick(
       spawnBurst(sim, cb.x + cb.width * 0.5, cb.y + cb.height * 0.5, 1, '#EF4444', 0, 'ring');
       spawnBurst(sim, cb.x + cb.width * 0.5, cb.y + cb.height * 0.5, 14, '#FCA5A5', 240, 'spark');
     }
-  } else if (interactRes.toggledStartMenu) {
+  } else if (interactRes.toggledStartMenu || interactRes.browserInteracted) {
     sounds.push('startToggle');
   }
 }
@@ -556,7 +572,8 @@ export function stepSimulationFrame(
   rawInput: RawInputSnapshot,
   controls: ControlBindings,
   allowAttackThrow: boolean,
-  isModalBlocking = false
+  isModalBlocking = false,
+  cursorEnabled = true
 ): SimulationStepResult {
   const dt = Math.min(Math.max(rawDt, 0.0005), 0.05);
   const sounds: SoundEffect[] = [];
@@ -586,7 +603,8 @@ export function stepSimulationFrame(
         rawInput,
         controls,
         allowAttackThrow,
-        sounds
+        sounds,
+        cursorEnabled
       );
     }
   }

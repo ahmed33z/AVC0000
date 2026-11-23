@@ -22,29 +22,23 @@ export const START_MENU_AUTO_CLOSE_SECONDS = 3.5;
 const SCREEN_WINDOW_MARGIN = 8;
 
 const BROWSER_PAGES: Record<BrowserPageKind, BrowserPageEntry> = {
-  stage: {
-    pageKind: 'stage',
-    title: 'Animator Stage',
-    url: 'https://stickos.local/animator-stage',
-    accent: '#34D399',
-  },
-  docs: {
-    pageKind: 'docs',
-    title: 'StickOS Docs',
-    url: 'https://docs.stickos.local/verlet-guide',
-    accent: '#38BDF8',
-  },
-  lab: {
-    pageKind: 'lab',
-    title: 'Physics Lab',
-    url: 'https://lab.stickos.local/collisions',
-    accent: '#A78BFA',
-  },
   newtab: {
     pageKind: 'newtab',
     title: 'New Tab',
     url: 'https://home.stickos.local/newtab',
     accent: '#F59E0B',
+  },
+  search: {
+    pageKind: 'search',
+    title: 'Search',
+    url: 'https://search.stickos.local/',
+    accent: '#0EA5E9',
+  },
+  content: {
+    pageKind: 'content',
+    title: 'Creator News',
+    url: 'https://feed.stickos.local/showcase',
+    accent: '#10B981',
   },
 };
 
@@ -63,17 +57,33 @@ function createBrowserTab(id: number, pageKind: BrowserPageKind): BrowserTab {
 
 export function createDefaultBrowserState(): BrowserWindowState {
   return {
-    tabs: [createBrowserTab(1, 'stage'), createBrowserTab(2, 'docs')],
+    tabs: [createBrowserTab(1, 'newtab')],
     activeTabId: 1,
-    nextTabId: 3,
+    nextTabId: 2,
     refreshTimer: 0,
     tabRects: [],
     newTabButtonRect: { x: 0, y: 0, width: 0, height: 0 },
     backButtonRect: { x: 0, y: 0, width: 0, height: 0 },
     forwardButtonRect: { x: 0, y: 0, width: 0, height: 0 },
     refreshButtonRect: { x: 0, y: 0, width: 0, height: 0 },
+    homeButtonRect: { x: 0, y: 0, width: 0, height: 0 },
     addressBarRect: { x: 0, y: 0, width: 0, height: 0 },
+    searchBarRect: { x: 0, y: 0, width: 0, height: 0 },
+    searchSubmitRect: { x: 0, y: 0, width: 0, height: 0 },
+    adBannerRect: { x: 0, y: 0, width: 0, height: 0 },
+    adPressTimer: 0,
+    adDownloadActive: false,
+    adDownloadProgress: 0,
+    adDownloadComplete: false,
+    searchQuery: '',
+    searchFocused: false,
+    searchFeedback: '',
+    searchPresetIndex: 0,
+    selectedShortcutIndex: null,
+    sandboxNotes: [],
+    sandboxGridEnabled: false,
     quickLinkRects: [],
+    pageActionRects: [],
   };
 }
 
@@ -307,6 +317,34 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       hitFlash: 0,
       ejectAnimTimer: 0,
     },
+    downloadedFile: {
+      active: false,
+      rect: { x: 26, y: 170, width: 54, height: 58 },
+      label: 'patch_pack.exe',
+      hits: 0,
+      hitsRequired: 2,
+      hitCooldown: 0,
+      comboResetTimer: 0,
+      hitFlash: 0,
+    },
+    virus: {
+      active: false,
+      x: 0,
+      y: 0,
+      prevX: 0,
+      prevY: 0,
+      vx: 0,
+      vy: 0,
+      facing: 1,
+      grounded: false,
+      insideWindowId: null,
+      hp: 120,
+      maxHp: 120,
+      phase: 0,
+      glitchTimer: 0,
+      hitFlash: 0,
+      spawnAnimTimer: 0,
+    },
     selectionCages: [],
     browser: createDefaultBrowserState(),
   };
@@ -478,6 +516,14 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
     y: Math.min(82, Math.max(66, Math.round(height * 0.105))),
     width: 58,
     height: 64,
+  };
+
+  // Downloaded file icon placed cleanly directly below the Recycle Bin
+  world.downloadedFile.rect = {
+    x: world.recycleBin.rect.x + 2,
+    y: world.recycleBin.rect.y + world.recycleBin.rect.height + 24,
+    width: 54,
+    height: 58,
   };
 
   const menuW = compact ? 196 : 228;
@@ -1017,6 +1063,23 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
   if (world.browser.refreshTimer > 0) {
     world.browser.refreshTimer = Math.max(0, world.browser.refreshTimer - dt);
   }
+  if (world.browser.adPressTimer > 0) {
+    world.browser.adPressTimer = Math.max(0, world.browser.adPressTimer - dt);
+  }
+  if (world.browser.adDownloadActive) {
+    world.browser.adDownloadProgress = Math.min(1, world.browser.adDownloadProgress + dt * 0.92);
+    if (world.browser.adDownloadProgress >= 1) {
+      world.browser.adDownloadActive = false;
+      world.browser.adDownloadComplete = true;
+      if (!world.downloadedFile.active && !world.virus.active) {
+        world.downloadedFile.active = true;
+        world.downloadedFile.hits = 0;
+        world.downloadedFile.hitCooldown = 0;
+        world.downloadedFile.comboResetTimer = 0;
+        world.downloadedFile.hitFlash = 0.65;
+      }
+    }
+  }
   updateBrowserLayoutRects(world);
 
   // Start menu smooth rise + automatic hide after a few seconds
@@ -1039,6 +1102,69 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
   if (bin.shakeTimer > 0) bin.shakeTimer = Math.max(0, bin.shakeTimer - dt);
   if (bin.hitFlash > 0) bin.hitFlash = Math.max(0, bin.hitFlash - dt * 4.5);
   if (bin.ejectAnimTimer > 0) bin.ejectAnimTimer = Math.max(0, bin.ejectAnimTimer - dt);
+
+  // Downloaded File icon timers (requires 2 consecutive hits to crack open and spawn Virus)
+  const dFile = world.downloadedFile;
+  if (dFile.hitCooldown > 0) dFile.hitCooldown = Math.max(0, dFile.hitCooldown - dt);
+  if (dFile.hitFlash > 0) dFile.hitFlash = Math.max(0, dFile.hitFlash - dt * 4.5);
+  if (dFile.active && dFile.hits > 0 && dFile.comboResetTimer > 0) {
+    dFile.comboResetTimer = Math.max(0, dFile.comboResetTimer - dt);
+    if (dFile.comboResetTimer <= 0) {
+      dFile.hits = 0;
+    }
+  }
+
+  // Virus entity idle/spawn settling physics on desktop & topmost open windows
+  const virus = world.virus;
+  if (virus.active) {
+    virus.prevX = virus.x;
+    virus.prevY = virus.y;
+    virus.phase += dt * 4.5;
+    if (virus.glitchTimer > 0) virus.glitchTimer = Math.max(0, virus.glitchTimer - dt);
+    if (virus.hitFlash > 0) virus.hitFlash = Math.max(0, virus.hitFlash - dt * 5);
+    if (virus.spawnAnimTimer > 0) virus.spawnAnimTimer = Math.max(0, virus.spawnAnimTimer - dt);
+
+    const floorY = world.height - world.taskbarHeight;
+    const virusGravity = 1480;
+    virus.vy = Math.min(1150, virus.vy + virusGravity * dt);
+    virus.x = clamp(virus.x + virus.vx * dt, 20, world.width - 20);
+    const nextY = virus.y + virus.vy * dt;
+
+    let landed = false;
+    let landingY = floorY;
+
+    if (virus.vy >= 0) {
+      for (const app of getAppsInZOrder(world, true)) {
+        if (!isAppVisiblyOpen(app)) continue;
+        const r = app.currentRect;
+        if (virus.x >= r.x + 8 && virus.x <= r.x + r.width - 8) {
+          if (virus.prevY <= r.y + 8 && nextY >= r.y) {
+            if (!isPointOccludedByFrontWindow(world, app.id, virus.x, r.y)) {
+              landingY = r.y;
+              landed = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (!landed && nextY >= floorY) {
+      landingY = floorY;
+      landed = true;
+    }
+
+    if (landed) {
+      virus.y = landingY;
+      virus.vy = 0;
+      virus.vx *= Math.pow(0.0005, dt);
+      if (Math.abs(virus.vx) < 4) virus.vx = 0;
+      virus.grounded = true;
+    } else {
+      virus.y = nextY;
+      virus.grounded = false;
+    }
+  }
 
   // Context Menu timers & flash decay
   const cm = world.contextMenu;
@@ -1141,14 +1267,20 @@ export function getActiveBrowserTab(world: DesktopWorld): BrowserTab {
 export function updateBrowserLayoutRects(world: DesktopWorld): void {
   const bState = world.browser;
   const app = world.apps.find((a) => a.id === 'browser');
+  const offRect: Rect = { x: -100, y: -100, width: 0, height: 0 };
   if (!app || (app.status !== 'open' && app.status !== 'opening') || app.animProgress < 0.35) {
     bState.tabRects = [];
-    bState.newTabButtonRect = { x: -100, y: -100, width: 0, height: 0 };
-    bState.backButtonRect = { x: -100, y: -100, width: 0, height: 0 };
-    bState.forwardButtonRect = { x: -100, y: -100, width: 0, height: 0 };
-    bState.refreshButtonRect = { x: -100, y: -100, width: 0, height: 0 };
-    bState.addressBarRect = { x: -100, y: -100, width: 0, height: 0 };
+    bState.newTabButtonRect = { ...offRect };
+    bState.backButtonRect = { ...offRect };
+    bState.forwardButtonRect = { ...offRect };
+    bState.refreshButtonRect = { ...offRect };
+    bState.homeButtonRect = { ...offRect };
+    bState.addressBarRect = { ...offRect };
+    bState.searchBarRect = { ...offRect };
+    bState.searchSubmitRect = { ...offRect };
+    bState.adBannerRect = { ...offRect };
     bState.quickLinkRects = [];
+    bState.pageActionRects = [];
     return;
   }
 
@@ -1193,14 +1325,15 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
   bState.backButtonRect = { x: bodyX + 10, y: navY, width: 24, height: 24 };
   bState.forwardButtonRect = { x: bodyX + 38, y: navY, width: 24, height: 24 };
   bState.refreshButtonRect = { x: bodyX + 66, y: navY, width: 24, height: 24 };
+  bState.homeButtonRect = { x: bodyX + 94, y: navY, width: 24, height: 24 };
   bState.addressBarRect = {
-    x: bodyX + 98,
+    x: bodyX + 124,
     y: navY - 1,
-    width: Math.max(60, bodyW - 110),
+    width: Math.max(60, bodyW - 136),
     height: 26,
   };
 
-  // Quick-link cards inside Viewport
+  // Viewport content bounds
   const viewX = bodyX + 14;
   const viewY = bodyY + tabBarH + navBarH + 8;
   const viewW = Math.max(40, bodyW - 28);
@@ -1208,6 +1341,10 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
   const activeTab = getActiveBrowserTab(world);
 
   if (!world.systemMetrics.wifiConnected) {
+    bState.searchBarRect = { ...offRect };
+    bState.searchSubmitRect = { ...offRect };
+    bState.adBannerRect = { ...offRect };
+    bState.pageActionRects = [];
     // Reconnect button rect inside offline viewport
     const btnW = Math.min(132, Math.max(80, viewW * 0.42));
     bState.quickLinkRects = [
@@ -1221,21 +1358,122 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
         },
       },
     ];
-  } else {
-    const links: BrowserPageKind[] = ['stage', 'docs', 'lab'];
-    const gap = 8;
-    const cardW = Math.min(130, Math.max(68, (viewW - gap * (links.length - 1)) / links.length));
-    const cardY = activeTab.pageKind === 'newtab' ? viewY + 38 : viewY + viewH - 34;
-    const cardH = activeTab.pageKind === 'newtab' ? Math.min(54, Math.max(32, viewH - 48)) : 26;
-    bState.quickLinkRects = links.map((pk, idx) => ({
-      pageKind: pk,
+  } else if (activeTab.pageKind === 'newtab') {
+    bState.pageActionRects = [];
+    bState.adBannerRect = { ...offRect };
+    const barW = Math.min(480, Math.max(150, viewW * 0.76));
+    const barH = 28;
+    const submitW = 44;
+    const cardH = clamp(viewH * 0.24, 44, 62);
+    const gapBelowSearch = clamp(viewH * 0.09, 14, 24);
+    const groupH = barH + gapBelowSearch + cardH;
+
+    const barX = viewX + (viewW - barW) * 0.5;
+    const barY = viewY + Math.max(14, (viewH - groupH) * 0.44);
+
+    bState.searchBarRect = {
+      x: barX,
+      y: barY,
+      width: Math.max(88, barW - submitW - 4),
+      height: barH,
+    };
+    bState.searchSubmitRect = {
+      x: barX + barW - submitW,
+      y: barY,
+      width: submitW,
+      height: barH,
+    };
+
+    const shortcutCount = viewW >= 260 ? 3 : 2;
+    const gapX = viewW >= 600 ? 18 : 12;
+    const rowMaxW = Math.min(viewW, Math.max(barW, 540));
+    const cardW = clamp((rowMaxW - gapX * (shortcutCount - 1)) / shortcutCount, 88, 168);
+    const totalRowW = shortcutCount * cardW + gapX * (shortcutCount - 1);
+    const rowStartX = viewX + (viewW - totalRowW) * 0.5;
+    const gridTop = barY + barH + gapBelowSearch;
+
+    bState.quickLinkRects = Array.from({ length: shortcutCount }, (_, idx) => ({
+      pageKind: (idx === 0 ? 'content' : 'newtab') as BrowserPageKind,
+      slotIndex: idx,
+      label: idx === 0 ? 'Creator News' : '<New shortcut >',
       rect: {
-        x: viewX + idx * (cardW + gap),
-        y: cardY,
+        x: rowStartX + idx * (cardW + gapX),
+        y: gridTop,
         width: cardW,
         height: cardH,
       },
     }));
+  } else if (activeTab.pageKind === 'content') {
+    bState.searchBarRect = { ...offRect };
+    bState.searchSubmitRect = { ...offRect };
+    bState.quickLinkRects = [];
+
+    const hasBottomBar = bState.adDownloadActive || bState.adDownloadComplete;
+    const bottomReserve = hasBottomBar ? 32 : 8;
+    const availH = Math.max(46, viewH - bottomReserve);
+
+    if (viewW >= 320) {
+      const adW = clamp(viewW * 0.41, 148, 224);
+      const adH = clamp(availH * 0.54, 48, 78);
+      bState.adBannerRect = {
+        x: viewX + viewW - adW - 4,
+        y: viewY + Math.max(8, Math.min(18, (availH - adH) * 0.3)),
+        width: adW,
+        height: adH,
+      };
+    } else {
+      const adW = Math.max(120, viewW - 12);
+      const adH = clamp(availH * 0.42, 34, 50);
+      bState.adBannerRect = {
+        x: viewX + 6,
+        y: viewY + Math.max(26, availH - adH - 6),
+        width: adW,
+        height: adH,
+      };
+    }
+
+    if (viewH >= 96) {
+      const btnH = 24;
+      const btnW = Math.min(118, Math.max(82, viewW * 0.28));
+      bState.pageActionRects = [
+        {
+          id: 'openHome',
+          label: 'Back to Home',
+          rect: {
+            x: viewX + 6,
+            y: viewY + Math.min(availH - btnH - 4, 82),
+            width: btnW,
+            height: btnH,
+          },
+        },
+      ];
+    } else {
+      bState.pageActionRects = [];
+    }
+  } else {
+    bState.searchBarRect = { ...offRect };
+    bState.searchSubmitRect = { ...offRect };
+    bState.adBannerRect = { ...offRect };
+    bState.quickLinkRects = [];
+
+    if (viewH >= 96) {
+      const btnH = 24;
+      const btnW = Math.min(130, Math.max(86, viewW * 0.34));
+      bState.pageActionRects = [
+        {
+          id: 'openHome',
+          label: 'Back to Home',
+          rect: {
+            x: viewX + 10,
+            y: viewY + Math.min(viewH - 34, 92),
+            width: btnW,
+            height: btnH,
+          },
+        },
+      ];
+    } else {
+      bState.pageActionRects = [];
+    }
   }
 }
 
@@ -1243,6 +1481,7 @@ export function selectBrowserTab(world: DesktopWorld, tabId: number): boolean {
   const exists = world.browser.tabs.some((t) => t.id === tabId);
   if (!exists) return false;
   world.browser.activeTabId = tabId;
+  world.browser.searchFocused = false;
   updateBrowserLayoutRects(world);
   return true;
 }
@@ -1256,6 +1495,7 @@ export function closeBrowserTab(world: DesktopWorld, tabId: number): boolean {
     const fresh = createBrowserTab(bState.nextTabId++, 'newtab');
     bState.tabs = [fresh];
     bState.activeTabId = fresh.id;
+    bState.searchFocused = false;
     updateBrowserLayoutRects(world);
     return true;
   }
@@ -1265,6 +1505,7 @@ export function closeBrowserTab(world: DesktopWorld, tabId: number): boolean {
     const nextIdx = Math.min(idx, bState.tabs.length - 1);
     bState.activeTabId = bState.tabs[nextIdx].id;
   }
+  bState.searchFocused = false;
   updateBrowserLayoutRects(world);
   return true;
 }
@@ -1278,6 +1519,7 @@ export function addBrowserTab(world: DesktopWorld, pageKind: BrowserPageKind = '
   const tab = createBrowserTab(bState.nextTabId++, pageKind);
   bState.tabs.push(tab);
   bState.activeTabId = tab.id;
+  bState.searchFocused = false;
   updateBrowserLayoutRects(world);
   return tab;
 }
@@ -1286,6 +1528,7 @@ export function navigateBrowserPage(world: DesktopWorld, pageKind: BrowserPageKi
   const tab = getActiveBrowserTab(world);
   if (!tab) return false;
   const entry = BROWSER_PAGES[pageKind];
+  world.browser.searchFocused = false;
   if (tab.pageKind === pageKind) {
     world.browser.refreshTimer = 0.45;
     return true;
@@ -1312,6 +1555,7 @@ export function browserGoBack(world: DesktopWorld): boolean {
   tab.title = entry.title;
   tab.url = entry.url;
   tab.accent = entry.accent;
+  world.browser.searchFocused = false;
   world.browser.refreshTimer = 0.35;
   updateBrowserLayoutRects(world);
   return true;
@@ -1326,6 +1570,7 @@ export function browserGoForward(world: DesktopWorld): boolean {
   tab.title = entry.title;
   tab.url = entry.url;
   tab.accent = entry.accent;
+  world.browser.searchFocused = false;
   world.browser.refreshTimer = 0.35;
   updateBrowserLayoutRects(world);
   return true;
@@ -1333,6 +1578,92 @@ export function browserGoForward(world: DesktopWorld): boolean {
 
 export function browserRefresh(world: DesktopWorld): void {
   world.browser.refreshTimer = 0.55;
+}
+
+export function resolveBrowserSearchTarget(query: string): BrowserPageKind | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+  if (q === 'home' || q === 'newtab') return 'newtab';
+  if (q === 'content' || q === 'news' || q === 'feed' || q === 'creator') return 'content';
+  return 'search';
+}
+
+export function triggerBrowserAdDownload(world: DesktopWorld): boolean {
+  const bState = world.browser;
+  bState.adPressTimer = 0.24;
+  if (!bState.adDownloadActive) {
+    if (!world.downloadedFile.active && !world.virus.active) {
+      bState.adDownloadActive = true;
+      bState.adDownloadProgress = 0;
+      bState.adDownloadComplete = false;
+    } else {
+      bState.adDownloadProgress = 1;
+      bState.adDownloadComplete = true;
+    }
+  }
+  updateBrowserLayoutRects(world);
+  return true;
+}
+
+export function submitBrowserSearch(world: DesktopWorld, customQuery?: string): BrowserPageKind | null {
+  const bState = world.browser;
+  if (customQuery !== undefined) {
+    bState.searchQuery = customQuery;
+  }
+  const cleanQuery = bState.searchQuery.trim() || 'stickos';
+  bState.searchQuery = cleanQuery;
+  bState.searchFocused = false;
+  const target = resolveBrowserSearchTarget(cleanQuery);
+  if (target === 'newtab') {
+    bState.searchFeedback = '';
+    navigateBrowserPage(world, 'newtab');
+    return 'newtab';
+  }
+  if (target === 'content') {
+    bState.searchFeedback = '';
+    navigateBrowserPage(world, 'content');
+    return 'content';
+  }
+  const tab = getActiveBrowserTab(world);
+  if (!tab) return null;
+  const entry: BrowserPageEntry = {
+    pageKind: 'search',
+    title: `Search: ${cleanQuery}`,
+    url: `https://search.stickos.local/?q=${encodeURIComponent(cleanQuery)}`,
+    accent: BROWSER_PAGES.search.accent,
+  };
+  const nextHistory = tab.history.slice(0, tab.historyIndex + 1);
+  nextHistory.push(entry);
+  tab.history = nextHistory;
+  tab.historyIndex = nextHistory.length - 1;
+  tab.pageKind = entry.pageKind;
+  tab.title = entry.title;
+  tab.url = entry.url;
+  tab.accent = entry.accent;
+  bState.searchFeedback = `Search: "${cleanQuery}"`;
+  bState.refreshTimer = 0.45;
+  updateBrowserLayoutRects(world);
+  return 'search';
+}
+
+export function interactBrowserSearchBar(world: DesktopWorld): boolean {
+  const bState = world.browser;
+  if (!bState.searchFocused) {
+    bState.searchFocused = true;
+    bState.searchFeedback = bState.searchQuery.trim()
+      ? 'Press Go or Interact to search'
+      : 'Type query or press Go to search';
+    return true;
+  }
+  submitBrowserSearch(world);
+  return true;
+}
+
+export function activateBrowserPageAction(world: DesktopWorld, actionId: string): boolean {
+  if (actionId === 'openHome') {
+    return navigateBrowserPage(world, 'newtab');
+  }
+  return false;
 }
 
 export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: number): boolean {
@@ -1373,18 +1704,50 @@ export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: num
     return browserGoForward(world);
   }
   if (pointInRect(wx, wy, bState.refreshButtonRect, 2)) {
+    bState.searchFocused = false;
     browserRefresh(world);
     return true;
   }
+  if (pointInRect(wx, wy, bState.homeButtonRect, 2)) {
+    return navigateBrowserPage(world, 'newtab');
+  }
 
-  for (const ql of bState.quickLinkRects) {
+  if (bState.searchSubmitRect.width > 0 && pointInRect(wx, wy, bState.searchSubmitRect, 2)) {
+    submitBrowserSearch(world);
+    return true;
+  }
+  if (bState.searchBarRect.width > 0 && pointInRect(wx, wy, bState.searchBarRect, 2)) {
+    interactBrowserSearchBar(world);
+    return true;
+  }
+
+  bState.searchFocused = false;
+
+  if (bState.adBannerRect.width > 0 && pointInRect(wx, wy, bState.adBannerRect, 2)) {
+    return triggerBrowserAdDownload(world);
+  }
+
+  for (const pa of bState.pageActionRects) {
+    if (pointInRect(wx, wy, pa.rect, 2)) {
+      return activateBrowserPageAction(world, pa.id);
+    }
+  }
+
+  for (let idx = 0; idx < bState.quickLinkRects.length; idx++) {
+    const ql = bState.quickLinkRects[idx];
     if (pointInRect(wx, wy, ql.rect, 2)) {
       if (!world.systemMetrics.wifiConnected) {
         world.systemMetrics.wifiConnected = true;
         browserRefresh(world);
         updateBrowserLayoutRects(world);
-      } else {
+      } else if (ql.pageKind && ql.pageKind !== 'newtab') {
+        bState.selectedShortcutIndex = ql.slotIndex ?? idx;
         navigateBrowserPage(world, ql.pageKind);
+      } else {
+        const slotIdx = ql.slotIndex ?? idx;
+        bState.selectedShortcutIndex = slotIdx;
+        bState.searchFeedback = `New shortcut #${slotIdx + 1} selected`;
+        browserRefresh(world);
       }
       return true;
     }
@@ -1417,6 +1780,237 @@ function closestProbeDist(probes: Array<{ x: number; y: number }>, r: Rect): num
   return best;
 }
 
+function minDistToRectBounds(probes: Array<{ x: number; y: number }>, r: Rect): number {
+  let best = Infinity;
+  for (const pt of probes) {
+    const dx = pt.x < r.x ? r.x - pt.x : pt.x > r.x + r.width ? pt.x - (r.x + r.width) : 0;
+    const dy = pt.y < r.y ? r.y - pt.y : pt.y > r.y + r.height ? pt.y - (r.y + r.height) : 0;
+    const d = Math.hypot(dx, dy);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+export interface HighlightedInteractTarget {
+  kind: InteractReachState['targetKind'];
+  rect: Rect;
+  appId?: AppId;
+  browserTabId?: number;
+  browserPageKind?: BrowserPageKind;
+  browserActionId?: string;
+  browserShortcutIndex?: number;
+}
+
+function compareInteractCandidates(
+  a: { rect: Rect; boundDist: number; centerDist: number; pelvisDist: number; priority: number },
+  b: { rect: Rect; boundDist: number; centerDist: number; pelvisDist: number; priority: number }
+): number {
+  if (Math.abs(a.boundDist - b.boundDist) > 1.5) {
+    return a.boundDist - b.boundDist;
+  }
+  if (a.priority !== b.priority) {
+    return a.priority - b.priority;
+  }
+  if (Math.abs(a.pelvisDist - b.pelvisDist) > 1.5) {
+    return a.pelvisDist - b.pelvisDist;
+  }
+  return a.centerDist - b.centerDist;
+}
+
+/**
+ * Single source of truth for BOTH the visual selection highlight in renderer.ts
+ * and Stickman Interact/Activate execution in findBestInteractTarget / triggerStickmanInteractions.
+ * Guarantees that whatever single tab, window icon, or button is visually highlighted
+ * is strictly what pressing Interact activates.
+ */
+export function getHighlightedInteractTarget(
+  world: DesktopWorld,
+  stickman: Stickman
+): HighlightedInteractTarget | null {
+  const probes = getStickmanProbePoints(stickman);
+  const px = stickman.points.pelvis.x;
+  const py = stickman.points.pelvis.y;
+
+  type Candidate = HighlightedInteractTarget & {
+    boundDist: number;
+    centerDist: number;
+    pelvisDist: number;
+    priority: number;
+  };
+
+  const makeCandidate = (
+    item: HighlightedInteractTarget,
+    priority = 1
+  ): Candidate => {
+    const cx = item.rect.x + item.rect.width * 0.5;
+    const cy = item.rect.y + item.rect.height * 0.5;
+    return {
+      ...item,
+      boundDist: minDistToRectBounds(probes, item.rect),
+      centerDist: closestProbeDist(probes, item.rect),
+      pelvisDist: Math.hypot(px - cx, py - cy),
+      priority,
+    };
+  };
+
+  // 1. Open windows top-to-bottom: titlebar buttons + Browser internal controls (non-occluded only)
+  const appsTopToBottom = getAppsInZOrder(world, true);
+  for (const app of appsTopToBottom) {
+    if (app.status !== 'open' || app.animProgress <= 0.5) continue;
+
+    const isVisibleAt = (r: Rect) =>
+      r.width > 4 &&
+      r.height > 4 &&
+      !isPointOccludedByFrontWindow(world, app.id, r.x + r.width * 0.5, r.y + r.height * 0.5);
+
+    const winCandidates: Candidate[] = [];
+    const titlePad = 24;
+    if (
+      isVisibleAt(app.minimizeButtonRect) &&
+      probes.some((pt) => pointInRect(pt.x, pt.y, app.minimizeButtonRect, titlePad))
+    ) {
+      winCandidates.push(makeCandidate({ kind: 'minimize', rect: app.minimizeButtonRect, appId: app.id }, 0));
+    }
+    if (
+      isVisibleAt(app.maximizeButtonRect) &&
+      probes.some((pt) => pointInRect(pt.x, pt.y, app.maximizeButtonRect, titlePad))
+    ) {
+      winCandidates.push(makeCandidate({ kind: 'maximize', rect: app.maximizeButtonRect, appId: app.id }, 0));
+    }
+    if (
+      isVisibleAt(app.closeButtonRect) &&
+      probes.some((pt) => pointInRect(pt.x, pt.y, app.closeButtonRect, titlePad))
+    ) {
+      winCandidates.push(makeCandidate({ kind: 'close', rect: app.closeButtonRect, appId: app.id }, 0));
+    }
+
+    if (app.id === 'browser') {
+      const bState = world.browser;
+      const bPad = 14;
+      for (const tRect of bState.tabRects) {
+        const closeVisible = isVisibleAt(tRect.closeRect);
+        const tabVisible = isVisibleAt(tRect.rect);
+        if (
+          closeVisible &&
+          probes.some((pt) => pointInRect(pt.x, pt.y, tRect.closeRect, 5)) &&
+          closestProbeDist(probes, tRect.closeRect) <= 13
+        ) {
+          winCandidates.push(
+            makeCandidate(
+              { kind: 'browserTabClose', rect: tRect.closeRect, appId: 'browser', browserTabId: tRect.id },
+              1
+            )
+          );
+        } else if (tabVisible && probes.some((pt) => pointInRect(pt.x, pt.y, tRect.rect, bPad))) {
+          winCandidates.push(
+            makeCandidate(
+              { kind: 'browserTab', rect: tRect.rect, appId: 'browser', browserTabId: tRect.id },
+              1
+            )
+          );
+        }
+      }
+      if (isVisibleAt(bState.newTabButtonRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.newTabButtonRect, bPad))) {
+        winCandidates.push(makeCandidate({ kind: 'browserNewTab', rect: bState.newTabButtonRect, appId: 'browser' }, 1));
+      }
+      if (isVisibleAt(bState.backButtonRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.backButtonRect, bPad))) {
+        winCandidates.push(makeCandidate({ kind: 'browserBack', rect: bState.backButtonRect, appId: 'browser' }, 1));
+      }
+      if (isVisibleAt(bState.forwardButtonRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.forwardButtonRect, bPad))) {
+        winCandidates.push(makeCandidate({ kind: 'browserForward', rect: bState.forwardButtonRect, appId: 'browser' }, 1));
+      }
+      if (isVisibleAt(bState.refreshButtonRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.refreshButtonRect, bPad))) {
+        winCandidates.push(makeCandidate({ kind: 'browserRefresh', rect: bState.refreshButtonRect, appId: 'browser' }, 1));
+      }
+      if (isVisibleAt(bState.homeButtonRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.homeButtonRect, bPad))) {
+        winCandidates.push(makeCandidate({ kind: 'browserHome', rect: bState.homeButtonRect, appId: 'browser' }, 1));
+      }
+      if (isVisibleAt(bState.searchSubmitRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchSubmitRect, bPad))) {
+        winCandidates.push(makeCandidate({ kind: 'browserSearch', rect: bState.searchSubmitRect, appId: 'browser' }, 2));
+      } else if (isVisibleAt(bState.searchBarRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchBarRect, bPad))) {
+        winCandidates.push(makeCandidate({ kind: 'browserSearch', rect: bState.searchBarRect, appId: 'browser' }, 2));
+      }
+      if (isVisibleAt(bState.adBannerRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.adBannerRect, bPad))) {
+        winCandidates.push(makeCandidate({ kind: 'browserAd', rect: bState.adBannerRect, appId: 'browser' }, 2));
+      }
+      for (const pa of bState.pageActionRects) {
+        if (isVisibleAt(pa.rect) && probes.some((pt) => pointInRect(pt.x, pt.y, pa.rect, bPad))) {
+          winCandidates.push(
+            makeCandidate(
+              { kind: 'browserPageAction', rect: pa.rect, appId: 'browser', browserActionId: pa.id },
+              2
+            )
+          );
+        }
+      }
+      for (let qIdx = 0; qIdx < bState.quickLinkRects.length; qIdx++) {
+        const ql = bState.quickLinkRects[qIdx];
+        if (isVisibleAt(ql.rect) && probes.some((pt) => pointInRect(pt.x, pt.y, ql.rect, bPad))) {
+          winCandidates.push(
+            makeCandidate(
+              {
+                kind: 'browserQuickLink',
+                rect: ql.rect,
+                appId: 'browser',
+                browserPageKind: ql.pageKind,
+                browserShortcutIndex: ql.slotIndex ?? qIdx,
+              },
+              2
+            )
+          );
+        }
+      }
+    }
+
+    if (winCandidates.length > 0) {
+      winCandidates.sort(compareInteractCandidates);
+      const best = winCandidates[0];
+      return {
+        kind: best.kind,
+        rect: best.rect,
+        appId: best.appId,
+        browserTabId: best.browserTabId,
+        browserPageKind: best.browserPageKind,
+        browserActionId: best.browserActionId,
+        browserShortcutIndex: best.browserShortcutIndex,
+      };
+    }
+  }
+
+  // 2. Open Start Menu items
+  if (world.startMenu.isOpen && world.startMenu.animProgress > 0.6) {
+    const startItems: Candidate[] = [];
+    for (const item of world.startMenu.itemRects) {
+      if (probes.some((pt) => pointInRect(pt.x, pt.y, item.rect, 18))) {
+        startItems.push(makeCandidate({ kind: 'startItem', rect: item.rect, appId: item.id }, 0));
+      }
+    }
+    if (startItems.length > 0) {
+      startItems.sort(compareInteractCandidates);
+      const best = startItems[0];
+      return { kind: best.kind, rect: best.rect, appId: best.appId };
+    }
+  }
+
+  // 3. Taskbar Start Button & App Icons (choose strictly one closest highlighted tile)
+  const taskbarCandidates: Candidate[] = [];
+  if (probes.some((pt) => pointInRect(pt.x, pt.y, world.startMenu.buttonRect, 22))) {
+    taskbarCandidates.push(makeCandidate({ kind: 'startButton', rect: world.startMenu.buttonRect }, 0));
+  }
+  for (const app of world.apps) {
+    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.taskbarRect, 22))) {
+      taskbarCandidates.push(makeCandidate({ kind: 'taskbarApp', rect: app.taskbarRect, appId: app.id }, 0));
+    }
+  }
+  if (taskbarCandidates.length > 0) {
+    taskbarCandidates.sort(compareInteractCandidates);
+    const best = taskbarCandidates[0];
+    return { kind: best.kind, rect: best.rect, appId: best.appId };
+  }
+
+  return null;
+}
+
 export interface StickmanWorldFeedback {
   openedAppId: AppId | null;
   minimizedAppId: AppId | null;
@@ -1424,6 +2018,7 @@ export interface StickmanWorldFeedback {
   restoredAppId: AppId | null;
   closedAppId: AppId | null;
   toggledStartMenu: boolean;
+  browserInteracted?: boolean;
 }
 
 export function triggerStickmanInteractions(
@@ -1439,19 +2034,28 @@ export function triggerStickmanInteractions(
     restoredAppId: null,
     closedAppId: null,
     toggledStartMenu: false,
+    browserInteracted: false,
   };
 
   if (!isActionTrigger && !isBodyImpactTrigger) {
     return feedback;
   }
 
-  const probes = getStickmanProbePoints(stickman);
+  // When triggered via Interact/Activate, strictly activate the exact visually highlighted element
+  if (isActionTrigger) {
+    const target = findBestInteractTarget(world, stickman);
+    if (!target) {
+      return feedback;
+    }
+    return executeInteractTarget(world, target);
+  }
 
-  // 1. Check Minimize (-), Maximize/Restore ([]), and Close (X) buttons on open windows (topmost Z-order first, skip occluded buttons)
+  // Body-impact trigger on window titlebar buttons
+  const probes = getStickmanProbePoints(stickman);
   const appsTopToBottom = getAppsInZOrder(world, true);
   for (const app of appsTopToBottom) {
     if (app.status !== 'open') continue;
-    const pad = isActionTrigger ? 20 : 10;
+    const pad = 10;
     const isBtnVisible = (r: Rect) =>
       r.width > 0 &&
       !isPointOccludedByFrontWindow(world, app.id, r.x + r.width * 0.5, r.y + r.height * 0.5);
@@ -1497,42 +2101,6 @@ export function triggerStickmanInteractions(
     }
   }
 
-  if (!isActionTrigger) {
-    return feedback;
-  }
-
-  // 2. Start menu items
-  if (world.startMenu.isOpen && world.startMenu.animProgress > 0.6) {
-    for (const item of world.startMenu.itemRects) {
-      if (probes.some((pt) => pointInRect(pt.x, pt.y, item.rect, 12))) {
-        if (openAppFromStickman(world, item.id)) {
-          feedback.openedAppId = item.id;
-        }
-        return feedback;
-      }
-    }
-  }
-
-  // 3. Small square Start button
-  if (probes.some((pt) => pointInRect(pt.x, pt.y, world.startMenu.buttonRect, 18))) {
-    world.startMenu.isOpen = !world.startMenu.isOpen;
-    if (world.startMenu.isOpen) {
-      world.startMenu.autoCloseTimer = START_MENU_AUTO_CLOSE_SECONDS;
-    }
-    feedback.toggledStartMenu = true;
-    return feedback;
-  }
-
-  // 4. Taskbar app icons
-  for (const app of world.apps) {
-    if (probes.some((pt) => pointInRect(pt.x, pt.y, app.taskbarRect, 18))) {
-      if (openAppFromStickman(world, app.id)) {
-        feedback.openedAppId = app.id;
-      }
-      return feedback;
-    }
-  }
-
   return feedback;
 }
 
@@ -1540,93 +2108,25 @@ export function findBestInteractTarget(
   world: DesktopWorld,
   stickman: Stickman
 ): InteractReachState | null {
-  const probes = getStickmanProbePoints(stickman);
-  const px = stickman.points.pelvis.x;
-  const py = stickman.points.pelvis.y;
-
-  let chosenRect: Rect | null = null;
-  let targetKind: InteractReachState['targetKind'] | null = null;
-  let appId: AppId | undefined;
-  let clampInsideX = false;
-
-  // 1. Open windows' (-), ([]), and (X) buttons (topmost Z-order first, skip occluded buttons)
-  const appsTopToBottom = getAppsInZOrder(world, true);
-  for (const app of appsTopToBottom) {
-    if (app.status !== 'open') continue;
-    const pad = 34;
-    const isBtnVisible = (r: Rect) =>
-      r.width > 0 &&
-      !isPointOccludedByFrontWindow(world, app.id, r.x + r.width * 0.5, r.y + r.height * 0.5);
-    const candidates: Array<{ kind: 'minimize' | 'maximize' | 'close'; rect: Rect }> = [];
-    if (
-      isBtnVisible(app.minimizeButtonRect) &&
-      probes.some((pt) => pointInRect(pt.x, pt.y, app.minimizeButtonRect, pad))
-    ) {
-      candidates.push({ kind: 'minimize', rect: app.minimizeButtonRect });
-    }
-    if (
-      isBtnVisible(app.maximizeButtonRect) &&
-      probes.some((pt) => pointInRect(pt.x, pt.y, app.maximizeButtonRect, pad))
-    ) {
-      candidates.push({ kind: 'maximize', rect: app.maximizeButtonRect });
-    }
-    if (
-      isBtnVisible(app.closeButtonRect) &&
-      probes.some((pt) => pointInRect(pt.x, pt.y, app.closeButtonRect, pad))
-    ) {
-      candidates.push({ kind: 'close', rect: app.closeButtonRect });
-    }
-
-    if (candidates.length > 0) {
-      candidates.sort(
-        (a, b) => closestProbeDist(probes, a.rect) - closestProbeDist(probes, b.rect)
-      );
-      chosenRect = candidates[0].rect;
-      targetKind = candidates[0].kind;
-      appId = app.id;
-      break;
-    }
-  }
-
-  // 2. Open Start Menu items
-  if (!chosenRect && world.startMenu.isOpen && world.startMenu.animProgress > 0.6) {
-    for (const item of world.startMenu.itemRects) {
-      if (probes.some((pt) => pointInRect(pt.x, pt.y, item.rect, 22))) {
-        chosenRect = item.rect;
-        targetKind = 'startItem';
-        appId = item.id;
-        clampInsideX = true;
-        break;
-      }
-    }
-  }
-
-  // 3. Start button
-  if (!chosenRect && probes.some((pt) => pointInRect(pt.x, pt.y, world.startMenu.buttonRect, 26))) {
-    chosenRect = world.startMenu.buttonRect;
-    targetKind = 'startButton';
-  }
-
-  // 4. Taskbar app icons
-  if (!chosenRect) {
-    for (const app of world.apps) {
-      if (probes.some((pt) => pointInRect(pt.x, pt.y, app.taskbarRect, 26))) {
-        chosenRect = app.taskbarRect;
-        targetKind = 'taskbarApp';
-        appId = app.id;
-        clampInsideX = true;
-        break;
-      }
-    }
-  }
-
-  if (!chosenRect || !targetKind) {
+  const highlighted = getHighlightedInteractTarget(world, stickman);
+  if (!highlighted) {
     return null;
   }
 
+  const px = stickman.points.pelvis.x;
+  const py = stickman.points.pelvis.y;
+  const chosenRect = highlighted.rect;
+  const targetKind = highlighted.kind;
+  const clampInsideX =
+    targetKind === 'startItem' ||
+    targetKind === 'taskbarApp' ||
+    targetKind === 'browserTab' ||
+    targetKind === 'browserSearch' ||
+    targetKind === 'browserQuickLink';
+
   const btnCenterX = chosenRect.x + chosenRect.width * 0.5;
   const targetX = clampInsideX
-    ? clamp(px, chosenRect.x + 14, chosenRect.x + chosenRect.width - 14)
+    ? clamp(px, chosenRect.x + 10, chosenRect.x + Math.max(10, chosenRect.width - 10))
     : btnCenterX;
   const isTaskbarTarget = targetKind === 'startButton' || targetKind === 'taskbarApp';
   const targetY = isTaskbarTarget
@@ -1652,7 +2152,11 @@ export function findBestInteractTarget(
     duration: isWindowTopButton ? 0.36 : 0.3,
     triggered: false,
     targetKind,
-    appId,
+    appId: highlighted.appId,
+    browserTabId: highlighted.browserTabId,
+    browserPageKind: highlighted.browserPageKind,
+    browserActionId: highlighted.browserActionId,
+    browserShortcutIndex: highlighted.browserShortcutIndex,
   };
 }
 
@@ -1680,6 +2184,7 @@ export function executeInteractTarget(
     restoredAppId: null,
     closedAppId: null,
     toggledStartMenu: false,
+    browserInteracted: false,
   };
 
   if (reach.targetKind === 'close' && reach.appId) {
@@ -1710,6 +2215,58 @@ export function executeInteractTarget(
       world.startMenu.autoCloseTimer = START_MENU_AUTO_CLOSE_SECONDS;
     }
     feedback.toggledStartMenu = true;
+  } else if (reach.targetKind === 'browserTab' && reach.browserTabId !== undefined) {
+    bringWindowToFront(world, 'browser');
+    feedback.browserInteracted = selectBrowserTab(world, reach.browserTabId);
+  } else if (reach.targetKind === 'browserTabClose' && reach.browserTabId !== undefined) {
+    bringWindowToFront(world, 'browser');
+    feedback.browserInteracted = closeBrowserTab(world, reach.browserTabId);
+  } else if (reach.targetKind === 'browserNewTab') {
+    bringWindowToFront(world, 'browser');
+    addBrowserTab(world, 'newtab');
+    feedback.browserInteracted = true;
+  } else if (reach.targetKind === 'browserBack') {
+    bringWindowToFront(world, 'browser');
+    feedback.browserInteracted = browserGoBack(world);
+  } else if (reach.targetKind === 'browserForward') {
+    bringWindowToFront(world, 'browser');
+    feedback.browserInteracted = browserGoForward(world);
+  } else if (reach.targetKind === 'browserRefresh') {
+    bringWindowToFront(world, 'browser');
+    browserRefresh(world);
+    feedback.browserInteracted = true;
+  } else if (reach.targetKind === 'browserHome') {
+    bringWindowToFront(world, 'browser');
+    feedback.browserInteracted = navigateBrowserPage(world, 'newtab');
+  } else if (reach.targetKind === 'browserSearch') {
+    bringWindowToFront(world, 'browser');
+    feedback.browserInteracted = interactBrowserSearchBar(world);
+  } else if (reach.targetKind === 'browserQuickLink') {
+    bringWindowToFront(world, 'browser');
+    if (!world.systemMetrics.wifiConnected) {
+      world.systemMetrics.wifiConnected = true;
+      browserRefresh(world);
+      updateBrowserLayoutRects(world);
+      feedback.browserInteracted = true;
+    } else if (reach.browserPageKind && reach.browserPageKind !== 'newtab') {
+      if (reach.browserShortcutIndex !== undefined) {
+        world.browser.selectedShortcutIndex = reach.browserShortcutIndex;
+      }
+      feedback.browserInteracted = navigateBrowserPage(world, reach.browserPageKind);
+    } else if (reach.browserShortcutIndex !== undefined) {
+      world.browser.selectedShortcutIndex = reach.browserShortcutIndex;
+      world.browser.searchFeedback = `New shortcut #${reach.browserShortcutIndex + 1} selected`;
+      browserRefresh(world);
+      feedback.browserInteracted = true;
+    } else if (reach.browserPageKind) {
+      feedback.browserInteracted = navigateBrowserPage(world, reach.browserPageKind);
+    }
+  } else if (reach.targetKind === 'browserAd') {
+    bringWindowToFront(world, 'browser');
+    feedback.browserInteracted = triggerBrowserAdDownload(world);
+  } else if (reach.targetKind === 'browserPageAction' && reach.browserActionId) {
+    bringWindowToFront(world, 'browser');
+    feedback.browserInteracted = activateBrowserPageAction(world, reach.browserActionId);
   }
 
   return feedback;

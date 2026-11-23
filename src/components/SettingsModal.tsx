@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   Keyboard,
   Monitor,
+  MousePointer2,
   RotateCcw,
   Settings,
   SlidersHorizontal,
@@ -226,6 +227,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <ChevronLeft className="h-5 w-5 shrink-0 text-slate-400" />
               </button>
+
+              {/* Quick Testing Toggle: Pause / Resume AI Cursor */}
+              <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-700/80 bg-slate-900/80 p-4 text-right">
+                <div className="flex items-center gap-3.5">
+                  <div
+                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border ${
+                      settings.mechanics.cursorEnabled
+                        ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400'
+                        : 'border-rose-500/30 bg-rose-500/15 text-rose-400'
+                    }`}
+                  >
+                    <MousePointer2 className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-100">الكورسور (وضع الاختبار)</div>
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      إيقاف أو تشغيل مؤشر الماوس المعادي لاختبار اللعبة بحرية
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.mechanics.cursorEnabled}
+                  data-testid="settings-cursor-toggle-btn"
+                  onClick={() => onToggleMechanic('cursorEnabled')}
+                  className={`flex h-9 w-24 shrink-0 items-center justify-center rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                    settings.mechanics.cursorEnabled
+                      ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                      : 'border-rose-400/70 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                  }`}
+                >
+                  {settings.mechanics.cursorEnabled ? 'مفعّل' : 'متوقف'}
+                </button>
+              </div>
             </div>
           )}
 

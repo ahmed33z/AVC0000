@@ -522,17 +522,30 @@ export const GameHud: React.FC<GameHudProps> = ({
           } flex items-end justify-between px-3 sm:px-6 pointer-events-none`}
         >
           <div dir="ltr" className="flex w-full items-end justify-between">
-            {/* Movement D-Pad */}
-            <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
-              <button
-                type="button"
-                aria-label="تحرك لليسار"
-                {...bindTouch('left')}
-                className={`flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-xl border border-slate-500/60 text-slate-100 active:bg-slate-700/90 shadow-lg ${dragRing}`}
-                style={offsetStyle('left', 'rgba(15, 23, 42, 0.78)')}
-              >
-                <ArrowLeft className="h-6 w-6" />
-              </button>
+            {/* Movement D-Pad: Left & Right on same horizontal level with gapWidth < buttonWidth, Down centered below gap */}
+            <div className="pointer-events-auto flex flex-col items-center gap-1.5">
+              <div className="flex items-center gap-7 sm:gap-9">
+                <button
+                  type="button"
+                  data-testid="touch-left"
+                  aria-label="تحرك لليسار"
+                  {...bindTouch('left')}
+                  className={`flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-xl border border-slate-500/60 text-slate-100 active:bg-slate-700/90 shadow-lg ${dragRing}`}
+                  style={offsetStyle('left', 'rgba(15, 23, 42, 0.78)')}
+                >
+                  <ArrowLeft className="h-6 w-6" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="touch-right"
+                  aria-label="تحرك لليمين"
+                  {...bindTouch('right')}
+                  className={`flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-xl border border-slate-500/60 text-slate-100 active:bg-slate-700/90 shadow-lg ${dragRing}`}
+                  style={offsetStyle('right', 'rgba(15, 23, 42, 0.78)')}
+                >
+                  <ArrowRight className="h-6 w-6" />
+                </button>
+              </div>
               <button
                 type="button"
                 data-testid="touch-down"
@@ -542,15 +555,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                 style={offsetStyle('down', 'rgba(15, 23, 42, 0.84)')}
               >
                 <ArrowDown className="h-5 w-5 sm:h-6 sm:w-6" />
-              </button>
-              <button
-                type="button"
-                aria-label="تحرك لليمين"
-                {...bindTouch('right')}
-                className={`flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-xl border border-slate-500/60 text-slate-100 active:bg-slate-700/90 shadow-lg ${dragRing}`}
-                style={offsetStyle('right', 'rgba(15, 23, 42, 0.78)')}
-              >
-                <ArrowRight className="h-6 w-6" />
               </button>
             </div>
 

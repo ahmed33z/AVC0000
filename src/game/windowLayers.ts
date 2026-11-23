@@ -5,11 +5,12 @@ import {
 } from './desktopState';
 import { AppId, DesktopWorld, Rect } from './types';
 
-export type WindowSurfaceKind = 'top' | 'inner';
+export type WindowSurfaceKind = 'top' | 'inner' | 'shortcutTop' | 'shortcutBottom';
 
 export interface WindowSurface {
   appId: AppId;
   kind: WindowSurfaceKind;
+  surfaceKey?: string;
   surfaceY: number;
   hangY: number;
   rect: Rect;
@@ -109,9 +110,63 @@ export function findWindowSurface(
   };
 }
 
+export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[] {
+  const browser = world.apps.find((a) => a.id === 'browser');
+  if (
+    !browser ||
+    (browser.status !== 'open' && browser.status !== 'opening') ||
+    browser.animProgress <= 0.55 ||
+    browser.currentRect.width <= 40 ||
+    browser.currentRect.height <= 60
+  ) {
+    return [];
+  }
+  if (!world.systemMetrics.wifiConnected) return [];
+  const activeTab =
+    world.browser.tabs.find((t) => t.id === world.browser.activeTabId) ?? world.browser.tabs[0];
+  if (!activeTab || activeTab.pageKind !== 'newtab') return [];
+
+  const br = browser.currentRect;
+  const floorY = world.height - TASKBAR_HEIGHT;
+  const minVisibleY = br.y + 40;
+  const maxVisibleY = Math.min(floorY - 4, br.y + br.height - 4);
+  const surfaces: WindowSurface[] = [];
+
+  world.browser.quickLinkRects.forEach((ql, idx) => {
+    const r = ql.rect;
+    if (r.width < 20 || r.height < 12) return;
+    if (r.y < minVisibleY || r.y + r.height > maxVisibleY) return;
+    const minX = r.x + 2;
+    const maxX = Math.max(minX + 4, r.x + r.width - 2);
+    surfaces.push({
+      appId: 'browser',
+      kind: 'shortcutTop',
+      surfaceKey: `shortcut:${idx}:top`,
+      surfaceY: r.y,
+      hangY: r.y,
+      rect: r,
+      minX,
+      maxX,
+    });
+    const bottomY = r.y + r.height;
+    surfaces.push({
+      appId: 'browser',
+      kind: 'shortcutBottom',
+      surfaceKey: `shortcut:${idx}:bottom`,
+      surfaceY: bottomY,
+      hangY: bottomY,
+      rect: r,
+      minX,
+      maxX,
+    });
+  });
+
+  return surfaces;
+}
+
 /**
  * Computes the Z-order window ID when an actor is visibly inside a window
- * (standing on its inner floor, hanging from its top roof, or mid-air between roof & inner floor).
+ * (standing on its inner floor, shortcut surfaces, hanging from its top roof, or mid-air between roof & inner floor).
  */
 export function resolveInsideWindowId(
   world: DesktopWorld,
@@ -134,7 +189,11 @@ export function resolveInsideWindowId(
     return hangPullUpKind === 'inner' ? hangPullUpAppId : null;
   }
   if (standingSurface) {
-    return standingSurface.kind === 'inner' ? standingSurface.appId : null;
+    return standingSurface.kind === 'inner' ||
+      standingSurface.kind === 'shortcutTop' ||
+      standingSurface.kind === 'shortcutBottom'
+      ? standingSurface.appId
+      : null;
   }
 
   // Airborne inside an open window's body cavity (topmost Z-order window wins)

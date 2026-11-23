@@ -95,7 +95,7 @@ export type StickPoseState =
   | 'attack'
   | 'hurt';
 
-export type WindowSurfaceKind = 'top' | 'inner';
+export type WindowSurfaceKind = 'top' | 'inner' | 'shortcutTop' | 'shortcutBottom';
 
 export interface HangState {
   active: boolean;
@@ -119,6 +119,25 @@ export interface HangState {
   gripHand?: 'left' | 'right';
 }
 
+export type InteractTargetKind =
+  | 'close'
+  | 'maximize'
+  | 'minimize'
+  | 'startButton'
+  | 'startItem'
+  | 'taskbarApp'
+  | 'browserTab'
+  | 'browserTabClose'
+  | 'browserNewTab'
+  | 'browserBack'
+  | 'browserForward'
+  | 'browserRefresh'
+  | 'browserHome'
+  | 'browserSearch'
+  | 'browserQuickLink'
+  | 'browserPageAction'
+  | 'browserAd';
+
 export interface InteractReachState {
   active: boolean;
   limb: 'hand' | 'foot';
@@ -128,8 +147,12 @@ export interface InteractReachState {
   elapsed: number;
   duration: number;
   triggered: boolean;
-  targetKind: 'close' | 'maximize' | 'minimize' | 'startButton' | 'startItem' | 'taskbarApp';
+  targetKind: InteractTargetKind;
   appId?: AppId;
+  browserTabId?: number;
+  browserPageKind?: BrowserPageKind;
+  browserActionId?: string;
+  browserShortcutIndex?: number;
 }
 
 export interface SwordPickupReachState {
@@ -156,7 +179,12 @@ export interface Stickman {
   facing: 1 | -1;
   grounded: boolean;
   groundY: number;
-  standingSurface: { appId: AppId; kind: WindowSurfaceKind; surfaceY: number } | null;
+  standingSurface: {
+    appId: AppId;
+    kind: WindowSurfaceKind;
+    surfaceY: number;
+    surfaceKey?: string;
+  } | null;
   insideWindowId: AppId | null;
   hangState: HangState | null;
   hangPullUpTimer: number;
@@ -170,6 +198,7 @@ export interface Stickman {
   hangDropAnimTimer: number;
   dropThroughAppId: AppId | null;
   dropThroughKind: WindowSurfaceKind | null;
+  dropThroughSurfaceKey?: string | null;
   dropThroughTimer: number;
   hangClimbCooldown?: number;
   prevDownHeld: boolean;
@@ -371,7 +400,37 @@ export interface RecycleBinState {
   ejectAnimTimer: number;
 }
 
-export type BrowserPageKind = 'stage' | 'docs' | 'lab' | 'newtab';
+export interface DownloadedFileState {
+  active: boolean;
+  rect: Rect;
+  label: string;
+  hits: number;
+  hitsRequired: number;
+  hitCooldown: number;
+  comboResetTimer: number;
+  hitFlash: number;
+}
+
+export interface VirusEntityState {
+  active: boolean;
+  x: number;
+  y: number;
+  prevX: number;
+  prevY: number;
+  vx: number;
+  vy: number;
+  facing: -1 | 1;
+  grounded: boolean;
+  insideWindowId: AppId | null;
+  hp: number;
+  maxHp: number;
+  phase: number;
+  glitchTimer: number;
+  hitFlash: number;
+  spawnAnimTimer: number;
+}
+
+export type BrowserPageKind = 'newtab' | 'search' | 'content';
 
 export interface BrowserPageEntry {
   title: string;
@@ -400,8 +459,24 @@ export interface BrowserWindowState {
   backButtonRect: Rect;
   forwardButtonRect: Rect;
   refreshButtonRect: Rect;
+  homeButtonRect: Rect;
   addressBarRect: Rect;
-  quickLinkRects: Array<{ pageKind: BrowserPageKind; rect: Rect }>;
+  searchBarRect: Rect;
+  searchSubmitRect: Rect;
+  adBannerRect: Rect;
+  adPressTimer: number;
+  adDownloadActive: boolean;
+  adDownloadProgress: number;
+  adDownloadComplete: boolean;
+  searchQuery: string;
+  searchFocused: boolean;
+  searchFeedback: string;
+  searchPresetIndex: number;
+  selectedShortcutIndex?: number | null;
+  sandboxNotes: string[];
+  sandboxGridEnabled: boolean;
+  quickLinkRects: Array<{ pageKind: BrowserPageKind; slotIndex?: number; label?: string; rect: Rect }>;
+  pageActionRects: Array<{ id: string; label: string; rect: Rect }>;
 }
 
 export interface DesktopWorld {
@@ -414,6 +489,8 @@ export interface DesktopWorld {
   systemMetrics: SystemMetricsState;
   contextMenu: ContextMenuState;
   recycleBin: RecycleBinState;
+  downloadedFile: DownloadedFileState;
+  virus: VirusEntityState;
   selectionCages: SelectionCageState[];
   browser: BrowserWindowState;
   openCount: number;
@@ -509,6 +586,10 @@ export interface DroppedSword {
   bypassBarriers?: boolean;
   hitCooldown?: number;
   originWindowId?: AppId | null;
+  insideWindowId?: AppId | null;
+  restingAppId?: AppId | null;
+  restingSurfaceKind?: 'top' | 'inner' | null;
+  restingOffsetX?: number;
   hasBounced?: boolean;
   bounceCount?: number;
   canAutoCatch?: boolean;

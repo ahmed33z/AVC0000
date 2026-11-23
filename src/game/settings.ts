@@ -13,6 +13,7 @@ export type ControlBindings = Record<ControlActionKey, string[]>;
 
 export interface MechanicsSettings {
   allowAttackButtonSwordThrow: boolean;
+  cursorEnabled: boolean;
 }
 
 export interface GameSettings {
@@ -48,6 +49,7 @@ export const DEFAULT_CONTROL_BINDINGS: ControlBindings = {
 
 export const DEFAULT_MECHANICS_SETTINGS: MechanicsSettings = {
   allowAttackButtonSwordThrow: true,
+  cursorEnabled: true,
 };
 
 export const CONTROL_ACTION_DEFINITIONS: ControlActionDefinition[] = [
@@ -68,6 +70,12 @@ export const MECHANIC_DEFINITIONS: MechanicDefinition[] = [
     label: 'رمي السيف عبر زر الهجوم (Attack)',
     description:
       'عند التفعيل: الضغط المطوّل على زر الهجوم يرمي السيف متجاوزاً الحواجز. عند الإيقاف: يقتصر زر الهجوم على الضرب فقط مع بقاء الرمي متاحاً عبر زر الالتقاط/الرمي.',
+  },
+  {
+    key: 'cursorEnabled',
+    label: 'تشغيل الكورسور (Cursor AI)',
+    description:
+      'خيار اختبار مؤقت: عند الإيقاف يتوقف الكورسور الذكي عن الحركة والملاحقة والرسم وإمساك اللاعب لتسهيل اختبار اللعبة، وعند التفعيل يعود للعمل بشكل طبيعي.',
   },
 ];
 
@@ -116,6 +124,10 @@ export function loadGameSettings(): GameSettings {
         typeof parsed.mechanics?.allowAttackButtonSwordThrow === 'boolean'
           ? parsed.mechanics.allowAttackButtonSwordThrow
           : DEFAULT_MECHANICS_SETTINGS.allowAttackButtonSwordThrow,
+      cursorEnabled:
+        typeof parsed.mechanics?.cursorEnabled === 'boolean'
+          ? parsed.mechanics.cursorEnabled
+          : DEFAULT_MECHANICS_SETTINGS.cursorEnabled,
     };
     return { controls, mechanics };
   } catch {

@@ -24,6 +24,7 @@ import {
 import {
   findNextSurfaceBelow,
   findWindowSurface,
+  getBrowserShortcutSurfaces,
   getOpenWindowSurfaces,
   INNER_FLOOR_INSET,
   isInnerFloorUsable,
@@ -132,6 +133,7 @@ export function createStickman(
     hangDropAnimTimer: 0,
     dropThroughAppId: null,
     dropThroughKind: null,
+    dropThroughSurfaceKey: null,
     dropThroughTimer: 0,
     hangClimbCooldown: 0,
     prevDownHeld: false,
@@ -402,6 +404,7 @@ export interface CollisionInfo {
   standingOnWindow: boolean;
   standingWindowId: AppId | null;
   standingSurfaceKind: WindowSurfaceKind | null;
+  standingSurfaceKey?: string;
   standingSurfaceY: number;
   hitLeftAppId: AppId | null;
   hitLeftEdgeX: number;
@@ -589,11 +592,18 @@ export function solveStickmanCollisions(
   worldHeight: number,
   solidRects: SolidBarrierRect[],
   groundFriction = 0.99,
-  options?: { moveDir?: number; leadingCrushEdge?: { appId: AppId; dir: -1 | 1 } }
+  options?: {
+    moveDir?: number;
+    leadingCrushEdge?: { appId: AppId; dir: -1 | 1 };
+    shortcutSurfaces?: WindowSurface[];
+  }
 ): CollisionInfo {
   const floorY = worldHeight - TASKBAR_HEIGHT;
   const leadingCrushEdge = options?.leadingCrushEdge;
   const moveDir = options?.moveDir ?? 0;
+  const shortcutSurfaces = options?.shortcutSurfaces ?? [];
+  const browserSolid =
+    shortcutSurfaces.length > 0 ? solidRects.find((s) => s.appId === 'browser') ?? null : null;
 
   const info: CollisionInfo = {
     grounded: false,
@@ -830,11 +840,76 @@ export function solveStickmanCollisions(
         }
       }
 
+      // Browser Shortcut Top & Bottom Surfaces (one-way standable platforms inside Browser)
+      if (!suspendOneWaySurfaces && shortcutSurfaces.length > 0 && browserSolid && !stickman.cursorGrabbed) {
+        for (const sSurf of shortcutSurfaces) {
+          if (
+            stickman.dropThroughTimer > 0 &&
+            stickman.dropThroughAppId === sSurf.appId &&
+            stickman.dropThroughKind === sSurf.kind &&
+            stickman.dropThroughSurfaceKey === sSurf.surfaceKey
+          ) {
+            continue;
+          }
+          const withinShortcutX = pt.x >= sSurf.rect.x - 3 && pt.x <= sSurf.rect.x + sSurf.rect.width + 3;
+          if (!withinShortcutX) continue;
+          if (isRectPointOccludedInSolids(solidRects, browserSolid, pt.x, sSurf.surfaceY)) {
+            continue;
+          }
+          if (key === 'lFoot' || key === 'rFoot') {
+            const targetFootY = sSurf.surfaceY - r;
+            const vy = pt.y - pt.prevY;
+            const vx = pt.x - pt.prevX;
+            const wasStandingHere =
+              stickman.standingSurface?.appId === sSurf.appId &&
+              stickman.standingSurface?.kind === sSurf.kind &&
+              stickman.standingSurface?.surfaceKey === sSurf.surfaceKey &&
+              vy >= -0.85 &&
+              pt.y >= targetFootY - 4 &&
+              pt.y <= targetFootY + 12;
+            const crossedFromAbove =
+              vy >= -0.35 &&
+              pt.prevY <= targetFootY + 4.5 &&
+              pt.y >= targetFootY - 0.6;
+            if (wasStandingHere || crossedFromAbove) {
+              pt.y = targetFootY;
+              if (vy > 0) pt.prevY = pt.y;
+              pt.prevX = pt.x - vx * groundFriction;
+              info.grounded = true;
+              info.standingOnWindow = true;
+              if (sSurf.surfaceY <= info.groundSurfaceY) {
+                info.groundSurfaceY = sSurf.surfaceY;
+                info.standingWindowId = sSurf.appId;
+                info.standingSurfaceKind = sSurf.kind;
+                info.standingSurfaceKey = sSurf.surfaceKey;
+                info.standingSurfaceY = sSurf.surfaceY;
+              }
+            }
+          } else if (key === 'lKnee' || key === 'rKnee') {
+            if (
+              stickman.standingSurface?.appId === sSurf.appId &&
+              stickman.standingSurface?.kind === sSurf.kind &&
+              stickman.standingSurface?.surfaceKey === sSurf.surfaceKey
+            ) {
+              const kneeInset = Math.min(12.5, Math.max(4.5, (sSurf.surfaceY - SCREEN_MARGIN) * 0.25));
+              const minKneeY = sSurf.surfaceY - kneeInset;
+              if (pt.y > minKneeY) {
+                pt.y = minKneeY;
+                if (pt.prevY > minKneeY) pt.prevY = minKneeY;
+              }
+            }
+          }
+        }
+      }
+
       // Outer Side Edges: ONLY solid in upper/mid outer wall-cling band when approaching from outside.
       // Lower side doorway (toward inner floor) and already-inside actors traverse window sides freely.
       const isDroppingFromWindow =
         stickman.hangDropAnimTimer > 0 ||
-        (stickman.dropThroughTimer > 0 && stickman.dropThroughAppId === rect.appId);
+        (stickman.dropThroughTimer > 0 &&
+          stickman.dropThroughAppId === rect.appId &&
+          stickman.dropThroughKind !== 'shortcutTop' &&
+          stickman.dropThroughKind !== 'shortcutBottom');
       const isInsideThisWindow = stickman.insideWindowId === rect.appId;
       const comingFromWallJump =
         stickman.wallJumpLockTimer > 0 && stickman.lastWallClingSide !== 0;
@@ -976,6 +1051,7 @@ export function solveStickmanCollisions(
           info.groundSurfaceY = floorY;
           info.standingWindowId = null;
           info.standingSurfaceKind = null;
+          info.standingSurfaceKey = undefined;
           info.standingSurfaceY = floorY;
         }
       }
@@ -1136,10 +1212,12 @@ export function resolveStickmanWorldNow(
     hitRisingBottom: false,
     hitCeiling: false,
   };
+  const shortcutSurfaces = getBrowserShortcutSurfaces(world);
   for (let i = 0; i < 3; i++) {
     solveConstraints(stickman, i % 2 === 1);
     info = solveStickmanCollisions(stickman, world.width, world.height, solidRects, 0.92, {
       leadingCrushEdge,
+      shortcutSurfaces,
     });
   }
   return info;
@@ -1272,6 +1350,7 @@ export function stepStickmanPhysics(
     if (stickman.dropThroughTimer <= 0) {
       stickman.dropThroughAppId = null;
       stickman.dropThroughKind = null;
+      stickman.dropThroughSurfaceKey = null;
     }
   }
   if (stickman.hangDropAnimTimer > 0) {
@@ -1624,7 +1703,7 @@ export function stepStickmanPhysics(
     }
   }
 
-  // Rule D: Standing on Window Top Surface or Inner Floor + Press Down -> drop smoothly into HANGING state
+  // Rule D: Standing on Shortcut surface -> clean drop-through; Window Top/Inner -> drop smoothly into HANGING state
   if (
     stickman.grounded &&
     stickman.standingSurface &&
@@ -1633,12 +1712,33 @@ export function stepStickmanPhysics(
     stickman.ledgeClimbTimer <= 0 &&
     !stickman.hangState?.active
   ) {
-    const surf = findWindowSurface(
-      world,
-      stickman.standingSurface.appId,
-      stickman.standingSurface.kind
-    );
-    if (surf && !isPointOccludedByFrontWindow(world, surf.appId, stickman.points.pelvis.x, surf.surfaceY)) {
+    if (
+      stickman.standingSurface.kind === 'shortcutTop' ||
+      stickman.standingSurface.kind === 'shortcutBottom'
+    ) {
+      stickman.dropThroughAppId = stickman.standingSurface.appId;
+      stickman.dropThroughKind = stickman.standingSurface.kind;
+      stickman.dropThroughSurfaceKey = stickman.standingSurface.surfaceKey ?? null;
+      stickman.dropThroughTimer = 0.26;
+      stickman.grounded = false;
+      stickman.standingSurface = null;
+      stickman.coyoteTimer = 0;
+      stickman.wallClingSide = 0;
+      stickman.wallClingTimer = 0;
+      stickman.wallNearLedge = false;
+      stickman.dashTimer = 0;
+      for (const k of Object.keys(stickman.points) as StickPointKey[]) {
+        stickman.points[k].y += 4;
+        stickman.points[k].prevY = stickman.points[k].y - 90 * subDt;
+        stickman.points[k].prevX = stickman.points[k].x;
+      }
+    } else {
+      const surf = findWindowSurface(
+        world,
+        stickman.standingSurface.appId,
+        stickman.standingSurface.kind
+      );
+      if (surf && !isPointOccludedByFrontWindow(world, surf.appId, stickman.points.pelvis.x, surf.surfaceY)) {
       const anchorX = clamp(stickman.points.pelvis.x, surf.minX, surf.maxX);
       stickman.hangState = {
         active: true,
@@ -1677,6 +1777,7 @@ export function stepStickmanPhysics(
         stickman.points[k].prevX = stickman.points[k].x;
         stickman.points[k].prevY = stickman.points[k].y;
       }
+    }
     }
   // Rule C: Unified HANGING state (gravity paused, suspended until Jump pull-up or Down drop)
   } else if (stickman.hangState && stickman.hangState.active) {
@@ -3670,6 +3771,7 @@ export function stepStickmanPhysics(
       !stickman.swordPickupReach?.active &&
       !stickman.cursorGrabbed;
     const floorFriction = isIdleGrounded ? 0.04 : wasGrounded ? 0.996 : 0.78;
+    const shortcutSurfaces = getBrowserShortcutSurfaces(world);
     for (let iter = 0; iter < CONSTRAINT_ITERS; iter++) {
       solveConstraints(stickman, iter % 2 === 1, allowLimbUncross);
       if (otherStickman) {
@@ -3681,7 +3783,7 @@ export function stepStickmanPhysics(
         world.height,
         solidRects,
         floorFriction,
-        { moveDir }
+        { moveDir, shortcutSurfaces }
       );
       if (iterCol.grounded) {
         lastCollision.grounded = true;
@@ -3689,6 +3791,7 @@ export function stepStickmanPhysics(
           lastCollision.groundSurfaceY = iterCol.groundSurfaceY;
           lastCollision.standingWindowId = iterCol.standingWindowId;
           lastCollision.standingSurfaceKind = iterCol.standingSurfaceKind;
+          lastCollision.standingSurfaceKey = iterCol.standingSurfaceKey;
           lastCollision.standingSurfaceY = iterCol.standingSurfaceY;
         }
       }
@@ -3697,6 +3800,7 @@ export function stepStickmanPhysics(
         if (iterCol.standingWindowId && !lastCollision.standingWindowId) {
           lastCollision.standingWindowId = iterCol.standingWindowId;
           lastCollision.standingSurfaceKind = iterCol.standingSurfaceKind;
+          lastCollision.standingSurfaceKey = iterCol.standingSurfaceKey;
           lastCollision.standingSurfaceY = iterCol.standingSurfaceY;
         }
       }
@@ -3846,7 +3950,9 @@ export function stepStickmanPhysics(
         stickman.interactReach?.active &&
           stickman.interactReach.limb === 'hand' &&
           (stickman.interactReach.targetKind === 'minimize' ||
-            stickman.interactReach.targetKind === 'close')
+            stickman.interactReach.targetKind === 'maximize' ||
+            stickman.interactReach.targetKind === 'close' ||
+            stickman.interactReach.targetKind?.startsWith('browser'))
       );
     const isHandInteractingGrounded =
       stickman.grounded &&
@@ -3989,6 +4095,7 @@ export function stepStickmanPhysics(
         ? {
             appId: lastCollision.standingWindowId,
             kind: lastCollision.standingSurfaceKind,
+            surfaceKey: lastCollision.standingSurfaceKey,
             surfaceY: lastCollision.standingSurfaceY,
           }
         : null;

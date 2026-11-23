@@ -15,6 +15,7 @@ import {
   minimizeAppFromStickman,
   openContextMenu,
   pointInRect,
+  submitBrowserSearch,
   toggleMaximizeAppFromStickman,
   updateContextMenuHover,
 } from './game/desktopState';
@@ -27,13 +28,16 @@ import {
   renderContextMenu,
   renderCursorEnemy,
   renderDesktopBackground,
+  renderDownloadedFile,
   renderDrawnCreatures,
+  renderDroppedSwords,
   renderParticles,
   renderRecycleBin,
   renderSelectionCages,
   renderStartMenu,
   renderStickman,
   renderTaskbar,
+  renderVirusEntity,
   renderWindowsLayered,
 } from './game/renderer';
 import {
@@ -354,6 +358,8 @@ export default function App() {
               cursorDistracted: false,
               selectionBoxTrapped: false,
               selectionBoxBroken: false,
+              hitDownloadedFile: false,
+              spawnedVirus: false,
               impactX: pt.x,
               impactY: pt.y,
             }
@@ -492,6 +498,26 @@ export default function App() {
         return;
       }
 
+      if (phaseRef.current === 'playing' && rt.sim.world.browser.searchFocused && !e.repeat) {
+        const bState = rt.sim.world.browser;
+        if (e.code === 'Enter') {
+          e.preventDefault();
+          submitBrowserSearch(rt.sim.world);
+          soundEngine.play('startToggle');
+          return;
+        }
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          bState.searchFocused = false;
+          return;
+        }
+        if (e.code === 'Backspace') {
+          e.preventDefault();
+          bState.searchQuery = bState.searchQuery.slice(0, -1);
+          return;
+        }
+      }
+
       if (e.code === 'Escape' || e.code === 'KeyP') {
         if (!e.repeat) togglePause();
         return;
@@ -503,6 +529,25 @@ export default function App() {
       if (e.code === 'KeyR' && !e.repeat && phaseRef.current === 'playing') {
         handleRestart();
         return;
+      }
+
+      if (
+        phaseRef.current === 'playing' &&
+        rt.sim.world.browser.searchFocused &&
+        !e.repeat &&
+        e.key.length === 1 &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        const isBound = Object.values(gameSettingsRef.current.controls).some((codes) =>
+          codes.includes(e.code)
+        );
+        if (!isBound) {
+          e.preventDefault();
+          rt.sim.world.browser.searchQuery = (rt.sim.world.browser.searchQuery + e.key).slice(0, 48);
+          return;
+        }
       }
 
       // Live in-game character control switching (Tab or 1 / 2 / 3)
@@ -577,7 +622,8 @@ export default function App() {
         rawInput,
         gameSettingsRef.current.controls,
         shouldAllowAttackButtonSwordThrow(gameSettingsRef.current.mechanics),
-        isSettingsOpenRef.current
+        isSettingsOpenRef.current,
+        gameSettingsRef.current.mechanics.cursorEnabled
       );
 
       for (let i = 0; i < stepResult.sounds.length; i++) {
@@ -625,6 +671,7 @@ export default function App() {
             renderStickman(ctx, sim.player, sim.elapsed);
           }
         });
+        renderDownloadedFile(ctx, sim.world, sim.elapsed);
         renderWindowsLayered(ctx, sim.world, focusActor, (appId) => {
           if (sim.partner.insideWindowId === appId && !sim.partner.eliminated) {
             renderStickman(ctx, sim.partner, sim.elapsed);
@@ -636,9 +683,11 @@ export default function App() {
             renderStickman(ctx, sim.player, sim.elapsed);
           }
           renderDrawnCreatures(ctx, sim.creatures, (c) => c.insideWindowId === appId);
+          renderDroppedSwords(ctx, sim.cursor, focusActor, (sw) => sw.insideWindowId === appId);
         });
         renderDrawnCreatures(ctx, sim.creatures, (c) => !c.insideWindowId);
-        renderStartMenu(ctx, sim.world);
+        renderVirusEntity(ctx, sim.world, sim.elapsed);
+        renderStartMenu(ctx, sim.world, focusActor);
         renderTaskbar(ctx, sim.world, focusActor);
         if (!sim.partner.insideWindowId && !sim.partner.trappedInBin && !sim.partner.eliminated) {
           renderStickman(ctx, sim.partner, sim.elapsed);
@@ -651,7 +700,12 @@ export default function App() {
         }
         renderSelectionCages(ctx, sim.world, sim.elapsed);
         renderContextMenu(ctx, sim.world);
-        renderCursorEnemy(ctx, sim.cursor, focusActor);
+        renderCursorEnemy(
+          ctx,
+          sim.cursor,
+          focusActor,
+          gameSettingsRef.current.mechanics.cursorEnabled
+        );
         renderParticles(ctx, sim.particles);
         ctx.restore();
       }

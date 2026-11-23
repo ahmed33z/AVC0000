@@ -177,6 +177,8 @@ test('Recycle Bin capture -> right-click -> hover Recycle (NOT Delete) eliminate
       cursorDistracted: false,
       selectionBoxTrapped: false,
       selectionBoxBroken: false,
+      hitDownloadedFile: false,
+      spawnedVirus: false,
       impactX: 0,
       impactY: 0,
     }
@@ -471,6 +473,8 @@ test('Context menu shows brief pressed state before executing, and thrown swords
       cursorDistracted: false,
       selectionBoxTrapped: false,
       selectionBoxBroken: false,
+      hitDownloadedFile: false,
+      spawnedVirus: false,
       impactX: 0,
       impactY: 0,
     }

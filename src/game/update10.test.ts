@@ -404,24 +404,23 @@ test('Authentic Browser window supports interactive tabs, Back/Forward history, 
   for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
 
   const bState = world.browser;
-  assert.equal(bState.tabs.length, 2);
-  assert.equal(getActiveBrowserTab(world).pageKind, 'stage');
+  assert.equal(bState.tabs.length, 1);
+  assert.equal(getActiveBrowserTab(world).pageKind, 'newtab');
   assert.ok(getActiveBrowserTab(world).url.startsWith('https://'));
 
   // 1. Click (+) New Tab button
   const nb = bState.newTabButtonRect;
   assert.equal(handleBrowserPointClick(world, nb.x + nb.width * 0.5, nb.y + nb.height * 0.5), true);
-  assert.equal(bState.tabs.length, 3);
+  assert.equal(bState.tabs.length, 2);
   assert.equal(getActiveBrowserTab(world).pageKind, 'newtab');
 
-  // 2. Click a quick-link card ('lab') in New Tab viewport -> navigates & pushes history
-  const labLink = bState.quickLinkRects.find((q) => q.pageKind === 'lab')!;
-  assert.ok(labLink);
+  // 2. Click Go button in New Tab viewport -> navigates to search & pushes history
+  const goBtn = bState.searchSubmitRect;
   assert.equal(
-    handleBrowserPointClick(world, labLink.rect.x + labLink.rect.width * 0.5, labLink.rect.y + labLink.rect.height * 0.5),
+    handleBrowserPointClick(world, goBtn.x + goBtn.width * 0.5, goBtn.y + goBtn.height * 0.5),
     true
   );
-  assert.equal(getActiveBrowserTab(world).pageKind, 'lab');
+  assert.equal(getActiveBrowserTab(world).pageKind, 'search');
   assert.equal(getActiveBrowserTab(world).history.length, 2);
 
   // 3. Back & Forward buttons
@@ -430,7 +429,7 @@ test('Authentic Browser window supports interactive tabs, Back/Forward history, 
   assert.equal(handleBrowserPointClick(world, backBtn.x + backBtn.width * 0.5, backBtn.y + backBtn.height * 0.5), true);
   assert.equal(getActiveBrowserTab(world).pageKind, 'newtab');
   assert.equal(handleBrowserPointClick(world, fwdBtn.x + fwdBtn.width * 0.5, fwdBtn.y + fwdBtn.height * 0.5), true);
-  assert.equal(getActiveBrowserTab(world).pageKind, 'lab');
+  assert.equal(getActiveBrowserTab(world).pageKind, 'search');
 
   // 4. Refresh button starts refresh indicator
   bState.refreshTimer = 0;
@@ -438,13 +437,13 @@ test('Authentic Browser window supports interactive tabs, Back/Forward history, 
   assert.equal(handleBrowserPointClick(world, refBtn.x + refBtn.width * 0.5, refBtn.y + refBtn.height * 0.5), true);
   assert.ok(bState.refreshTimer > 0);
 
-  // 5. Switch to Tab 2 (Docs) and close Tab 3
-  const tab2Rect = bState.tabRects[1];
-  assert.equal(handleBrowserPointClick(world, tab2Rect.rect.x + 12, tab2Rect.rect.y + 8), true);
-  assert.equal(getActiveBrowserTab(world).pageKind, 'docs');
-  const tab3Close = bState.tabRects[2].closeRect;
-  assert.equal(handleBrowserPointClick(world, tab3Close.x + tab3Close.width * 0.5, tab3Close.y + tab3Close.height * 0.5), true);
-  assert.equal(bState.tabs.length, 2);
+  // 5. Switch to Tab 1 and close Tab 2
+  const tab1Rect = bState.tabRects[0];
+  assert.equal(handleBrowserPointClick(world, tab1Rect.rect.x + 12, tab1Rect.rect.y + 8), true);
+  assert.equal(getActiveBrowserTab(world).pageKind, 'newtab');
+  const tab2Close = bState.tabRects[1].closeRect;
+  assert.equal(handleBrowserPointClick(world, tab2Close.x + tab2Close.width * 0.5, tab2Close.y + tab2Close.height * 0.5), true);
+  assert.equal(bState.tabs.length, 1);
 
   // 6. Disconnected Wi-Fi shows offline state; clicking Retry reconnects
   world.systemMetrics.wifiConnected = false;
@@ -524,13 +523,15 @@ test('Maximized and enlarged Browser windows allow full side entry/exit and top-
     if (
       sideJumper.grounded &&
       sideJumper.standingSurface?.appId === 'browser' &&
-      sideJumper.standingSurface?.kind === 'inner'
+      (sideJumper.standingSurface?.kind === 'inner' ||
+        sideJumper.standingSurface?.kind === 'shortcutTop' ||
+        sideJumper.standingSurface?.kind === 'shortcutBottom')
     ) {
       enteredNormal = true;
       break;
     }
   }
-  assert.equal(enteredNormal, true, 'Player jumping into enlarged Browser side must enter onto inner floor');
+  assert.equal(enteredNormal, true, 'Player jumping into enlarged Browser side must enter onto inner/shortcut surface');
 
   let exitedNormal = false;
   for (let i = 0; i < 120; i++) {
@@ -545,7 +546,7 @@ test('Maximized and enlarged Browser windows allow full side entry/exit and top-
   for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
 
   // 3. Player on top of maximized window drops cleanly: top -> hang -> inner -> hang -> desktop floor
-  const dropper = createStickman('player', maxRect.x + maxRect.width * 0.5, maxRect.y);
+  const dropper = createStickman('player', maxRect.x + maxRect.width * 0.14, maxRect.y);
   for (let i = 0; i < 6; i++) stepStickmanPhysics(dropper, world, emptyInput(), 1 / 60);
   assert.equal(dropper.standingSurface?.kind, 'top');
 
@@ -585,7 +586,7 @@ test('Overlapping windows enforce top-most Z-order only physics and button inter
   const paintTopCx = paint.currentRect.x + paint.currentRect.width * 0.5;
   const browserInnerY = browser.currentRect.y + browser.currentRect.height - 3;
 
-  // 1. Falling inside Browser right above Paint's occluded top surface must pass through Paint and land on Browser's inner floor!
+  // 1. Falling inside Browser right above Paint's occluded top surface must pass through Paint and land on a Browser surface (not Paint!)
   const player = createStickman('player', paintTopCx, paint.currentRect.y - 36);
   player.grounded = false;
   for (let i = 0; i < 80; i++) {
@@ -593,8 +594,13 @@ test('Overlapping windows enforce top-most Z-order only physics and button inter
   }
   assert.equal(player.grounded, true);
   assert.equal(player.standingSurface?.appId, 'browser', 'Occluded Paint surface behind Browser must NOT catch player');
-  assert.equal(player.standingSurface?.kind, 'inner');
-  assert.ok(Math.abs(player.standingSurface!.surfaceY - browserInnerY) < 2);
+  assert.ok(
+    player.standingSurface?.kind === 'inner' ||
+      player.standingSurface?.kind === 'shortcutTop' ||
+      player.standingSurface?.kind === 'shortcutBottom',
+    `Expected Browser internal surface, got ${player.standingSurface?.kind}`
+  );
+  assert.ok(player.standingSurface!.surfaceY <= browserInnerY + 1);
 
   // 2. Trying to interact with Paint's occluded Close (X) button behind Browser must NOT close Paint
   const cb = paint.closeButtonRect;
