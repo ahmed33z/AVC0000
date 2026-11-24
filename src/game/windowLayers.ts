@@ -126,6 +126,34 @@ export function findWindowSurface(
 }
 
 export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[] {
+  const surfaces: WindowSurface[] = [];
+  const wb = world.browser.warningBanner;
+  if (
+    wb &&
+    wb.status === 'thrown' &&
+    wb.carriedPart === 'banner' &&
+    wb.grounded &&
+    Math.abs(wb.angle) < 0.35 &&
+    wb.width > 20
+  ) {
+    const wrWorld: Rect = {
+      x: wb.x - wb.width * 0.5,
+      y: wb.y - wb.height * 0.5,
+      width: wb.width,
+      height: wb.height,
+    };
+    surfaces.push({
+      appId: wb.insideWindowId ?? 'browser',
+      kind: 'warningTop',
+      surfaceKey: 'warning:world:top',
+      surfaceY: wrWorld.y,
+      hangY: wrWorld.y,
+      rect: wrWorld,
+      minX: wrWorld.x + 2,
+      maxX: Math.max(wrWorld.x + 6, wrWorld.x + wrWorld.width - 2),
+    });
+  }
+
   const browser = world.apps.find((a) => a.id === 'browser');
   if (
     !browser ||
@@ -134,23 +162,22 @@ export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[]
     browser.currentRect.width <= 40 ||
     browser.currentRect.height <= 60
   ) {
-    return [];
+    return surfaces;
   }
-  if (!world.systemMetrics.wifiConnected) return [];
+  if (!world.systemMetrics.wifiConnected) return surfaces;
   const activeTab =
     world.browser.tabs.find((t) => t.id === world.browser.activeTabId) ?? world.browser.tabs[0];
-  if (!activeTab) return [];
+  if (!activeTab) return surfaces;
 
   const loadProgress = getBrowserLoadProgress(world.browser);
   const br = browser.currentRect;
   const floorY = world.height - TASKBAR_HEIGHT;
   const minVisibleY = br.y + 40;
   const maxVisibleY = Math.min(floorY - 4, br.y + br.height - 4);
-  const surfaces: WindowSurface[] = [];
 
   if (activeTab.pageKind === 'newtab') {
+    if (loadProgress < 0.42) return surfaces;
     world.browser.quickLinkRects.forEach((ql, idx) => {
-      if (loadProgress < 0.35 + idx * 0.14) return;
       const r = ql.rect;
       if (r.width < 20 || r.height < 12) return;
       if (r.y < minVisibleY || r.y + r.height > maxVisibleY) return;
@@ -191,13 +218,12 @@ export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[]
 
     const wr = world.browser.warningBoxRect;
     const hasFixedWarn = wr.width >= 30 && wr.height >= 16;
-    const scrollClipMaxY = hasFixedWarn ? Math.min(cardMaxY, wr.y - 4) : cardMaxY;
 
     // 1. Invisible walkable underlines positioned directly beneath page text characters across all boxes
     world.browser.contentTextLines.forEach((entry, idx) => {
       if (loadProgress < entry.revealThreshold) return;
       if (entry.width < 10) return;
-      if (entry.lineY < cardMinY || entry.lineY > scrollClipMaxY) return;
+      if (entry.lineY < cardMinY || entry.lineY > cardMaxY) return;
       const minX = entry.x;
       const maxX = Math.max(minX + 8, entry.x + entry.width);
       surfaces.push({
@@ -224,7 +250,7 @@ export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[]
       if (brBox.width < 30 || brBox.height < 16) continue;
       const minX = brBox.x + 2;
       const maxX = Math.max(minX + 4, brBox.x + brBox.width - 2);
-      if (brBox.y >= cardMinY - 2 && brBox.y <= scrollClipMaxY) {
+      if (brBox.y >= cardMinY - 2 && brBox.y <= cardMaxY) {
         surfaces.push({
           appId: 'browser',
           kind: 'productBoxTop',
@@ -237,7 +263,7 @@ export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[]
         });
       }
       const bottomY = brBox.y + brBox.height;
-      if (bottomY >= cardMinY && bottomY <= scrollClipMaxY + 2) {
+      if (bottomY >= cardMinY && bottomY <= cardMaxY + 2) {
         surfaces.push({
           appId: 'browser',
           kind: 'productBoxBottom',
@@ -251,8 +277,12 @@ export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[]
       }
     }
 
-    // 2. Fixed footer Warning box top & bottom standable surfaces
-    if (loadProgress >= 0.68 && hasFixedWarn) {
+    // 2. Floating lower overlay Warning box top & bottom standable surfaces (reveals LAST at 0.84 while docked)
+    const wbState = world.browser.warningBanner;
+    const isWarningDocked =
+      wbState?.status === 'docked' ||
+      Boolean(wbState?.triangleDetached && wbState?.carriedPart === 'triangle');
+    if (loadProgress >= 0.84 && hasFixedWarn && isWarningDocked) {
       const minX = wr.x + 2;
       const maxX = Math.max(minX + 4, wr.x + wr.width - 2);
       if (wr.y >= cardMinY - 2 && wr.y <= cardMaxY) {
@@ -285,7 +315,7 @@ export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[]
     // 3. Ad box top & bottom standable surfaces (one-way platforms, jumpable from below & Down drop-through)
     const adR = world.browser.adBannerRect;
     if (
-      loadProgress >= 0.78 &&
+      loadProgress >= 0.68 &&
       adR.width >= 30 &&
       adR.height >= 20 &&
       adR.y >= minVisibleY &&

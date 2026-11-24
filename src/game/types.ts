@@ -190,6 +190,19 @@ export interface BrushPickupReachState {
   picked: boolean;
 }
 
+export interface WarningPickupReachState {
+  active: boolean;
+  source: 'dock' | 'world';
+  part: 'banner' | 'triangle';
+  side: 'left' | 'right';
+  targetX: number;
+  targetY: number;
+  elapsed: number;
+  duration: number;
+  picked: boolean;
+  bannerVersion: number;
+}
+
 export interface Stickman {
   id: 'player' | 'red' | 'partner';
   characterId?: CharacterId;
@@ -251,6 +264,7 @@ export interface Stickman {
   interactReach: InteractReachState | null;
   swordPickupReach: SwordPickupReachState | null;
   brushPickupReach?: BrushPickupReachState | null;
+  warningPickupReach?: WarningPickupReachState | null;
   pushingSide: -1 | 0 | 1;
   pushTargetEdgeX: number;
   dashTimer: number;
@@ -274,6 +288,10 @@ export interface Stickman {
   brushThrowAiming?: boolean;
   brushThrowAimX?: number;
   brushThrowAimY?: number;
+  hasWarningBanner?: boolean;
+  warningThrowAiming?: boolean;
+  warningThrowAimX?: number;
+  warningThrowAimY?: number;
   coopBoostCooldown: number;
   coopBoostFlash: number;
   launchGraceTimer: number;
@@ -567,6 +585,49 @@ export interface SecretBrushState {
   throwHoldTime: number;
 }
 
+export type WarningBannerStatus = 'docked' | 'carried' | 'thrown' | 'broken';
+
+export interface WarningBannerPiece {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  rotVel: number;
+  size: number;
+  grounded: boolean;
+  insideWindowId: AppId | null;
+  kind: 'shard' | 'triangle' | 'textChunk';
+}
+
+export interface WarningBannerState {
+  status: WarningBannerStatus;
+  carrierId: 'player' | 'red' | 'partner' | null;
+  carriedPart: 'banner' | 'triangle';
+  triangleDetached: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  grounded: boolean;
+  flightTime: number;
+  insideWindowId: AppId | null;
+  justPickedThisPress: boolean;
+  grabHoldTime: number;
+  grabHoldSource: 'dock' | 'world' | null;
+  grabHoldPart: 'banner' | 'triangle' | null;
+  throwArmed: boolean;
+  throwHoldTime: number;
+  throwDirX: number;
+  throwDirY: number;
+  cursorHitCooldown: number;
+  version: number;
+  pieces: WarningBannerPiece[];
+}
+
 export interface BrowserWindowState {
   tabs: BrowserTab[];
   activeTabId: number;
@@ -596,6 +657,7 @@ export interface BrowserWindowState {
   scrollbar: BrowserScrollbarState;
   activeToolbarPopup: BrowserToolbarPopupKind;
   secretBrush: SecretBrushState;
+  warningBanner: WarningBannerState;
   adPressTimer: number;
   adDownloadActive: boolean;
   adDownloadProgress: number;

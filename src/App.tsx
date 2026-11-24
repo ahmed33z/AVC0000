@@ -44,6 +44,7 @@ import {
   renderStickman,
   renderTaskbar,
   renderVirusEntity,
+  renderWarningBanner,
   renderWindowsLayered,
 } from './game/renderer';
 import {
@@ -740,6 +741,7 @@ export default function App() {
           renderDrawnCreatures(ctx, sim.creatures, (c) => c.insideWindowId === appId);
           renderDroppedSwords(ctx, sim.cursor, focusActor, (sw) => sw.insideWindowId === appId);
           renderSecretBrush(ctx, sim.world, (b) => b.insideWindowId === appId);
+          renderWarningBanner(ctx, sim.world, (w) => w.insideWindowId === appId);
         }, sim.elapsed);
         renderDrawnCreatures(ctx, sim.creatures, (c) => !c.insideWindowId);
         renderSecretBrush(ctx, sim.world, (b) => !b.insideWindowId);
@@ -755,6 +757,7 @@ export default function App() {
         if (!sim.player.insideWindowId && !sim.player.trappedInBin && !sim.player.eliminated) {
           renderStickman(ctx, sim.player, sim.elapsed);
         }
+        renderWarningBanner(ctx, sim.world, (w) => !w.insideWindowId);
         renderSelectionCages(ctx, sim.world, sim.elapsed);
         renderContextMenu(ctx, sim.world);
         renderCursorEnemy(

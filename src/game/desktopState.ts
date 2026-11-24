@@ -2,6 +2,7 @@ import {
   computeAmazingStoreContentLayout,
   createDefaultBrowserScrollbarState,
   createDefaultSecretBrushState,
+  createDefaultWarningBannerState,
 } from './browserContent';
 import {
   AppId,
@@ -90,6 +91,7 @@ export function createDefaultBrowserState(): BrowserWindowState {
     scrollbar: createDefaultBrowserScrollbarState(),
     activeToolbarPopup: null,
     secretBrush: createDefaultSecretBrushState(),
+    warningBanner: createDefaultWarningBannerState(),
     adPressTimer: 0,
     adDownloadActive: false,
     adDownloadProgress: 0,
@@ -1559,12 +1561,18 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     const availRight = scrollX - 8;
     const innerViewW = Math.max(40, availRight - viewX);
 
+    let adMinY = viewY + 6;
+    let adInitialOffset = 0;
     if (innerViewW >= 230) {
       const adW = clamp(innerViewW * 0.31, 112, 290);
-      const adH = Math.max(46, availH - 12);
+      const maxInitOffset = Math.max(0, availH - 12 - 46);
+      adInitialOffset = Math.min(clamp(Math.round(availH * 0.08), 16, 26), maxInitOffset);
+      const adH = Math.max(46, availH - 12 - adInitialOffset);
+      const curScroll = Math.max(0, bState.scrollbar.scrollOffset);
+      adMinY = viewY + 6;
       bState.adBannerRect = {
         x: availRight - adW,
-        y: viewY + 6,
+        y: adMinY + Math.max(0, adInitialOffset - curScroll),
         width: adW,
         height: adH,
       };
@@ -1603,6 +1611,9 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     sbState.contentHeight = storeLayout.contentHeight;
     sbState.viewportHeight = vpH;
     sbState.scrollOffset = clamp(sbState.scrollOffset, 0, sbState.maxScroll);
+    if (innerViewW >= 230 && adInitialOffset > 0) {
+      bState.adBannerRect.y = adMinY + Math.max(0, adInitialOffset - sbState.scrollOffset);
+    }
 
     const btnH = Math.min(20, Math.max(14, Math.floor(scrollH * 0.12)));
     sbState.upButtonRect = { x: scrollX, y: scrollY, width: scrollW, height: btnH };
@@ -1718,6 +1729,11 @@ export function addBrowserTab(world: DesktopWorld, pageKind: BrowserPageKind = '
   return tab;
 }
 
+export function respawnWarningBannerOnRefresh(world: DesktopWorld): void {
+  const prevVersion = world.browser.warningBanner?.version ?? 1;
+  world.browser.warningBanner = createDefaultWarningBannerState(prevVersion + 1);
+}
+
 export function navigateBrowserPage(world: DesktopWorld, pageKind: BrowserPageKind): boolean {
   const tab = getActiveBrowserTab(world);
   if (!tab) return false;
@@ -1728,6 +1744,7 @@ export function navigateBrowserPage(world: DesktopWorld, pageKind: BrowserPageKi
   world.browser.scrollbar.heldButton = null;
   world.browser.scrollbar.holdSource = null;
   world.browser.scrollbar.draggingThumb = false;
+  respawnWarningBannerOnRefresh(world);
   if (tab.pageKind === pageKind) {
     world.browser.refreshDuration = 1.45;
     world.browser.refreshTimer = 1.45;
@@ -1762,6 +1779,7 @@ export function browserGoBack(world: DesktopWorld): boolean {
   world.browser.scrollbar.scrollOffset = 0;
   world.browser.refreshDuration = 1.1;
   world.browser.refreshTimer = 1.1;
+  respawnWarningBannerOnRefresh(world);
   updateBrowserLayoutRects(world);
   return true;
 }
@@ -1780,6 +1798,7 @@ export function browserGoForward(world: DesktopWorld): boolean {
   world.browser.scrollbar.scrollOffset = 0;
   world.browser.refreshDuration = 1.1;
   world.browser.refreshTimer = 1.1;
+  respawnWarningBannerOnRefresh(world);
   updateBrowserLayoutRects(world);
   return true;
 }
@@ -1788,6 +1807,7 @@ export function browserRefresh(world: DesktopWorld): void {
   world.browser.activeToolbarPopup = null;
   world.browser.refreshDuration = 1.45;
   world.browser.refreshTimer = 1.45;
+  respawnWarningBannerOnRefresh(world);
 }
 
 export function resolveBrowserSearchTarget(query: string): BrowserPageKind | null {
@@ -2549,9 +2569,26 @@ export function findBestInteractTarget(
   const isWindowTopButton =
     targetKind === 'close' || targetKind === 'minimize' || targetKind === 'maximize';
   const standingNearFloor = py >= world.height - world.taskbarHeight - 56;
-  const isHangingOrClinging = Boolean(stickman.hangState?.active) || stickman.wallClingSide !== 0;
+  const hangActive = Boolean(stickman.hangState?.active);
+  const isHangingOrClinging = hangActive || stickman.wallClingSide !== 0;
+  const neckX = stickman.points.neck.x;
+  const neckY = stickman.points.neck.y;
+  const armDist = Math.hypot(targetX - neckX, targetY - neckY);
+  const footDist = Math.min(
+    Math.hypot(targetX - stickman.points.lFoot.x, targetY - stickman.points.lFoot.y),
+    Math.hypot(targetX - stickman.points.rFoot.x, targetY - stickman.points.rFoot.y)
+  );
+  const minBelowHangY = stickman.hangState?.active
+    ? Math.max(py + 10, stickman.hangState.hangY + 38)
+    : py + 10;
+  const preferFootWhileHanging =
+    isHangingOrClinging &&
+    targetY > minBelowHangY &&
+    (footDist + 2 < armDist || (armDist > 34 && footDist <= 48));
   const limb: 'hand' | 'foot' = isHangingOrClinging
-    ? 'hand'
+    ? preferFootWhileHanging
+      ? 'foot'
+      : 'hand'
     : targetKind === 'browserScrollDown'
       ? 'foot'
       : !isWindowTopButton && isTaskbarTarget && standingNearFloor && targetY >= py + 18

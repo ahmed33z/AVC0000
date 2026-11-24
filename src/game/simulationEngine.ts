@@ -1,5 +1,5 @@
 import { SoundEffect } from './audio';
-import { stepSecretBrushPhysics } from './browserContent';
+import { stepSecretBrushPhysics, stepWarningBannerPhysics } from './browserContent';
 import {
   getCharacterVisualProfile,
   SerializableActorSnapshot,
@@ -345,6 +345,30 @@ export function stepFixedSimulationTick(
     dt
   );
 
+  const warnR = sim.world.browser.warningBoxRect;
+  const isWarningDockUnoccluded =
+    warnR.width > 4 &&
+    !isPointOccludedByFrontWindow(
+      sim.world,
+      'browser',
+      warnR.x + warnR.width * 0.5,
+      warnR.y + warnR.height * 0.5
+    );
+  const warningEvents = stepWarningBannerPhysics(
+    sim.world,
+    [sim.player, sim.redPlayer, sim.partner],
+    activeStickman,
+    {
+      pressed: resolved.intent.pickThrowPressed,
+      rawHeld: resolved.pickThrowHeld,
+      aimX: resolved.intent.throwAimX ?? activeStickman.facing,
+      aimY: resolved.intent.throwAimY ?? 0,
+    },
+    isWarningDockUnoccluded,
+    dt,
+    sim.cursor
+  );
+
   stepSystemMetrics(
     sim.world,
     sim.creatures.filter((c) => c.status === 'active').length,
@@ -509,6 +533,29 @@ export function stepFixedSimulationTick(
   if (brushEvents.emitDissolveBurst) {
     spawnBurst(sim, brushEvents.dissolveSparkX, brushEvents.dissolveSparkY, 12, '#94A3B8', 140, 'spark');
     spawnBurst(sim, brushEvents.dissolveSparkX, brushEvents.dissolveSparkY, 6, '#F59E0B', 110, 'dust');
+  }
+  if (warningEvents.pickedUpBanner) {
+    sounds.push('swordPickup');
+    spawnBurst(sim, warningEvents.impactX, warningEvents.impactY, 6, '#EF4444', 120, 'spark');
+  }
+  if (warningEvents.threwBanner) {
+    sounds.push('swordSwing');
+    spawnBurst(sim, warningEvents.impactX, warningEvents.impactY, 6, '#FCA5A5', 130, 'spark');
+  }
+  if (warningEvents.hitCursor) {
+    sounds.push('hurt');
+    sim.hitstop = Math.max(sim.hitstop, 0.032);
+    sim.trauma = Math.min(1, sim.trauma + 0.22);
+    spawnBurst(sim, warningEvents.impactX, warningEvents.impactY, 1, '#FFFFFF', 0, 'ring');
+    spawnBurst(sim, warningEvents.impactX, warningEvents.impactY, 10, '#EF4444', 180, 'spark');
+  }
+  if (warningEvents.shatteredBanner) {
+    sounds.push('coopLaunch');
+    sim.hitstop = Math.max(sim.hitstop, 0.036);
+    sim.trauma = Math.min(1, sim.trauma + 0.26);
+    spawnBurst(sim, warningEvents.impactX, warningEvents.impactY, 1, '#FCA5A5', 0, 'ring');
+    spawnBurst(sim, warningEvents.impactX, warningEvents.impactY, 14, '#DC2626', 210, 'spark');
+    spawnBurst(sim, warningEvents.impactX, warningEvents.impactY, 6, '#FFFFFF', 150, 'dust');
   }
 
   const emitStickmanFeedback = (

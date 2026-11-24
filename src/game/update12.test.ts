@@ -222,7 +222,7 @@ test('Invisible textLine surfaces, Product Boxes (Brushes + (*seriously*), Antiv
   assert.ok(newLine.baselineY < firstHeadline.baselineY, 'NEW must sit above "try our new brushes, It\'s special"');
   assert.ok(
     world.browser.warningBoxRect.y >= world.browser.contentCardRect.y + world.browser.contentCardRect.height - world.browser.warningBoxRect.height - 24,
-    'Warning box must remain anchored at the fixed lower footer of the content card'
+    'Warning box must float as a lower overlay near the bottom of the content column'
   );
   assert.ok(
     lines.some((l) => l.subNote?.text === '(*seriously*)'),
@@ -237,7 +237,7 @@ test('Invisible textLine surfaces, Product Boxes (Brushes + (*seriously*), Antiv
   }
 
   // Test clicking Brushes Download & Antivirus Download (neither should spawn virus downloadedFile)
-  const brushesBtn = boxes[0].buttonRect!;
+  const brushesBtn = world.browser.productBoxes[0].buttonRect!;
   assert.equal(
     handleBrowserPointClick(world, brushesBtn.x + brushesBtn.width * 0.5, brushesBtn.y + brushesBtn.height * 0.5),
     true
@@ -279,10 +279,12 @@ test('Invisible textLine surfaces, Product Boxes (Brushes + (*seriously*), Antiv
   endBrowserScrollbarPress(world);
   assert.equal(sb.heldButton, null);
 
-  // Scroll back up to test textLine walking cleanly (stand on lowest visible textLine and drop cleanly beneath it)
+  // Scroll back up to test textLine walking cleanly (stand on lowest clear textLine above floating warning overlay)
   scrollBrowserBy(world, -sb.maxScroll);
   const currentLines = world.browser.contentTextLines.filter(
-    (l) => l.lineY < world.browser.warningBoxRect.y - 6
+    (l) =>
+      l.lineY >= world.browser.contentCardRect.y + 8 &&
+      l.lineY < world.browser.warningBoxRect.y - 6
   );
   const lowestLine = currentLines.reduce((best, cur) => (cur.lineY > best.lineY ? cur : best), currentLines[0]);
   const st = createStickman('player', lowestLine.x + lowestLine.width * 0.5, lowestLine.lineY - 6);
@@ -304,7 +306,7 @@ test('Invisible textLine surfaces, Product Boxes (Brushes + (*seriously*), Antiv
   }
   assert.notEqual(st.standingSurface?.kind, 'textLine');
 
-  // Scroll down so Warning box is fully inside clipped content viewport and test Warning top/bottom standing
+  // Test Warning top/bottom standing on the floating lower warning overlay
   scrollBrowserBy(world, world.browser.scrollbar.maxScroll);
   const warnRect = world.browser.warningBoxRect;
   assert.ok(warnRect.width > 40 && warnRect.height > 20);

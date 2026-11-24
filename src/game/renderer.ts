@@ -16,6 +16,7 @@ import {
   Rect,
   SecretBrushState,
   Stickman,
+  WarningBannerState,
 } from './types';
 import { isInPagePlatformKind } from './windowLayers';
 
@@ -238,6 +239,59 @@ function drawAppIcon(
     ctx.stroke();
     ctx.fillRect(x + size * 0.52, y + size * 0.62, size * 0.24, 2.2);
   }
+  ctx.restore();
+}
+
+function drawAmazingStoreIcon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number
+): void {
+  const s = size / 16;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(s, s);
+
+  // Storefront body
+  ctx.fillStyle = '#FFFFFF';
+  ctx.strokeStyle = '#065F46';
+  ctx.lineWidth = 1.25;
+  ctx.fillRect(-6.0, -1.6, 12.0, 7.6);
+  ctx.strokeRect(-6.0, -1.6, 12.0, 7.6);
+
+  // Storefront window & door
+  ctx.fillStyle = '#38BDF8';
+  ctx.fillRect(-4.4, 0.2, 3.6, 2.8);
+  ctx.fillStyle = '#059669';
+  ctx.fillRect(0.6, 0.2, 3.6, 5.8);
+
+  // Striped storefront awning roof (trapezoid + 3 color segments)
+  ctx.beginPath();
+  ctx.moveTo(-6.2, -6.2);
+  ctx.lineTo(6.2, -6.2);
+  ctx.lineTo(7.4, -1.5);
+  ctx.lineTo(-7.4, -1.5);
+  ctx.closePath();
+  ctx.fillStyle = '#10B981';
+  ctx.fill();
+
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = '#F59E0B';
+  ctx.fillRect(-2.4, -6.5, 4.8, 5.4);
+  ctx.restore();
+
+  ctx.beginPath();
+  ctx.moveTo(-6.2, -6.2);
+  ctx.lineTo(6.2, -6.2);
+  ctx.lineTo(7.4, -1.5);
+  ctx.lineTo(-7.4, -1.5);
+  ctx.closePath();
+  ctx.strokeStyle = '#065F46';
+  ctx.lineWidth = 1.15;
+  ctx.stroke();
+
   ctx.restore();
 }
 
@@ -489,11 +543,15 @@ function renderWindowBody(
         ctx.stroke();
       }
 
-      // Favicon dot
-      ctx.beginPath();
-      ctx.arc(tr.x + 11, tr.y + tr.height * 0.5, 4, 0, Math.PI * 2);
-      ctx.fillStyle = isOnline ? tab.accent : '#94A3B8';
-      ctx.fill();
+      // Favicon: Amazing Store icon when store page is open, otherwise clean accent dot
+      if (isOnline && tab.pageKind === 'content') {
+        drawAmazingStoreIcon(ctx, tr.x + 11, tr.y + tr.height * 0.5, 12.5);
+      } else {
+        ctx.beginPath();
+        ctx.arc(tr.x + 11, tr.y + tr.height * 0.5, 4, 0, Math.PI * 2);
+        ctx.fillStyle = isOnline ? tab.accent : '#94A3B8';
+        ctx.fill();
+      }
 
       // Tab title
       ctx.save();
@@ -954,71 +1012,71 @@ function renderWindowBody(
           ctx.restore();
         }
 
-        // Row of shortcuts below Search bar (clean uniform card border — no extra top/bottom lines)
-        for (let qIdx = 0; qIdx < bState.quickLinkRects.length; qIdx++) {
-          const revealT = 0.35 + qIdx * 0.14;
-          if (loadProgress < revealT) continue;
-          const ql = bState.quickLinkRects[qIdx];
-          if (ql.rect.y + ql.rect.height > rect.y + rect.height - 4) continue;
-          const slotIdx = ql.slotIndex ?? qIdx;
-          const isCardHL =
-            isBrowserHL &&
-            activeHighlight?.kind === 'browserQuickLink' &&
-            activeHighlight.browserShortcutIndex === slotIdx;
-          const isSelected = bState.selectedShortcutIndex === slotIdx;
+        // Row of shortcuts below Search bar: all shortcuts reveal together as a unified group after Search bar
+        const shortcutsRevealT = 0.42;
+        if (loadProgress >= shortcutsRevealT) {
+          const shortcutsAlpha = Math.min(1, (loadProgress - shortcutsRevealT) / 0.18);
+          for (let qIdx = 0; qIdx < bState.quickLinkRects.length; qIdx++) {
+            const ql = bState.quickLinkRects[qIdx];
+            if (ql.rect.y + ql.rect.height > rect.y + rect.height - 4) continue;
+            const slotIdx = ql.slotIndex ?? qIdx;
+            const isCardHL =
+              isBrowserHL &&
+              activeHighlight?.kind === 'browserQuickLink' &&
+              activeHighlight.browserShortcutIndex === slotIdx;
+            const isSelected = bState.selectedShortcutIndex === slotIdx;
 
-          ctx.save();
-          ctx.globalAlpha = Math.min(1, (loadProgress - revealT) / 0.16);
-          roundedRectPath(ctx, ql.rect.x, ql.rect.y, ql.rect.width, ql.rect.height, 6);
-          ctx.fillStyle = isCardHL ? '#F0F9FF' : isSelected ? '#EFF6FF' : '#FFFFFF';
-          ctx.fill();
-          ctx.strokeStyle = isCardHL ? '#0284C7' : isSelected ? '#38BDF8' : '#CBD5E1';
-          ctx.lineWidth = isCardHL ? 2 : 1.2;
-          ctx.stroke();
-
-          ctx.save();
-          ctx.beginPath();
-          ctx.rect(ql.rect.x + 4, ql.rect.y + 2, Math.max(12, ql.rect.width - 8), ql.rect.height - 4);
-          ctx.clip();
-
-          if (slotIdx === 0) {
-            // Amazing Store shortcut with crisp store/brush emblem icon next to label
-            const iconBoxSize = 18;
-            const labelTxt = ql.label ?? 'Amazing Store';
-            ctx.font = '700 10.5px system-ui, sans-serif';
-            const textW = ctx.measureText(labelTxt).width;
-            const totalW = iconBoxSize + 6 + textW;
-            const startX = ql.rect.x + Math.max(6, (ql.rect.width - totalW) * 0.5);
-            const iconY = ql.rect.y + (ql.rect.height - iconBoxSize) * 0.5;
-            roundedRectPath(ctx, startX, iconY, iconBoxSize, iconBoxSize, 4);
-            ctx.fillStyle = '#ECFDF5';
+            ctx.save();
+            ctx.globalAlpha = shortcutsAlpha;
+            roundedRectPath(ctx, ql.rect.x, ql.rect.y, ql.rect.width, ql.rect.height, 6);
+            ctx.fillStyle = isCardHL ? '#F0F9FF' : isSelected ? '#EFF6FF' : '#FFFFFF';
             ctx.fill();
-            ctx.strokeStyle = '#10B981';
-            ctx.lineWidth = 1.1;
+            ctx.strokeStyle = isCardHL ? '#0284C7' : isSelected ? '#38BDF8' : '#CBD5E1';
+            ctx.lineWidth = isCardHL ? 2 : 1.2;
             ctx.stroke();
-            drawPaintbrushVector(
-              ctx,
-              startX + iconBoxSize * 0.5,
-              iconY + iconBoxSize * 0.5,
-              -0.65,
-              0.68,
-              false
-            );
-            ctx.fillStyle = isCardHL ? '#0369A1' : '#0F172A';
-            ctx.textAlign = 'left';
-            ctx.fillText(labelTxt, startX + iconBoxSize + 6, ql.rect.y + ql.rect.height * 0.5 + 3.5);
-          } else {
-            ctx.fillStyle = isCardHL ? '#0369A1' : '#334155';
-            ctx.font = '600 10.5px system-ui, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.fillText(
-              ql.label ?? '<New shortcut >',
-              ql.rect.x + ql.rect.width * 0.5,
-              ql.rect.y + ql.rect.height * 0.5 + 3.5
-            );
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(ql.rect.x + 4, ql.rect.y + 2, Math.max(12, ql.rect.width - 8), ql.rect.height - 4);
+            ctx.clip();
+
+            if (slotIdx === 0) {
+              // Amazing Store shortcut with crisp recognizable Store icon next to label
+              const iconBoxSize = 18;
+              const labelTxt = ql.label ?? 'Amazing Store';
+              ctx.font = '700 10.5px system-ui, sans-serif';
+              const textW = ctx.measureText(labelTxt).width;
+              const totalW = iconBoxSize + 6 + textW;
+              const startX = ql.rect.x + Math.max(6, (ql.rect.width - totalW) * 0.5);
+              const iconY = ql.rect.y + (ql.rect.height - iconBoxSize) * 0.5;
+              roundedRectPath(ctx, startX, iconY, iconBoxSize, iconBoxSize, 4);
+              ctx.fillStyle = '#ECFDF5';
+              ctx.fill();
+              ctx.strokeStyle = '#10B981';
+              ctx.lineWidth = 1.05;
+              ctx.stroke();
+              drawAmazingStoreIcon(
+                ctx,
+                startX + iconBoxSize * 0.5,
+                iconY + iconBoxSize * 0.5,
+                14
+              );
+              ctx.fillStyle = isCardHL ? '#0369A1' : '#0F172A';
+              ctx.textAlign = 'left';
+              ctx.fillText(labelTxt, startX + iconBoxSize + 6, ql.rect.y + ql.rect.height * 0.5 + 3.5);
+            } else {
+              ctx.fillStyle = isCardHL ? '#0369A1' : '#334155';
+              ctx.font = '600 10.5px system-ui, sans-serif';
+              ctx.textAlign = 'center';
+              ctx.fillText(
+                ql.label ?? '<New shortcut >',
+                ql.rect.x + ql.rect.width * 0.5,
+                ql.rect.y + ql.rect.height * 0.5 + 3.5
+              );
+            }
+            ctx.restore();
+            ctx.restore();
           }
-          ctx.restore();
-          ctx.restore();
         }
       } else if (activeTab.pageKind === 'content') {
         // Amazing Store Page: Progressive reveal synced with green loading bar
@@ -1048,19 +1106,18 @@ function renderWindowBody(
           const isLargeLeft = leftW >= 460 && leftH >= 240;
           const warnR = bState.warningBoxRect;
           const hasFixedWarn = warnR.width >= 30 && warnR.height >= 16;
-          const scrollClipH = hasFixedWarn ? Math.max(20, warnR.y - leftY - 6) : leftH;
 
-          // Scrollable Product Viewport (clipped cleanly above the fixed Warning footer)
+          // Scrollable Product Viewport spans full column beneath the floating overlay WARNING banner
           ctx.save();
           ctx.beginPath();
-          ctx.rect(leftX + 1, leftY + 1, Math.max(0, leftW - 2), scrollClipH);
+          ctx.rect(leftX + 1, leftY + 1, Math.max(0, leftW - 2), Math.max(20, leftH - 2));
           ctx.clip();
 
           // 1. Product Boxes Column (Brushes, Antivirus, < soon >) or shimmer placeholders while loading
           for (let boxIdx = 0; boxIdx < bState.productBoxes.length; boxIdx++) {
             const box = bState.productBoxes[boxIdx];
             const br = box.rect;
-            if (br.y + br.height < leftY - 8 || br.y > leftY + scrollClipH + 8) continue;
+            if (br.y + br.height < leftY - 8 || br.y > leftY + leftH + 8) continue;
 
             if (loadProgress < box.revealThreshold) {
               drawShimmerPlaceholder(ctx, br, 7, animTime, boxIdx * 0.14);
@@ -1210,7 +1267,7 @@ function renderWindowBody(
           // 2. Progressive text rendering ON TOP of product box backgrounds (synced with invisible walkable lines)
           for (const entry of bState.contentTextLines) {
             if (loadProgress < entry.revealThreshold) continue;
-            if (entry.baselineY < leftY - 12 || entry.baselineY > leftY + scrollClipH + 16) continue;
+            if (entry.baselineY < leftY - 12 || entry.baselineY > leftY + leftH + 16) continue;
             ctx.save();
             ctx.globalAlpha = Math.min(1, (loadProgress - entry.revealThreshold) / 0.14);
             ctx.fillStyle = entry.color;
@@ -1243,7 +1300,7 @@ function renderWindowBody(
             brushR.width > 8 &&
             brushR.height > 8 &&
             brushR.y + brushR.height >= leftY &&
-            brushR.y <= leftY + scrollClipH
+            brushR.y <= leftY + leftH
           ) {
             ctx.save();
             ctx.globalAlpha = Math.min(1, (loadProgress - 0.22) / 0.14);
@@ -1261,90 +1318,38 @@ function renderWindowBody(
 
           ctx.restore();
 
-          // 4. Clean fixed-footer "Warning" box (pinned at lower area, shimmer while loading)
-          if (hasFixedWarn) {
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(
-              leftX + 1,
-              warnR.y - 6,
-              Math.max(0, leftW - 2),
-              Math.max(0, leftY + leftH - warnR.y + 5)
-            );
-            if (loadProgress < 0.68) {
+          // 4. Compact, centered bold red "WARNING !" banner as true floating lower overlay (no white mask, no ghost box)
+          const wb = bState.warningBanner;
+          const isDockedOverlayVisible =
+            wb.status === 'docked' || (wb.triangleDetached && wb.carriedPart === 'triangle');
+          if (hasFixedWarn && isDockedOverlayVisible) {
+            if (loadProgress < 0.84) {
               drawShimmerPlaceholder(ctx, warnR, 6, animTime, 0.42);
             } else {
-              ctx.save();
-              ctx.globalAlpha = Math.min(1, (loadProgress - 0.68) / 0.16);
-              roundedRectPath(ctx, warnR.x, warnR.y, warnR.width, warnR.height, 6);
-              ctx.fillStyle = '#FFF5F5';
-              ctx.fill();
-              ctx.strokeStyle = '#DC2626';
-              ctx.lineWidth = isLargeLeft ? 1.9 : 1.5;
-              ctx.stroke();
-
-              const triScale = isLargeLeft ? 1.35 : 0.95;
-              const triX = warnR.x + Math.round(16 * triScale);
-              const triY =
-                warnR.y + (warnR.height >= 64 ? 22 : warnR.height >= 38 ? 13 : warnR.height * 0.5);
-              ctx.save();
-              ctx.translate(triX, triY);
-              ctx.scale(triScale, triScale);
-              ctx.beginPath();
-              ctx.moveTo(0, -6);
-              ctx.lineTo(6.5, 5);
-              ctx.lineTo(-6.5, 5);
-              ctx.closePath();
-              ctx.fillStyle = '#DC2626';
-              ctx.fill();
-              ctx.fillStyle = '#FFFFFF';
-              ctx.font = '800 8.5px system-ui, sans-serif';
-              ctx.textAlign = 'center';
-              ctx.fillText('!', 0, 3.8);
-              ctx.restore();
-
-              ctx.fillStyle = '#B91C1C';
-              const warnHeadSize = isLargeLeft ? 14.5 : 10.5;
-              ctx.font = `800 ${warnHeadSize}px system-ui, sans-serif`;
-              ctx.textAlign = 'left';
-              ctx.fillText(
-                'Warning',
-                warnR.x + Math.round(28 * triScale),
-                triY + Math.round(3.8 * triScale)
+              const warnAlpha = Math.min(1, (loadProgress - 0.84) / 0.14);
+              drawWarningBannerGraphic(
+                ctx,
+                warnR.x + warnR.width * 0.5,
+                warnR.y + warnR.height * 0.5,
+                warnR.width,
+                warnR.height,
+                0,
+                warnAlpha,
+                wb.triangleDetached
               );
-
-              if (warnR.height >= 38) {
-                ctx.fillStyle = '#7F1D1D';
-                const warnBodySize = isLargeLeft ? 12 : 8.5;
-                ctx.font = `500 ${warnBodySize}px system-ui, sans-serif`;
-                drawWrappedText(
-                  ctx,
-                  'Suspicious ad detected: unverified downloads may contain harmful programs.',
-                  warnR.x + (isLargeLeft ? 16 : 10),
-                  triY + (isLargeLeft ? 24 : 15),
-                  Math.max(40, warnR.width - 28),
-                  warnBodySize + 4,
-                  2,
-                  'left'
-                );
-              } else {
-                ctx.fillStyle = '#7F1D1D';
-                ctx.font = '500 8.5px system-ui, sans-serif';
-                ctx.fillText('Suspicious download!', warnR.x + 76, triY + 3);
-              }
-              ctx.restore();
             }
           }
 
           ctx.restore();
         }
 
-        // Right Tall Sidebar Ad Box (shimmer until reveal threshold, then cosmic Superfigure ad)
+        // Right Tall Sidebar Ad Box (shimmer until reveal threshold 0.68, before final Warning banner)
         if (
           adR.width > 30 &&
           adR.height > 20 &&
           adR.y + adR.height <= rect.y + rect.height - 4
         ) {
-          if (loadProgress < 0.78) {
+          if (loadProgress < 0.68) {
             drawShimmerPlaceholder(ctx, adR, 7, animTime, 0.55);
           } else {
             const isAdHL = isBrowserHL && activeHighlight?.kind === 'browserAd';
@@ -1354,7 +1359,7 @@ function renderWindowBody(
             const ay = adR.y + pressOffsetY;
 
             ctx.save();
-            ctx.globalAlpha = Math.min(1, (loadProgress - 0.78) / 0.16);
+            ctx.globalAlpha = Math.min(1, (loadProgress - 0.68) / 0.14);
 
           if (!isPressed) {
             ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
@@ -2392,25 +2397,25 @@ export function renderTaskbar(
     );
   }
 
-  // Clean Modern Wi-Fi Signal Icon (no surrounding box)
+  // Clean System Tray Wi-Fi Icon (matching clean OS tray icon style)
   if (wifiRect.width > 12) {
     const wifiOn = world.systemMetrics.wifiConnected;
-    const wifiColor = wifiOn ? '#38BDF8' : '#64748B';
+    const wifiColor = wifiOn ? '#F1F5F9' : '#64748B';
 
     const wx = wifiRect.x + wifiRect.width * 0.5;
-    const wy = wifiRect.y + wifiRect.height * 0.5 + 5.5;
+    const wy = wifiRect.y + wifiRect.height * 0.5 + 6;
     ctx.save();
     ctx.strokeStyle = wifiColor;
     ctx.lineCap = 'round';
-    ctx.lineWidth = 1.85;
-    for (const r of [4.5, 7.6, 10.7]) {
+    ctx.lineWidth = 1.95;
+    for (const r of [4.6, 8.0, 11.4]) {
       ctx.beginPath();
-      ctx.arc(wx, wy, r, -Math.PI * 0.76, -Math.PI * 0.24);
+      ctx.arc(wx, wy, r, -Math.PI * 0.74, -Math.PI * 0.26);
       ctx.stroke();
     }
     ctx.fillStyle = wifiColor;
     ctx.beginPath();
-    ctx.arc(wx, wy, 1.9, 0, Math.PI * 2);
+    ctx.arc(wx, wy, 1.85, 0, Math.PI * 2);
     ctx.fill();
 
     if (!wifiOn) {
@@ -3585,6 +3590,211 @@ export function renderSecretBrush(
   }
   drawPaintbrushVector(ctx, brush.x, brush.y, brush.angle, Math.max(1.05, brush.scale || 1.12), false);
   ctx.restore();
+}
+
+function drawWarningBannerGraphic(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  width: number,
+  height: number,
+  angle = 0,
+  alpha = 1,
+  triangleDetached = false
+): void {
+  if (width < 24 || height < 18 || alpha <= 0.01) return;
+  const isLarge = width >= 210 && height >= 48;
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  ctx.translate(cx, cy);
+  if (Math.abs(angle) > 0.001) {
+    ctx.rotate(angle);
+  }
+
+  const hw = width * 0.5;
+  const hh = height * 0.5;
+
+  // Subtle drop shadow
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+  roundedRectPath(ctx, -hw + 1, -hh + 2.5, width, height, 6);
+  ctx.fill();
+
+  // Bold red container with dark red border
+  roundedRectPath(ctx, -hw, -hh, width, height, 6);
+  ctx.fillStyle = '#DC2626';
+  ctx.fill();
+  ctx.strokeStyle = '#991B1B';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(-hw + 4, -hh + 2, Math.max(0, width - 8), Math.max(0, height - 4));
+  ctx.clip();
+
+  // Large white exclamation triangle (!) anchored on the far left (or empty cutout if detached)
+  const leftPad = isLarge ? 12 : 8;
+  const triHeight = Math.max(18, Math.min(height - 12, isLarge ? 42 : 28));
+  const triHalfW = triHeight * 0.58;
+  const triCenterX = -hw + leftPad + triHalfW;
+  const triCenterY = 0.5;
+
+  ctx.save();
+  ctx.translate(triCenterX, triCenterY);
+  ctx.beginPath();
+  ctx.moveTo(0, -triHeight * 0.52);
+  ctx.lineTo(triHalfW, triHeight * 0.48);
+  ctx.lineTo(-triHalfW, triHeight * 0.48);
+  ctx.closePath();
+  if (triangleDetached) {
+    ctx.fillStyle = 'rgba(127, 29, 29, 0.52)';
+    ctx.fill();
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#991B1B';
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.stroke();
+
+    // Red exclamation mark inside the white triangle
+    ctx.fillStyle = '#DC2626';
+    ctx.font = `900 ${Math.round(triHeight * 0.66)}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('!', 0, triHeight * 0.1);
+  }
+  ctx.restore();
+
+  // Right-side warning header & concise message aligned cleanly beside the large triangle
+  const textX = triCenterX + triHalfW + (isLarge ? 12 : 8);
+  const textMaxW = Math.max(40, hw - 10 - textX);
+  const warnHeadSize = isLarge ? 13 : 9.5;
+  const titleY = -hh + (isLarge ? 19 : 13);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `900 ${warnHeadSize}px system-ui, sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('WARNING !', textX, titleY);
+
+  ctx.fillStyle = '#FEF2F2';
+  const warnBodySize = isLarge ? 10.5 : 8;
+  ctx.font = `600 ${warnBodySize}px system-ui, sans-serif`;
+  drawWrappedText(
+    ctx,
+    isLarge
+      ? 'Suspicious ads may contain harmful files. Do not download!'
+      : 'Do not download suspicious ads!',
+    textX,
+    titleY + (isLarge ? 14 : 11),
+    textMaxW,
+    warnBodySize + 3.2,
+    2,
+    'left'
+  );
+
+  ctx.restore();
+  ctx.restore();
+}
+
+function drawDetachedWarningTriangle(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  angle = 0
+): void {
+  const h = Math.max(18, size);
+  const halfW = h * 0.58;
+  ctx.save();
+  ctx.translate(cx, cy);
+  if (Math.abs(angle) > 0.001) ctx.rotate(angle);
+  ctx.beginPath();
+  ctx.moveTo(0, -h * 0.52);
+  ctx.lineTo(halfW, h * 0.48);
+  ctx.lineTo(-halfW, h * 0.48);
+  ctx.closePath();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#991B1B';
+  ctx.stroke();
+
+  ctx.fillStyle = '#DC2626';
+  ctx.font = `900 ${Math.round(h * 0.64)}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('!', 0, h * 0.1);
+  ctx.restore();
+}
+
+export function renderWarningBanner(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld,
+  filter?: (banner: WarningBannerState) => boolean
+): void {
+  const banner = world.browser.warningBanner;
+  if (banner.status === 'broken') {
+    for (const piece of banner.pieces) {
+      if (filter && !filter({ ...banner, insideWindowId: piece.insideWindowId })) continue;
+      if (piece.kind === 'triangle') {
+        drawDetachedWarningTriangle(ctx, piece.x, piece.y, piece.size, piece.angle);
+      } else {
+        ctx.save();
+        ctx.translate(piece.x, piece.y);
+        ctx.rotate(piece.angle);
+        const s = piece.size;
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.55, -s * 0.28);
+        ctx.lineTo(s * 0.48, -s * 0.36);
+        ctx.lineTo(s * 0.58, s * 0.24);
+        ctx.lineTo(-s * 0.32, s * 0.34);
+        ctx.closePath();
+        ctx.fillStyle = piece.kind === 'textChunk' ? '#B91C1C' : '#DC2626';
+        ctx.fill();
+        ctx.strokeStyle = '#991B1B';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        if (piece.kind === 'textChunk') {
+          ctx.fillStyle = '#FEF2F2';
+          ctx.fillRect(-s * 0.3, -2, s * 0.55, 2.5);
+        }
+        ctx.restore();
+      }
+    }
+    return;
+  }
+
+  if (banner.status !== 'carried' && banner.status !== 'thrown') {
+    return;
+  }
+  if (filter && !filter(banner)) return;
+  if (banner.carriedPart === 'triangle') {
+    drawDetachedWarningTriangle(
+      ctx,
+      banner.x,
+      banner.y,
+      Math.max(26, banner.height),
+      banner.angle
+    );
+    return;
+  }
+  drawWarningBannerGraphic(
+    ctx,
+    banner.x,
+    banner.y,
+    banner.width,
+    banner.height,
+    banner.angle,
+    1,
+    banner.triangleDetached
+  );
 }
 
 export function renderCursorEnemy(

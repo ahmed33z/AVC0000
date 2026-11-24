@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { getBrowserLoadProgress } from './browserContent';
 import {
+  browserRefresh,
   closeAppFromStickman,
   createDesktopWorld,
   getHighlightedInteractTarget,
@@ -159,12 +161,16 @@ test('Foot-press animation holds continuously onto scrollbar down button while K
   assert.equal(sim.player.interactReach, null, 'Foot-press pose should return to normal stance after release');
 });
 
-test('Product boxes and their text lines (Antivirus & < soon >) are standable and Warning box stays fixed at lower footer', () => {
+test('Product boxes and their text lines (Antivirus & < soon >) are standable and Warning banner floats as lower overlay', () => {
   const world = createDesktopWorld(1420, 780);
   openAmazingStore(world);
 
   const initialWarnY = world.browser.warningBoxRect.y;
-  assert.ok(world.browser.warningBoxRect.height >= 40, 'Warning box visible at bottom footer');
+  assert.ok(world.browser.warningBoxRect.height >= 40, 'Warning box visible as lower floating overlay');
+  assert.ok(
+    world.browser.warningBoxRect.y >= world.browser.contentCardRect.y + world.browser.contentCardRect.height - world.browser.warningBoxRect.height - 24,
+    'Warning box floats near the bottom of the content column above boxes'
+  );
 
   // Product box top & bottom surfaces must exist across scroll positions
   const surfaces0 = getBrowserShortcutSurfaces(world);
@@ -179,20 +185,20 @@ test('Product boxes and their text lines (Antivirus & < soon >) are standable an
   const avTitle = world.browser.contentTextLines.find((l) => l.text === 'Antivirus');
   assert.ok(avTitle, 'Antivirus title should be registered in contentTextLines');
 
-  // Scroll all the way down: Warning box stays fixed at lower footer while < soon > scrolls into view
+  // Scroll all the way down: Warning banner stays anchored in its lower overlay position while < soon > scrolls into view
   scrollBrowserBy(world, world.browser.scrollbar.maxScroll + 200);
   assert.equal(
     world.browser.warningBoxRect.y,
     initialWarnY,
-    'Warning box must remain fixed at the bottom of the store page when scrolling'
+    'Warning box must remain anchored at its lower overlay position when scrolling'
   );
 
   const surfacesScrolled = getBrowserShortcutSurfaces(world);
   const visibleSoonLines = world.browser.contentTextLines.filter(
     (l) =>
       l.text === '< soon >' &&
-      l.lineY >= world.browser.contentCardRect.y + 2 &&
-      l.lineY <= world.browser.warningBoxRect.y - 4
+      l.lineY >= world.browser.contentCardRect.y + 4 &&
+      l.lineY <= world.browser.warningBoxRect.y - 6
   );
   assert.ok(visibleSoonLines.length >= 1, 'Expected at least one visible < soon > text line after scrolling');
   const soonTextSurf = surfacesScrolled.find(
@@ -206,8 +212,14 @@ test('Product boxes and their text lines (Antivirus & < soon >) are standable an
   assert.ok(soonTextSurf, 'Expected < soon > textLine surface after scrolling');
 
   // Stand Orange on a product box top / inner bottom & drop through with Down
-  const testSurf = avBoxTopSurf ?? surfacesScrolled.find((s) => s.kind === 'productBoxTop')!;
-  const stickman = createStickman('player', testSurf.rect.x + testSurf.rect.width * 0.5, testSurf.surfaceY - 8);
+  const clearBoxTop = surfacesScrolled.find(
+    (s) => s.kind === 'productBoxTop' && s.surfaceY < world.browser.warningBoxRect.y - 24
+  );
+  const testSurf =
+    avBoxTopSurf && avBoxTopSurf.surfaceY < world.browser.warningBoxRect.y - 24
+      ? avBoxTopSurf
+      : clearBoxTop ?? surfacesScrolled.find((s) => s.kind === 'productBoxTop')!;
+  const stickman = createStickman('player', testSurf.rect.x + testSurf.rect.width * 0.5, testSurf.surfaceY - 4);
   stickman.grounded = false;
   stickman.insideWindowId = 'browser';
   const input = emptyInput();
@@ -346,7 +358,7 @@ test('Hanging and wall-clinging characters reach out with an arm to press nearby
   assert.ok(highlighted && (highlighted.kind === 'close' || highlighted.kind === 'maximize' || highlighted.kind === 'minimize'));
   const started = tryStartStickmanInteract(world, stickman);
   assert.equal(started, true);
-  assert.equal(stickman.interactReach?.limb, 'hand', 'Hanging interact must always use hand');
+  assert.equal(stickman.interactReach?.limb, 'hand', 'Hanging interact within arm reach uses hand');
 
   const reachSide = stickman.interactReach!.side;
   const reachTargetX = stickman.interactReach!.targetX;
@@ -366,12 +378,12 @@ test('Hanging and wall-clinging characters reach out with an arm to press nearby
     'Non-reaching hand should keep gripping the top ledge while hanging'
   );
 
-  // Wall-cling arm reach test
+  // Wall-cling arm reach test (torso/neck positioned near top titlebar buttons)
   closeAppFromStickman(world, 'notepad');
   openAppFromStickman(world, 'terminal');
   for (let i = 0; i < 60; i++) stepDesktopWorld(world, 1 / 60);
   const term = world.apps.find((a) => a.id === 'terminal')!;
-  const clingStickman = createStickman('player', term.currentRect.x + term.currentRect.width + 10, term.currentRect.y + 38);
+  const clingStickman = createStickman('player', term.currentRect.x + term.currentRect.width + 10, term.currentRect.y + 62);
   clingStickman.grounded = false;
   clingStickman.wallClingSide = -1; // wall on left -> free arm is right
   clingStickman.wallEdgeX = term.currentRect.x + term.currentRect.width;
@@ -397,5 +409,452 @@ test('Hanging and wall-clinging characters reach out with an arm to press nearby
   assert.ok(
     distClingHand < initialClingDist - 8 && distClingHand < 28,
     `Free arm during wall-cling should reach toward button (dist=${distClingHand.toFixed(1)})`
+  );
+});
+
+test('Scrollbar Up button holds press animation continuously while KeyE is held and scrolls up cleanly', () => {
+  const sim = createSimulationState(1420, 780);
+  openAmazingStore(sim.world);
+  scrollBrowserBy(sim.world, 160);
+  const initialScroll = sim.world.browser.scrollbar.scrollOffset;
+  assert.ok(initialScroll > 80, 'Browser should start scrolled down so Up button scrolls back up');
+
+  const upR = sim.world.browser.scrollbar.upButtonRect;
+  const upCx = upR.x + upR.width * 0.5;
+  const upCy = upR.y + upR.height * 0.5;
+
+  // Stand on the right edge of the ad banner right next to the scrollbar Up button
+  const adR = sim.world.browser.adBannerRect;
+  positionStickmanOnY(sim.player, Math.min(adR.x + adR.width - 2, upR.x - 8), adR.y);
+  sim.player.grounded = true;
+  sim.player.groundY = adR.y;
+  sim.player.standingSurface = { appId: 'browser', kind: 'adTop', surfaceY: adR.y };
+  sim.player.insideWindowId = 'browser';
+
+  const rawInput = createRawInputSnapshot();
+  rawInput.keysHeld.add('KeyE');
+  rawInput.keysJustPressed.add('KeyE');
+
+  for (let i = 0; i < 28; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+  }
+
+  assert.equal(sim.world.browser.scrollbar.heldButton, 'up', 'Scrollbar up button should remain held while KeyE is held');
+  assert.equal(sim.player.interactReach?.targetKind, 'browserScrollUp');
+  assert.equal(sim.player.interactReach?.limb, 'hand', 'Scrollbar Up button must be pressed with a hand');
+  assert.equal(sim.player.interactReach?.active, true, 'Scrollbar up hold animation must stay active until KeyE release');
+  assert.ok(sim.world.browser.scrollbar.scrollOffset < initialScroll - 20, 'Scroll offset should decrease continuously while Up is held');
+
+  const reachHand =
+    sim.player.interactReach!.side === 'right'
+      ? sim.player.points.rHand
+      : sim.player.points.lHand;
+  assert.ok(Math.hypot(reachHand.x - upCx, reachHand.y - upCy) < 28, 'Active hand should stay extended onto Up button');
+
+  rawInput.keysHeld.clear();
+  for (let i = 0; i < 24; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+  assert.equal(sim.world.browser.scrollbar.heldButton, null, 'Scrollbar up button should release on KeyE up');
+  assert.equal(sim.player.interactReach, null, 'Interact reach should clear after KeyE release');
+});
+
+test('Hanging/clinging character kicks with foot when button is below and closer to feet', () => {
+  const world = createDesktopWorld(1420, 780);
+  openAppFromStickman(world, 'notepad');
+  openAppFromStickman(world, 'terminal');
+  for (let i = 0; i < 60; i++) stepDesktopWorld(world, 1 / 60);
+
+  const notepad = world.apps.find((a) => a.id === 'notepad')!;
+  const term = world.apps.find((a) => a.id === 'terminal')!;
+
+  // Position Notepad directly above Terminal so a character hanging from Notepad's top edge has Terminal's close button near its feet
+  notepad.currentRect.x = term.currentRect.x;
+  notepad.currentRect.y = term.currentRect.y - 72;
+  notepad.closeButtonRect.x = notepad.currentRect.x + notepad.currentRect.width - 30;
+  notepad.closeButtonRect.y = notepad.currentRect.y + 6;
+  notepad.minimizeButtonRect.y = notepad.currentRect.y + 6;
+  notepad.maximizeButtonRect.y = notepad.currentRect.y + 6;
+
+  const barY = notepad.currentRect.y + 4;
+  const hangStickman = createStickman('player', term.closeButtonRect.x + 8, barY + 76);
+  hangStickman.grounded = false;
+  hangStickman.hangState = {
+    active: true,
+    appId: 'notepad',
+    kind: 'top',
+    anchorX: term.closeButtonRect.x + 8,
+    hangY: barY,
+    surfaceY: notepad.currentRect.y,
+    minX: notepad.currentRect.x + 10,
+    maxX: notepad.currentRect.x + notepad.currentRect.width - 10,
+    enterSource: 'below',
+    enterElapsed: 0.25,
+    enterDuration: 0.2,
+    enterStartY: barY + 24,
+    swayAngle: 0,
+    swayVel: 0,
+    shimmyPhase: 0,
+    shimmySpeedRatio: 0,
+  };
+
+  // Place closeButton well within foot reach (~10px from feet) and >45px below neck
+  const started = tryStartStickmanInteract(world, hangStickman);
+  assert.equal(started, true);
+  assert.equal(hangStickman.interactReach?.targetKind, 'close');
+  assert.equal(hangStickman.interactReach?.limb, 'foot', 'Hanging interact on lower button near feet should use foot');
+
+  const reachSide = hangStickman.interactReach!.side;
+  const targetX = hangStickman.interactReach!.targetX;
+  const targetY = hangStickman.interactReach!.targetY;
+  for (let i = 0; i < 8; i++) {
+    stepStickmanPhysics(hangStickman, world, emptyInput(), 1 / 60);
+  }
+  const reachFoot = reachSide === 'right' ? hangStickman.points.rFoot : hangStickman.points.lFoot;
+  assert.ok(
+    Math.hypot(reachFoot.x - targetX, reachFoot.y - targetY) < 22,
+    'Hanging foot should extend toward lower target button'
+  );
+  assert.ok(
+    Math.hypot(hangStickman.points.lHand.y - barY) < 12 || Math.hypot(hangStickman.points.rHand.y - barY) < 12,
+    'Hanging hands must stay anchored on upper ledge while kicking lower button'
+  );
+});
+
+test('Crouch-and-interact smoothly crouches without spine collapse and returns upright cleanly', () => {
+  const world = createDesktopWorld(1420, 780);
+  openAppFromStickman(world, 'paint');
+  for (let i = 0; i < 60; i++) stepDesktopWorld(world, 1 / 60);
+
+  const paint = world.apps.find((a) => a.id === 'paint')!;
+  const cb = paint.closeButtonRect;
+  const topY = paint.currentRect.y;
+  const stickman = createStickman('player', cb.x - 14, topY);
+  stickman.grounded = true;
+  stickman.groundY = topY;
+  stickman.standingSurface = { appId: 'paint', kind: 'top', surfaceY: topY };
+
+  const startPelvisY = stickman.points.pelvis.y;
+  assert.equal(tryStartStickmanInteract(world, stickman), true);
+  assert.equal(stickman.interactReach?.limb, 'hand');
+
+  let maxHipDrop = 0;
+  for (let i = 0; i < 24; i++) {
+    stepStickmanPhysics(stickman, world, emptyInput(), 1 / 60);
+    const p = stickman.points;
+    maxHipDrop = Math.max(maxHipDrop, p.pelvis.y - startPelvisY);
+    const pelvisToChest = Math.hypot(p.chest.x - p.pelvis.x, p.chest.y - p.pelvis.y);
+    const chestToNeck = Math.hypot(p.neck.x - p.chest.x, p.neck.y - p.chest.y);
+    const neckToHead = Math.hypot(p.head.x - p.neck.x, p.head.y - p.neck.y);
+    assert.ok(pelvisToChest >= 11 && pelvisToChest <= 19, `Spine pelvis->chest compressed/stretched (${pelvisToChest.toFixed(1)})`);
+    assert.ok(chestToNeck >= 10 && chestToNeck <= 16.5, `Spine chest->neck compressed/stretched (${chestToNeck.toFixed(1)})`);
+    assert.ok(neckToHead >= 8 && neckToHead <= 14, `Spine neck->head compressed/stretched (${neckToHead.toFixed(1)})`);
+    assert.ok(p.head.y < p.pelvis.y - 14, 'Head must remain above pelvis during crouch-interact');
+  }
+
+  assert.ok(maxHipDrop >= 3.5, `Character should smoothly dip pelvis during crouch-interact (drop=${maxHipDrop.toFixed(1)})`);
+  assert.equal(stickman.interactReach, null, 'Interact reach completes smoothly');
+  assert.ok(Math.abs(stickman.points.pelvis.y - startPelvisY) < 3.5, 'Character returns smoothly to upright stance');
+});
+
+test('Warning banner is compact, narrower than content column, horizontally centered, and Home reveals search bar then all shortcuts together', () => {
+  const world = createDesktopWorld(1420, 780);
+  openAppFromStickman(world, 'browser');
+  // At 0.25 load progress: search bar has started revealing (>= 0.16), shortcuts must all still be hidden (< 0.42)
+  world.browser.refreshDuration = 1.0;
+  world.browser.refreshTimer = 0.75;
+  assert.ok(getBrowserLoadProgress(world.browser) > 0.2 && getBrowserLoadProgress(world.browser) < 0.35);
+  assert.equal(getBrowserShortcutSurfaces(world).length, 0, 'No Home shortcuts should exist before unified shortcut reveal');
+
+  // Once past 0.42, all Home shortcuts appear simultaneously as a single group
+  world.browser.refreshTimer = 0.55;
+  assert.ok(getBrowserLoadProgress(world.browser) >= 0.42);
+  const allHomeSurfaces = getBrowserShortcutSurfaces(world);
+  assert.equal(
+    allHomeSurfaces.filter((s) => s.kind === 'shortcutTop').length,
+    world.browser.quickLinkRects.length,
+    'All Home shortcuts must appear together as one group'
+  );
+
+  // Open Amazing Store and verify compact centered Warning banner
+  openAmazingStore(world);
+  const card = world.browser.contentCardRect;
+  const warn = world.browser.warningBoxRect;
+  assert.ok(warn.width < card.width - 80, `Warning box (${warn.width}) should be narrower than column (${card.width})`);
+  const warnCx = warn.x + warn.width * 0.5;
+  const cardCx = card.x + card.width * 0.5;
+  assert.ok(Math.abs(warnCx - cardCx) <= 2, `Warning box must be horizontally centered (warnCx=${warnCx}, cardCx=${cardCx})`);
+  assert.ok(
+    warn.y >= card.y + card.height - warn.height - 24 &&
+      warn.y + warn.height <= card.y + card.height,
+    'Warning box floats anchored near the bottom of the store column'
+  );
+});
+
+test('Warning banner is last to appear in Amazing Store load sequence after boxes and Ad', () => {
+  const world = createDesktopWorld(1420, 780);
+  openAppFromStickman(world, 'browser');
+  for (let i = 0; i < 45; i++) stepDesktopWorld(world, 1 / 60);
+
+  const ql0 = world.browser.quickLinkRects[0].rect;
+  handleBrowserPointClick(world, ql0.x + ql0.width * 0.5, ql0.y + ql0.height * 0.5);
+
+  // At loadProgress = 0.74: product boxes and Ad (0.68) have appeared, but Warning banner (0.84) is still last/hidden
+  world.browser.refreshDuration = 1.0;
+  world.browser.refreshTimer = 0.26;
+  const prog74 = getBrowserLoadProgress(world.browser);
+  assert.ok(prog74 > 0.70 && prog74 < 0.82, `Expected ~0.74 progress, got ${prog74}`);
+
+  const midSurfaces = getBrowserShortcutSurfaces(world);
+  assert.ok(midSurfaces.some((s) => s.kind === 'adTop'), 'Ad surface should already be active before Warning banner');
+  assert.equal(
+    midSurfaces.some((s) => s.kind === 'warningTop' || s.kind === 'warningBottom'),
+    false,
+    'Warning banner must remain hidden until final reveal stage (>= 0.84)'
+  );
+
+  // Finish loading completely -> Warning banner now reveals last
+  world.browser.refreshTimer = 0;
+  const fullSurfaces = getBrowserShortcutSurfaces(world);
+  assert.ok(fullSurfaces.some((s) => s.kind === 'warningTop'), 'Warning banner top surface must appear at end of load');
+  assert.ok(fullSurfaces.some((s) => s.kind === 'warningBottom'), 'Warning banner bottom surface must appear at end of load');
+});
+
+test('Warning banner can be picked up, carried overhead, thrown onto desktop, and stood on', () => {
+  const sim = createSimulationState(1420, 780);
+  openAmazingStore(sim.world);
+
+  const warnR = sim.world.browser.warningBoxRect;
+  positionStickmanOnY(sim.player, warnR.x + warnR.width * 0.55, warnR.y);
+  sim.player.facing = 1;
+  sim.player.grounded = true;
+  sim.player.groundY = warnR.y;
+  sim.player.insideWindowId = 'browser';
+
+  const rawInput = createRawInputSnapshot();
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+  for (let i = 0; i < 32; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+  }
+
+  assert.equal(sim.player.hasWarningBanner, true, 'Stickman should be carrying the warning banner');
+  assert.equal(sim.world.browser.warningBanner.status, 'carried');
+  assert.equal(
+    getBrowserShortcutSurfaces(sim.world).some((s) => s.surfaceKey === 'warning:bottom'),
+    false,
+    'Docked warning banner surfaces should disappear once picked up'
+  );
+
+  // Release G, move left slightly, verify carried banner stays above head
+  rawInput.keysHeld.clear();
+  for (let i = 0; i < 10; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+  assert.ok(sim.world.browser.warningBanner.y < sim.player.points.head.y, 'Carried warning banner should sit overhead');
+
+  // Press and release G to throw the warning banner, then close Browser and let it land on desktop floor
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+  stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  rawInput.keysJustPressed.clear();
+  rawInput.keysHeld.clear();
+  closeAppFromStickman(sim.world, 'browser');
+
+  for (let i = 0; i < 90; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+
+  const banner = sim.world.browser.warningBanner;
+  assert.equal(banner.status, 'thrown');
+  assert.equal(banner.grounded, true, 'Thrown warning banner should land cleanly on desktop/floor');
+  assert.ok(
+    banner.x - banner.width * 0.5 >= 0 && banner.x + banner.width * 0.5 <= sim.world.width,
+    'Warning banner must remain clamped inside viewport width'
+  );
+  assert.ok(
+    banner.y + banner.height * 0.5 <= sim.world.height - sim.world.taskbarHeight + 1,
+    'Warning banner must stay above taskbar'
+  );
+  const worldWarnSurface = getBrowserShortcutSurfaces(sim.world).find((s) => s.surfaceKey === 'warning:world:top');
+  assert.ok(worldWarnSurface, 'Grounded warning banner on desktop should expose a standable top surface');
+});
+
+test('Superfigure Ad starts slightly offset downward and clamps at upper limit during scrollbar down/up', () => {
+  const world = createDesktopWorld(1420, 780);
+  openAmazingStore(world);
+
+  const upperClampY = world.browser.contentCardRect.y;
+  const initialAdY = world.browser.adBannerRect.y;
+  const initialBoxY = world.browser.productBoxes[0].rect.y;
+
+  assert.ok(
+    initialAdY > upperClampY + 8,
+    `Ad should start slightly offset downward from upper clamp limit (${initialAdY} > ${upperClampY})`
+  );
+
+  // Small scroll down moves both ad and product boxes upward
+  scrollBrowserBy(world, 10);
+  const midAdY = world.browser.adBannerRect.y;
+  assert.ok(midAdY < initialAdY, 'Ad should shift upward when scrolling down from resting offset');
+  assert.ok(midAdY >= upperClampY, 'Ad must stay at or below upper clamp limit');
+
+  // Deep scroll down clamps ad strictly at upperClampY while boxes keep scrolling upward
+  scrollBrowserBy(world, 220);
+  const clampedAdY = world.browser.adBannerRect.y;
+  const scrolledBoxY = world.browser.productBoxes[0].rect.y;
+  assert.equal(clampedAdY, upperClampY, 'Ad must stop cleanly at its upper clamp limit instead of scrolling off the top');
+  assert.ok(scrolledBoxY < initialBoxY - 120, 'Product boxes should continue scrolling normally past the ad clamp');
+
+  // Scroll all the way back up -> ad returns to its initial resting downward offset
+  scrollBrowserBy(world, -500);
+  assert.equal(world.browser.scrollbar.scrollOffset, 0);
+  assert.equal(world.browser.adBannerRect.y, initialAdY, 'Ad must return to its initial resting offset when scrolled back to top');
+});
+
+test('Warning banner ignores quick tap, grabs triangle vs banner by hold zone, locks hands while moving, and respawns on refresh', () => {
+  const sim = createSimulationState(1420, 780);
+  openAmazingStore(sim.world);
+
+  const warnR = sim.world.browser.warningBoxRect;
+  positionStickmanOnY(sim.player, warnR.x + warnR.width * 0.55, warnR.y);
+  sim.player.facing = 1;
+  sim.player.grounded = true;
+  sim.player.groundY = warnR.y;
+  sim.player.insideWindowId = 'browser';
+
+  // Quick tap (< WARNING_GRAB_HOLD_SEC = 0.16s): 4 frames held then released -> must NOT start pull/strain or grab
+  const rawInput = createRawInputSnapshot();
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+  for (let i = 0; i < 4; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+  }
+  assert.equal(sim.player.warningPickupReach, null, 'Quick tap must not trigger pull/strain reach animation immediately');
+  rawInput.keysHeld.clear();
+  for (let i = 0; i < 8; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+  assert.equal(sim.player.hasWarningBanner, false);
+  assert.equal(sim.world.browser.warningBanner.status, 'docked');
+  assert.equal(sim.world.browser.warningBanner.grabHoldTime, 0);
+
+  // Move to the far-left warning triangle zone and hold KeyG -> initiates triangle pull/strain and detaches triangle
+  positionStickmanOnY(sim.player, warnR.x + 18, warnR.y);
+  sim.player.grounded = true;
+  sim.player.groundY = warnR.y;
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+  let sawTrianglePull = false;
+  for (let i = 0; i < 32; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+    const reachState = sim.player.warningPickupReach as { active?: boolean; part?: string } | null;
+    if (reachState?.active && reachState.part === 'triangle') {
+      sawTrianglePull = true;
+    }
+  }
+  assert.equal(sawTrianglePull, true, 'Holding near far-left triangle should start triangle pull/strain animation');
+  assert.equal(sim.player.hasWarningBanner, true);
+  assert.equal(sim.world.browser.warningBanner.carriedPart, 'triangle');
+  assert.equal(sim.world.browser.warningBanner.triangleDetached, true);
+
+  // Verify hands stay locked onto carried object while walking & jumping
+  rawInput.keysHeld.clear();
+  rawInput.keysHeld.add('KeyD');
+  for (let i = 0; i < 6; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    const b = sim.world.browser.warningBanner;
+    const targetY = b.y + b.height * 0.5 - 4;
+    const lDist = Math.hypot(sim.player.points.lHand.y - targetY, sim.player.points.lHand.x - (b.x - 8));
+    const rDist = Math.hypot(sim.player.points.rHand.y - targetY, sim.player.points.rHand.x - (b.x + 8));
+    assert.ok(Math.min(lDist, rDist) <= 5, 'At least one hand must stay locked on carried warning piece during movement');
+  }
+
+  // Refresh page -> respawns fresh docked warning banner and clears detached/carried flags
+  browserRefresh(sim.world);
+  for (let i = 0; i < 5; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+  assert.equal(sim.world.browser.warningBanner.status, 'docked');
+  assert.equal(sim.world.browser.warningBanner.triangleDetached, false);
+  assert.equal(sim.world.browser.warningBanner.carriedPart, 'banner');
+  assert.equal(sim.player.hasWarningBanner, false);
+});
+
+test('Thrown warning banner knocks Cursor in throw direction and shatters into falling pieces on wall impact', () => {
+  const sim = createSimulationState(1420, 780);
+  openAmazingStore(sim.world);
+
+  const warnR = sim.world.browser.warningBoxRect;
+  positionStickmanOnY(sim.player, warnR.x + warnR.width * 0.58, warnR.y);
+  sim.player.facing = 1;
+  sim.player.grounded = true;
+  sim.player.groundY = warnR.y;
+  sim.player.insideWindowId = 'browser';
+
+  // Hold G past hold threshold + pull/strain to pick up full banner
+  const rawInput = createRawInputSnapshot();
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+  for (let i = 0; i < 32; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+  }
+  assert.equal(sim.player.hasWarningBanner, true);
+  assert.equal(sim.world.browser.warningBanner.carriedPart, 'banner');
+
+  // Verify both hands locked onto full banner underside while moving right
+  rawInput.keysHeld.clear();
+  rawInput.keysHeld.add('KeyD');
+  for (let i = 0; i < 12; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+  const carriedB = sim.world.browser.warningBanner;
+  const gripY = carriedB.y + carriedB.height * 0.5 - 3;
+  assert.ok(Math.abs(sim.player.points.lHand.y - gripY) <= 3, 'Left hand locked on banner underside');
+  assert.ok(Math.abs(sim.player.points.rHand.y - gripY) <= 3, 'Right hand locked on banner underside');
+  rawInput.keysHeld.clear();
+
+  // Place Cursor directly along aimed throw trajectory and throw banner rightward into wall
+  const browserR = sim.world.apps.find((a) => a.id === 'browser')!.currentRect;
+  sim.cursor.x = Math.min(browserR.x + browserR.width - 130, carriedB.x + 115);
+  sim.cursor.y = carriedB.y - 26;
+  sim.cursor.vx = 0;
+  sim.cursor.vy = 0;
+  sim.cursor.stunTimer = 0;
+
+  // Hold KeyG + KeyD + KeyW briefly (0.18s) for aimed rightward-upward throw, then release
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+  rawInput.keysHeld.add('KeyD');
+  rawInput.keysHeld.add('KeyW');
+  for (let i = 0; i < 12; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+  }
+  rawInput.keysHeld.clear();
+
+  let cursorKnockedRight = false;
+  let shattered = false;
+  for (let i = 0; i < 120; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    if (sim.cursor.vx > 200 && sim.cursor.stunTimer > 0) {
+      cursorKnockedRight = true;
+    }
+    if (sim.world.browser.warningBanner.status === 'broken') {
+      shattered = true;
+    }
+  }
+
+  assert.equal(cursorKnockedRight, true, 'Thrown warning banner must knock Cursor in the rightward throw direction');
+  assert.equal(shattered, true, 'Hitting a wall while thrown must shatter the warning banner into pieces');
+  assert.ok(sim.world.browser.warningBanner.pieces.length >= 4, 'Broken banner should spawn pieces/remains');
+  assert.ok(
+    sim.world.browser.warningBanner.pieces.every((p) => p.grounded),
+    'All shattered warning banner pieces should fall and settle onto ground/window surfaces'
   );
 });
