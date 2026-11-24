@@ -308,6 +308,75 @@ function drawPaintbrushVector(
   ctx.restore();
 }
 
+function drawAntivirusShieldIcon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  scale: number,
+  isActive: boolean
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(scale, scale);
+  ctx.beginPath();
+  ctx.moveTo(0, -13);
+  ctx.lineTo(11, -9);
+  ctx.lineTo(10, 2);
+  ctx.quadraticCurveTo(8, 10, 0, 14);
+  ctx.quadraticCurveTo(-8, 10, -10, 2);
+  ctx.lineTo(-11, -9);
+  ctx.closePath();
+  ctx.fillStyle = isActive ? '#10B981' : '#0284C7';
+  ctx.fill();
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-4, 0.5);
+  ctx.lineTo(-1, 3.8);
+  ctx.lineTo(5, -3.5);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawShimmerPlaceholder(
+  ctx: CanvasRenderingContext2D,
+  rect: Rect,
+  radius: number,
+  animTime: number,
+  phase = 0
+): void {
+  if (rect.width < 12 || rect.height < 12) return;
+  ctx.save();
+  roundedRectPath(ctx, rect.x, rect.y, rect.width, rect.height, radius);
+  ctx.fillStyle = '#E2E8F0';
+  ctx.fill();
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.clip();
+
+  const cycle = (animTime * 1.15 + phase) % 1.35;
+  const t = Math.min(1, Math.max(0, cycle / 1.1));
+  const bandW = Math.max(46, rect.width * 0.42);
+  const travel = rect.width + bandW * 2.2;
+  const bandX = rect.x - bandW * 1.1 + t * travel;
+
+  ctx.save();
+  ctx.translate(bandX, rect.y);
+  ctx.transform(1, 0, -0.34, 1, 0, 0);
+  const grad = ctx.createLinearGradient(0, 0, bandW, 0);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+  grad.addColorStop(0.5, 'rgba(255, 255, 255, 0.72)');
+  grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(-bandW * 0.4, -20, bandW * 1.6, rect.height + 40);
+  ctx.restore();
+
+  ctx.restore();
+}
+
 function drawWrappedText(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -344,7 +413,8 @@ function renderWindowBody(
   id: AppId,
   rect: Rect,
   world: DesktopWorld,
-  activeHighlight: ActiveVisualHighlight | null
+  activeHighlight: ActiveVisualHighlight | null,
+  time = 0
 ): void {
   const bodyY = rect.y + WINDOW_TITLEBAR_HEIGHT;
   const bodyH = Math.max(0, rect.height - WINDOW_TITLEBAR_HEIGHT);
@@ -952,6 +1022,8 @@ function renderWindowBody(
         }
       } else if (activeTab.pageKind === 'content') {
         // Amazing Store Page: Progressive reveal synced with green loading bar
+        const animTime =
+          time > 0 ? time : Math.max(0, bState.refreshDuration - bState.refreshTimer);
         const cardR = bState.contentCardRect;
         const adR = bState.adBannerRect;
         const leftX = cardR.width > 10 ? cardR.x : padX;
@@ -959,7 +1031,7 @@ function renderWindowBody(
         const leftW = cardR.width > 10 ? cardR.width : Math.max(80, contentW);
         const leftH = cardR.height > 10 ? cardR.height : Math.max(46, viewH - 14);
 
-        if (loadProgress >= 0.08 && leftH >= 36 && leftW >= 60) {
+        if (loadProgress >= 0.02 && leftH >= 36 && leftW >= 60) {
           ctx.save();
           ctx.beginPath();
           ctx.rect(leftX, leftY, leftW, leftH);
@@ -974,12 +1046,26 @@ function renderWindowBody(
           ctx.stroke();
 
           const isLargeLeft = leftW >= 460 && leftH >= 240;
+          const warnR = bState.warningBoxRect;
+          const hasFixedWarn = warnR.width >= 30 && warnR.height >= 16;
+          const scrollClipH = hasFixedWarn ? Math.max(20, warnR.y - leftY - 6) : leftH;
 
-          // 1. Product Boxes Grid (Brushes, Antivirus, < soon >) rendered first as backgrounds
-          for (const box of bState.productBoxes) {
-            if (loadProgress < box.revealThreshold) continue;
+          // Scrollable Product Viewport (clipped cleanly above the fixed Warning footer)
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(leftX + 1, leftY + 1, Math.max(0, leftW - 2), scrollClipH);
+          ctx.clip();
+
+          // 1. Product Boxes Column (Brushes, Antivirus, < soon >) or shimmer placeholders while loading
+          for (let boxIdx = 0; boxIdx < bState.productBoxes.length; boxIdx++) {
+            const box = bState.productBoxes[boxIdx];
             const br = box.rect;
-            if (br.y + br.height < leftY - 8 || br.y > leftY + leftH + 8) continue;
+            if (br.y + br.height < leftY - 8 || br.y > leftY + scrollClipH + 8) continue;
+
+            if (loadProgress < box.revealThreshold) {
+              drawShimmerPlaceholder(ctx, br, 7, animTime, boxIdx * 0.14);
+              continue;
+            }
 
             ctx.save();
             ctx.globalAlpha = Math.min(1, (loadProgress - box.revealThreshold) / 0.14);
@@ -993,11 +1079,6 @@ function renderWindowBody(
               ctx.lineWidth = 1.2;
               ctx.stroke();
               ctx.setLineDash([]);
-
-              ctx.fillStyle = '#64748B';
-              ctx.font = `600 ${isLargeLeft ? 13 : 10}px "JetBrains Mono", monospace`;
-              ctx.textAlign = 'center';
-              ctx.fillText('< soon >', br.x + br.width * 0.5, br.y + br.height * 0.5 + 4);
               ctx.restore();
               continue;
             }
@@ -1092,63 +1173,11 @@ function renderWindowBody(
                 );
               }
             } else if (box.kind === 'antivirus') {
-              const avPad = isLargeLeft ? 18 : 8;
-              const shieldCx = br.x + br.width - avPad - (isLargeLeft ? 42 : 12);
-              const shieldCy = br.y + (isLargeLeft ? br.height * 0.44 : avPad + 12);
-              const shieldScale = isLargeLeft ? 2.25 : 0.78;
-              ctx.save();
-              ctx.translate(shieldCx, shieldCy);
-              ctx.scale(shieldScale, shieldScale);
-              ctx.beginPath();
-              ctx.moveTo(0, -13);
-              ctx.lineTo(11, -9);
-              ctx.lineTo(10, 2);
-              ctx.quadraticCurveTo(8, 10, 0, 14);
-              ctx.quadraticCurveTo(-8, 10, -10, 2);
-              ctx.lineTo(-11, -9);
-              ctx.closePath();
-              ctx.fillStyle = bState.antivirusProtected ? '#10B981' : '#0284C7';
-              ctx.fill();
-              ctx.strokeStyle = '#FFFFFF';
-              ctx.lineWidth = 2;
-              ctx.beginPath();
-              ctx.moveTo(-4, 0.5);
-              ctx.lineTo(-1, 3.8);
-              ctx.lineTo(5, -3.5);
-              ctx.stroke();
-              ctx.restore();
-
-              ctx.fillStyle = '#0F172A';
-              ctx.font = `800 ${isLargeLeft ? 20 : 10.5}px system-ui, sans-serif`;
-              ctx.textAlign = 'left';
-              ctx.fillText('Antivirus', br.x + avPad, br.y + avPad + (isLargeLeft ? 20 : 10));
-
-              ctx.fillStyle = bState.antivirusProtected ? '#047857' : '#475569';
-              ctx.font = `500 ${isLargeLeft ? 13.5 : 8}px system-ui, sans-serif`;
-              drawWrappedText(
-                ctx,
-                bState.antivirusProtected
-                  ? isLargeLeft
-                    ? 'Real-time StickGuard shield is active and scanning files.'
-                    : 'StickGuard shield is active.'
-                  : isLargeLeft
-                    ? 'Protect desktop from harmful downloads and rogue programs.'
-                    : 'Protect desktop from harmful downloads.',
-                br.x + avPad,
-                br.y + avPad + (isLargeLeft ? 48 : 24),
-                Math.max(40, br.width - avPad * 2 - (isLargeLeft ? 96 : 24)),
-                isLargeLeft ? 18 : 11,
-                2,
-                'left'
-              );
-
-              if (isLargeLeft && br.height >= 220) {
-                const featY = br.y + avPad + 98;
-                ctx.fillStyle = '#334155';
-                ctx.font = '500 12px system-ui, sans-serif';
-                ctx.fillText('• Suspicious ad payload inspection', br.x + avPad, featY);
-                ctx.fillText('• Instant executable quarantine', br.x + avPad, featY + 20);
-              }
+              const avPad = isLargeLeft ? 18 : 10;
+              const shieldCx = br.x + br.width - avPad - (isLargeLeft ? 42 : 18);
+              const shieldCy = br.y + (isLargeLeft ? br.height * 0.44 : avPad + 16);
+              const shieldScale = isLargeLeft ? 2.25 : 1.05;
+              drawAntivirusShieldIcon(ctx, shieldCx, shieldCy, shieldScale, bState.antivirusProtected);
 
               if (box.buttonRect) {
                 const btnR = box.buttonRect;
@@ -1181,7 +1210,7 @@ function renderWindowBody(
           // 2. Progressive text rendering ON TOP of product box backgrounds (synced with invisible walkable lines)
           for (const entry of bState.contentTextLines) {
             if (loadProgress < entry.revealThreshold) continue;
-            if (entry.baselineY < leftY - 12 || entry.baselineY > leftY + leftH + 24) continue;
+            if (entry.baselineY < leftY - 12 || entry.baselineY > leftY + scrollClipH + 16) continue;
             ctx.save();
             ctx.globalAlpha = Math.min(1, (loadProgress - entry.revealThreshold) / 0.14);
             ctx.fillStyle = entry.color;
@@ -1190,6 +1219,9 @@ function renderWindowBody(
             const measuredW = ctx.measureText(entry.text).width;
             if (measuredW > 4) {
               entry.width = measuredW;
+            }
+            if (entry.centeredAtX !== undefined) {
+              entry.x = entry.centeredAtX - entry.width * 0.5;
             }
             ctx.fillText(entry.text, entry.x, entry.baselineY);
             if (entry.subNote) {
@@ -1211,7 +1243,7 @@ function renderWindowBody(
             brushR.width > 8 &&
             brushR.height > 8 &&
             brushR.y + brushR.height >= leftY &&
-            brushR.y <= leftY + leftH
+            brushR.y <= leftY + scrollClipH
           ) {
             ctx.save();
             ctx.globalAlpha = Math.min(1, (loadProgress - 0.22) / 0.14);
@@ -1227,94 +1259,102 @@ function renderWindowBody(
             ctx.restore();
           }
 
-          // 4. Clean restyled "Warning" box (standable top & bottom, zero extra highlights or shadows)
-          const warnR = bState.warningBoxRect;
-          if (
-            loadProgress >= 0.68 &&
-            warnR.width > 30 &&
-            warnR.height > 16 &&
-            warnR.y + warnR.height >= leftY - 4 &&
-            warnR.y <= leftY + leftH + 4
-          ) {
-            ctx.save();
-            ctx.globalAlpha = Math.min(1, (loadProgress - 0.68) / 0.16);
-            roundedRectPath(ctx, warnR.x, warnR.y, warnR.width, warnR.height, 6);
-            ctx.fillStyle = '#FFF5F5';
-            ctx.fill();
-            ctx.strokeStyle = '#DC2626';
-            ctx.lineWidth = isLargeLeft ? 1.9 : 1.5;
-            ctx.stroke();
+          ctx.restore();
 
-            const triScale = isLargeLeft ? 1.35 : 0.95;
-            const triX = warnR.x + Math.round(16 * triScale);
-            const triY =
-              warnR.y + (warnR.height >= 64 ? 22 : warnR.height >= 38 ? 13 : warnR.height * 0.5);
-            ctx.save();
-            ctx.translate(triX, triY);
-            ctx.scale(triScale, triScale);
-            ctx.beginPath();
-            ctx.moveTo(0, -6);
-            ctx.lineTo(6.5, 5);
-            ctx.lineTo(-6.5, 5);
-            ctx.closePath();
-            ctx.fillStyle = '#DC2626';
-            ctx.fill();
+          // 4. Clean fixed-footer "Warning" box (pinned at lower area, shimmer while loading)
+          if (hasFixedWarn) {
             ctx.fillStyle = '#FFFFFF';
-            ctx.font = '800 8.5px system-ui, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.fillText('!', 0, 3.8);
-            ctx.restore();
-
-            ctx.fillStyle = '#B91C1C';
-            const warnHeadSize = isLargeLeft ? 14.5 : 10.5;
-            ctx.font = `800 ${warnHeadSize}px system-ui, sans-serif`;
-            ctx.textAlign = 'left';
-            ctx.fillText(
-              'Warning',
-              warnR.x + Math.round(28 * triScale),
-              triY + Math.round(3.8 * triScale)
+            ctx.fillRect(
+              leftX + 1,
+              warnR.y - 6,
+              Math.max(0, leftW - 2),
+              Math.max(0, leftY + leftH - warnR.y + 5)
             );
-
-            if (warnR.height >= 38) {
-              ctx.fillStyle = '#7F1D1D';
-              const warnBodySize = isLargeLeft ? 12 : 8.5;
-              ctx.font = `500 ${warnBodySize}px system-ui, sans-serif`;
-              drawWrappedText(
-                ctx,
-                'Suspicious ad detected: unverified downloads may contain harmful programs.',
-                warnR.x + (isLargeLeft ? 16 : 10),
-                triY + (isLargeLeft ? 24 : 15),
-                Math.max(40, warnR.width - 28),
-                warnBodySize + 4,
-                2,
-                'left'
-              );
+            if (loadProgress < 0.68) {
+              drawShimmerPlaceholder(ctx, warnR, 6, animTime, 0.42);
             } else {
-              ctx.fillStyle = '#7F1D1D';
-              ctx.font = '500 8.5px system-ui, sans-serif';
-              ctx.fillText('Suspicious download!', warnR.x + 76, triY + 3);
+              ctx.save();
+              ctx.globalAlpha = Math.min(1, (loadProgress - 0.68) / 0.16);
+              roundedRectPath(ctx, warnR.x, warnR.y, warnR.width, warnR.height, 6);
+              ctx.fillStyle = '#FFF5F5';
+              ctx.fill();
+              ctx.strokeStyle = '#DC2626';
+              ctx.lineWidth = isLargeLeft ? 1.9 : 1.5;
+              ctx.stroke();
+
+              const triScale = isLargeLeft ? 1.35 : 0.95;
+              const triX = warnR.x + Math.round(16 * triScale);
+              const triY =
+                warnR.y + (warnR.height >= 64 ? 22 : warnR.height >= 38 ? 13 : warnR.height * 0.5);
+              ctx.save();
+              ctx.translate(triX, triY);
+              ctx.scale(triScale, triScale);
+              ctx.beginPath();
+              ctx.moveTo(0, -6);
+              ctx.lineTo(6.5, 5);
+              ctx.lineTo(-6.5, 5);
+              ctx.closePath();
+              ctx.fillStyle = '#DC2626';
+              ctx.fill();
+              ctx.fillStyle = '#FFFFFF';
+              ctx.font = '800 8.5px system-ui, sans-serif';
+              ctx.textAlign = 'center';
+              ctx.fillText('!', 0, 3.8);
+              ctx.restore();
+
+              ctx.fillStyle = '#B91C1C';
+              const warnHeadSize = isLargeLeft ? 14.5 : 10.5;
+              ctx.font = `800 ${warnHeadSize}px system-ui, sans-serif`;
+              ctx.textAlign = 'left';
+              ctx.fillText(
+                'Warning',
+                warnR.x + Math.round(28 * triScale),
+                triY + Math.round(3.8 * triScale)
+              );
+
+              if (warnR.height >= 38) {
+                ctx.fillStyle = '#7F1D1D';
+                const warnBodySize = isLargeLeft ? 12 : 8.5;
+                ctx.font = `500 ${warnBodySize}px system-ui, sans-serif`;
+                drawWrappedText(
+                  ctx,
+                  'Suspicious ad detected: unverified downloads may contain harmful programs.',
+                  warnR.x + (isLargeLeft ? 16 : 10),
+                  triY + (isLargeLeft ? 24 : 15),
+                  Math.max(40, warnR.width - 28),
+                  warnBodySize + 4,
+                  2,
+                  'left'
+                );
+              } else {
+                ctx.fillStyle = '#7F1D1D';
+                ctx.font = '500 8.5px system-ui, sans-serif';
+                ctx.fillText('Suspicious download!', warnR.x + 76, triY + 3);
+              }
+              ctx.restore();
             }
-            ctx.restore();
           }
 
           ctx.restore();
         }
 
-        // Right Tall Sidebar Ad Box (NO "icon" header bar, distinct dark indigo bg, Superfigure + details)
+        // Right Tall Sidebar Ad Box (shimmer until reveal threshold, then cosmic Superfigure ad)
         if (
-          loadProgress >= 0.78 &&
           adR.width > 30 &&
           adR.height > 20 &&
           adR.y + adR.height <= rect.y + rect.height - 4
         ) {
-          const isAdHL = isBrowserHL && activeHighlight?.kind === 'browserAd';
-          const isPressed = bState.adPressTimer > 0;
-          const pressOffsetY = isPressed ? 2 : 0;
-          const ax = adR.x;
-          const ay = adR.y + pressOffsetY;
+          if (loadProgress < 0.78) {
+            drawShimmerPlaceholder(ctx, adR, 7, animTime, 0.55);
+          } else {
+            const isAdHL = isBrowserHL && activeHighlight?.kind === 'browserAd';
+            const isPressed = bState.adPressTimer > 0;
+            const pressOffsetY = isPressed ? 2 : 0;
+            const ax = adR.x;
+            const ay = adR.y + pressOffsetY;
 
-          ctx.save();
-          ctx.globalAlpha = Math.min(1, (loadProgress - 0.78) / 0.16);
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, (loadProgress - 0.78) / 0.16);
 
           if (!isPressed) {
             ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
@@ -1352,7 +1392,7 @@ function renderWindowBody(
           const botPad = isLargeAd ? 14 : 6;
           const innerH = Math.max(24, adR.height - topPad - botPad);
           const headFontSize = isLargeAd ? 20 : adR.height >= 140 ? 11.5 : 9.5;
-          const ctaH = isLargeAd ? 38 : adR.height >= 135 ? 24 : 18;
+          const ctaH = isLargeAd ? 38 : adR.height >= 135 ? 22 : 17;
           const detailSize = isLargeAd ? 12.5 : 8;
           const hasDetails = adR.height >= 130;
           const detailsH = hasDetails ? (isLargeAd ? 84 : 34) : 0;
@@ -1518,14 +1558,14 @@ function renderWindowBody(
 
           // 4. Persuasive details BELOW button
           if (hasDetails) {
-            const detailStartY = ctaY + ctaH + (isLargeAd ? 16 : 11);
+            const detailStartY = ctaY + ctaH + (isLargeAd ? 16 : 9);
             ctx.fillStyle = '#C7D2FE';
             ctx.font = `500 ${detailSize}px system-ui, sans-serif`;
             drawWrappedText(
               ctx,
               isLargeAd
                 ? 'Unlock max powers, laser vision, infinite energy & everything you ever dreamed of!'
-                : 'Unlock max powers, laser abilities & everything you dream of!',
+                : 'Unlock max powers, laser abilities & infinite energy!',
               ax + adR.width * 0.5,
               detailStartY,
               Math.max(40, adR.width - (isLargeAd ? 24 : 14)),
@@ -1535,8 +1575,9 @@ function renderWindowBody(
             );
           }
 
-          ctx.restore();
-          ctx.restore();
+            ctx.restore();
+            ctx.restore();
+          }
         }
 
         // Far-Right Vertical Scrollbar with Up/Down buttons and proportional draggable thumb
@@ -1563,10 +1604,16 @@ function renderWindowBody(
 
           // Top Up button (▲)
           const upR = sb.upButtonRect;
+          const isUpHL = isBrowserHL && activeHighlight?.kind === 'browserScrollUp';
           roundedRectPath(ctx, upR.x, upR.y, upR.width, upR.height, 3);
-          ctx.fillStyle = sb.heldButton === 'up' ? '#94A3B8' : '#E2E8F0';
+          ctx.fillStyle = sb.heldButton === 'up' ? '#94A3B8' : isUpHL ? '#DBEAFE' : '#E2E8F0';
           ctx.fill();
-          ctx.fillStyle = sb.heldButton === 'up' ? '#0F172A' : '#475569';
+          if (isUpHL) {
+            ctx.strokeStyle = '#38BDF8';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+          }
+          ctx.fillStyle = sb.heldButton === 'up' ? '#0F172A' : isUpHL ? '#0284C7' : '#475569';
           ctx.beginPath();
           ctx.moveTo(upR.x + upR.width * 0.5, upR.y + upR.height * 0.3);
           ctx.lineTo(upR.x + upR.width * 0.76, upR.y + upR.height * 0.7);
@@ -1584,16 +1631,22 @@ function renderWindowBody(
               sb.thumbRect.height,
               4
             );
-            ctx.fillStyle = sb.draggingThumb ? '#475569' : '#94A3B8';
+            ctx.fillStyle = sb.draggingThumb ? '#475569' : '#64748B';
             ctx.fill();
           }
 
           // Bottom Down button (▼)
           const dnR = sb.downButtonRect;
+          const isDnHL = isBrowserHL && activeHighlight?.kind === 'browserScrollDown';
           roundedRectPath(ctx, dnR.x, dnR.y, dnR.width, dnR.height, 3);
-          ctx.fillStyle = sb.heldButton === 'down' ? '#94A3B8' : '#E2E8F0';
+          ctx.fillStyle = sb.heldButton === 'down' ? '#94A3B8' : isDnHL ? '#DBEAFE' : '#E2E8F0';
           ctx.fill();
-          ctx.fillStyle = sb.heldButton === 'down' ? '#0F172A' : '#475569';
+          if (isDnHL) {
+            ctx.strokeStyle = '#38BDF8';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+          }
+          ctx.fillStyle = sb.heldButton === 'down' ? '#0F172A' : isDnHL ? '#0284C7' : '#475569';
           ctx.beginPath();
           ctx.moveTo(dnR.x + dnR.width * 0.5, dnR.y + dnR.height * 0.7);
           ctx.lineTo(dnR.x + dnR.width * 0.76, dnR.y + dnR.height * 0.3);
@@ -1765,6 +1818,48 @@ function renderWindowBody(
           ctx.fill();
           ctx.restore();
         }
+      } else if ((bState.downloadNoticeTimer ?? 0) > 0 && dlR.width > 8) {
+        const noticeAlpha = Math.min(1, (bState.downloadNoticeTimer ?? 0) / 0.35);
+        const popW = Math.min(184, Math.max(136, rect.width * 0.34));
+        const popH = 42;
+        const popX = Math.max(
+          rect.x + 8,
+          Math.min(rect.x + rect.width - popW - 10, dlR.x + dlR.width - popW + 22)
+        );
+        const popY = dlR.y + dlR.height + 6;
+        if (popY + popH < rect.y + rect.height - 4) {
+          ctx.save();
+          ctx.globalAlpha = noticeAlpha;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+          roundedRectPath(ctx, popX + 1, popY + 3, popW, popH, 7);
+          ctx.fill();
+
+          roundedRectPath(ctx, popX, popY, popW, popH, 7);
+          ctx.fillStyle = '#0F172A';
+          ctx.fill();
+          ctx.strokeStyle = '#F59E0B';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+
+          ctx.fillStyle = '#F59E0B';
+          ctx.beginPath();
+          ctx.arc(popX + 12, popY + 13.5, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#0F172A';
+          ctx.font = '800 7.5px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('!', popX + 12, popY + 16);
+
+          ctx.fillStyle = '#FEF3C7';
+          ctx.font = '700 9.5px system-ui, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(bState.downloadNoticeText || 'Already downloaded', popX + 22, popY + 16.5);
+
+          ctx.fillStyle = '#94A3B8';
+          ctx.font = '500 8.5px "JetBrains Mono", monospace';
+          ctx.fillText(bState.downloadItemLabel || 'patch_pack.exe', popX + 10, popY + 31);
+          ctx.restore();
+        }
       }
     }
   } else {
@@ -1795,7 +1890,8 @@ export function renderWindowsLayered(
   ctx: CanvasRenderingContext2D,
   world: DesktopWorld,
   player: Stickman,
-  drawInsideActors: (appId: AppId) => void
+  drawInsideActors: (appId: AppId) => void,
+  time = 0
 ): void {
   const activeHighlight = getActiveVisualHighlight(world, player);
 
@@ -1816,7 +1912,7 @@ export function renderWindowsLayered(
     ctx.fillStyle = '#F8FAFC';
     ctx.fill();
 
-    renderWindowBody(ctx, app.id, r, world, activeHighlight);
+    renderWindowBody(ctx, app.id, r, world, activeHighlight, time);
 
     // Subtle inner-floor walkable sill highlight
     ctx.fillStyle = app.id === 'terminal' ? 'rgba(52, 211, 153, 0.28)' : 'rgba(148, 163, 184, 0.45)';
@@ -2182,13 +2278,12 @@ export function renderTaskbar(
   const activeTrayRects = [
     cpuRect,
     tempRect,
-    shieldRect,
+    ...(world.systemMetrics.antivirusActive && shieldRect.width > 12 ? [shieldRect] : []),
     wifiRect,
     langRect,
-    dateRect,
   ].filter((rect) => rect.width > 12);
 
-  // Simple '|' separators between adjacent tray icons (and before the clock)
+  // Simple '|' separators between adjacent tray icons (and before the Date/Time block)
   ctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
   ctx.font = '400 13px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
@@ -2199,8 +2294,9 @@ export function renderTaskbar(
     const sepX = (a.x + a.width + b.x) * 0.5;
     ctx.fillText('|', sepX, pipeY);
   }
-  if (dateRect.width > 12) {
-    ctx.fillText('|', dateRect.x + dateRect.width + (world.width < 640 ? 3.5 : 5), pipeY);
+  if (dateRect.width > 12 && langRect.width > 12) {
+    const sepX = (langRect.x + langRect.width + dateRect.x) * 0.5;
+    ctx.fillText('|', sepX, pipeY);
   }
 
   if (cpuRect.width > 12) {
@@ -2285,72 +2381,47 @@ export function renderTaskbar(
     }
   }
 
-  // Antivirus Shield Icon (no surrounding box)
-  if (shieldRect.width > 12) {
-    const avOn = world.systemMetrics.antivirusActive;
-    const avColor = avOn ? '#34D399' : '#EF4444';
-
-    const sx = shieldRect.x + shieldRect.width * 0.5;
-    const sy = shieldRect.y + shieldRect.height * 0.5;
-    ctx.beginPath();
-    ctx.moveTo(sx, sy - 7.5);
-    ctx.lineTo(sx + 6.5, sy - 5);
-    ctx.lineTo(sx + 5.5, sy + 1.5);
-    ctx.quadraticCurveTo(sx + 4, sy + 6, sx, sy + 8);
-    ctx.quadraticCurveTo(sx - 4, sy + 6, sx - 5.5, sy + 1.5);
-    ctx.lineTo(sx - 6.5, sy - 5);
-    ctx.closePath();
-    ctx.fillStyle = avOn ? 'rgba(52, 211, 153, 0.16)' : 'rgba(239, 68, 68, 0.18)';
-    ctx.fill();
-    ctx.strokeStyle = avColor;
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-
-    ctx.strokeStyle = avColor;
-    ctx.lineWidth = 1.5;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    if (avOn) {
-      ctx.moveTo(sx - 2.6, sy + 0.2);
-      ctx.lineTo(sx - 0.5, sy + 2.5);
-      ctx.lineTo(sx + 3.2, sy - 2.2);
-    } else {
-      ctx.moveTo(sx, sy - 2.8);
-      ctx.lineTo(sx, sy + 1.2);
-      ctx.moveTo(sx, sy + 3.4);
-      ctx.lineTo(sx, sy + 3.8);
-    }
-    ctx.stroke();
+  // Antivirus Shield Icon (only appears after Antivirus installation, styled cleanly to match Browser Antivirus icon)
+  if (world.systemMetrics.antivirusActive && shieldRect.width > 12) {
+    drawAntivirusShieldIcon(
+      ctx,
+      shieldRect.x + shieldRect.width * 0.5,
+      shieldRect.y + shieldRect.height * 0.5,
+      0.72,
+      true
+    );
   }
 
-  // Wi-Fi Signal Icon (no surrounding box)
+  // Clean Modern Wi-Fi Signal Icon (no surrounding box)
   if (wifiRect.width > 12) {
     const wifiOn = world.systemMetrics.wifiConnected;
     const wifiColor = wifiOn ? '#38BDF8' : '#64748B';
 
     const wx = wifiRect.x + wifiRect.width * 0.5;
-    const wy = wifiRect.y + wifiRect.height * 0.5 + 5;
+    const wy = wifiRect.y + wifiRect.height * 0.5 + 5.5;
+    ctx.save();
     ctx.strokeStyle = wifiColor;
     ctx.lineCap = 'round';
-    ctx.lineWidth = 1.5;
-    for (const r of [4.2, 7.6, 11]) {
+    ctx.lineWidth = 1.85;
+    for (const r of [4.5, 7.6, 10.7]) {
       ctx.beginPath();
-      ctx.arc(wx, wy, r, -Math.PI * 0.78, -Math.PI * 0.22);
+      ctx.arc(wx, wy, r, -Math.PI * 0.76, -Math.PI * 0.24);
       ctx.stroke();
     }
     ctx.fillStyle = wifiColor;
     ctx.beginPath();
-    ctx.arc(wx, wy, 1.6, 0, Math.PI * 2);
+    ctx.arc(wx, wy, 1.9, 0, Math.PI * 2);
     ctx.fill();
 
     if (!wifiOn) {
       ctx.strokeStyle = '#EF4444';
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.75;
       ctx.beginPath();
-      ctx.moveTo(wx - 6, wy - 9);
-      ctx.lineTo(wx + 6, wy + 1);
+      ctx.moveTo(wx - 6.5, wy - 9.5);
+      ctx.lineTo(wx + 6.5, wy + 1);
       ctx.stroke();
     }
+    ctx.restore();
   }
 
   // Language Indicator (no surrounding box)
@@ -2365,54 +2436,26 @@ export function renderTaskbar(
     );
   }
 
-  // Right System Tray Clock & Date Icon (no surrounding tray box)
+  // Cleanly Aligned & Grouped System Tray Clock & Date Cluster
   const now = new Date();
-  if (dateRect.width > 12) {
-    const mmStr = String(now.getMonth() + 1).padStart(2, '0');
-    const ddStr = String(now.getDate()).padStart(2, '0');
-    const dateTxt = world.systemMetrics.dateLabel ?? `${mmStr}/${ddStr}`;
-
-    if (dateRect.width >= 44) {
-      // Minimal calendar glyph + MM/DD
-      const calX = dateRect.x + 1;
-      const calY = dateRect.y + dateRect.height * 0.5 - 5;
-      ctx.strokeStyle = '#94A3B8';
-      ctx.lineWidth = 1.2;
-      ctx.strokeRect(calX, calY, 10, 10);
-      ctx.fillStyle = '#38BDF8';
-      ctx.fillRect(calX, calY, 10, 3);
-
-      ctx.fillStyle = '#E2E8F0';
-      ctx.font = '600 10px "JetBrains Mono", monospace';
-      ctx.textAlign = 'right';
-      ctx.fillText(dateTxt, dateRect.x + dateRect.width - 1, dateRect.y + dateRect.height * 0.5 + 3.5);
-    } else {
-      // Compact calendar glyph with day number inside
-      const calX = dateRect.x + (dateRect.width - 15) * 0.5;
-      const calY = dateRect.y + (dateRect.height - 15) * 0.5;
-      ctx.strokeStyle = '#94A3B8';
-      ctx.lineWidth = 1.2;
-      ctx.strokeRect(calX, calY, 15, 15);
-      ctx.fillStyle = '#38BDF8';
-      ctx.fillRect(calX, calY, 15, 3.5);
-      ctx.fillStyle = '#E2E8F0';
-      ctx.font = '700 8px "JetBrains Mono", monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(ddStr, calX + 7.5, calY + 12.5);
-    }
-  }
-
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
-  ctx.fillStyle = '#CBD5E1';
-  ctx.font = '600 12px "JetBrains Mono", monospace';
-  ctx.textAlign = 'right';
-  ctx.fillText(`${hh}:${mm}`, world.width - 14, barY + 25);
+  const mmStr = String(now.getMonth() + 1).padStart(2, '0');
+  const ddStr = String(now.getDate()).padStart(2, '0');
+  const dateTxt = world.systemMetrics.dateLabel ?? `${mmStr}/${ddStr}`;
+  const clockCenterX =
+    dateRect.width > 12 ? dateRect.x + dateRect.width * 0.5 : world.width - 34;
 
-  if (world.width > 560) {
-    ctx.fillStyle = '#64748B';
-    ctx.font = '500 11px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText('StickOS', world.width - 14, barY + 41);
+  ctx.fillStyle = '#F1F5F9';
+  ctx.font = '600 11.5px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(`${hh}:${mm}`, clockCenterX, barY + 22);
+
+  if (dateRect.width > 12) {
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '500 9.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(dateTxt, clockCenterX, barY + 37);
   }
 
   ctx.restore();

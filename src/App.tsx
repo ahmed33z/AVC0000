@@ -304,23 +304,6 @@ export default function App() {
     [toWorldPoint]
   );
 
-  const handleCanvasMouseMove = useCallback(
-    (e: React.MouseEvent<HTMLCanvasElement>) => {
-      if (phaseRef.current !== 'playing' || isSettingsOpenRef.current) return;
-      const rt = runtimeRef.current;
-      if (!rt) return;
-      const pt = toWorldPoint(e.clientX, e.clientY);
-      if (!pt) return;
-      if (rt.sim.world.browser.scrollbar.draggingThumb) {
-        moveBrowserScrollbarDrag(rt.sim.world, pt.y);
-      }
-      if (!rt.sim.world.contextMenu.isOpen) return;
-      if (rt.sim.cursor.mode === 'binMenuNavigate') return;
-      updateContextMenuHover(rt.sim.world, pt.x, pt.y);
-    },
-    [toWorldPoint]
-  );
-
   const handleCanvasWheel = useCallback(
     (e: React.WheelEvent<HTMLCanvasElement>) => {
       if (phaseRef.current !== 'playing' || isSettingsOpenRef.current) return;
@@ -343,9 +326,15 @@ export default function App() {
     [toWorldPoint]
   );
 
-  const handleCanvasMouseDown = useCallback(
-    (e: React.MouseEvent<HTMLCanvasElement>) => {
-      if (e.button !== 0 || phaseRef.current !== 'playing' || isSettingsOpenRef.current) return;
+  const handleCanvasPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (
+        (e.pointerType === 'mouse' && e.button !== 0) ||
+        phaseRef.current !== 'playing' ||
+        isSettingsOpenRef.current
+      ) {
+        return;
+      }
       const rt = runtimeRef.current;
       if (!rt) return;
       const pt = toWorldPoint(e.clientX, e.clientY);
@@ -640,16 +629,32 @@ export default function App() {
       }
     };
 
-    const onMouseUp = () => {
+    const onPointerMove = (e: PointerEvent) => {
+      if (phaseRef.current !== 'playing' || isSettingsOpenRef.current) return;
       const rt = runtimeRef.current;
-      if (rt) {
+      if (!rt) return;
+      const pt = toWorldPoint(e.clientX, e.clientY);
+      if (!pt) return;
+      if (rt.sim.world.browser.scrollbar.draggingThumb) {
+        moveBrowserScrollbarDrag(rt.sim.world, pt.y);
+      }
+      if (!rt.sim.world.contextMenu.isOpen) return;
+      if (rt.sim.cursor.mode === 'binMenuNavigate') return;
+      updateContextMenuHover(rt.sim.world, pt.x, pt.y);
+    };
+
+    const onPointerUp = () => {
+      const rt = runtimeRef.current;
+      if (rt && rt.sim.world.browser.scrollbar.holdSource !== 'stickman') {
         endBrowserScrollbarPress(rt.sim.world);
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
     window.addEventListener('blur', onBlur);
     document.addEventListener('visibilitychange', onBlur);
 
@@ -690,7 +695,7 @@ export default function App() {
         }
       }
 
-      const shouldRender = phaseRef.current !== 'paused' || !rt.pausedRendered || sim.trauma > 0;
+      const shouldRender = phaseRef.current !== 'paused' || !rt.pausedRendered;
       if (shouldRender) {
         if (phaseRef.current === 'paused') {
           rt.pausedRendered = true;
@@ -735,7 +740,7 @@ export default function App() {
           renderDrawnCreatures(ctx, sim.creatures, (c) => c.insideWindowId === appId);
           renderDroppedSwords(ctx, sim.cursor, focusActor, (sw) => sw.insideWindowId === appId);
           renderSecretBrush(ctx, sim.world, (b) => b.insideWindowId === appId);
-        });
+        }, sim.elapsed);
         renderDrawnCreatures(ctx, sim.creatures, (c) => !c.insideWindowId);
         renderSecretBrush(ctx, sim.world, (b) => !b.insideWindowId);
         renderVirusEntity(ctx, sim.world, sim.elapsed);
@@ -786,7 +791,9 @@ export default function App() {
       ro.disconnect();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onBlur);
     };
@@ -798,6 +805,7 @@ export default function App() {
     handleToggleMute,
     startGame,
     syncBodyState,
+    toWorldPoint,
     togglePause,
   ]);
 
@@ -807,10 +815,9 @@ export default function App() {
         ref={canvasRef}
         data-testid="game-canvas"
         onContextMenu={handleCanvasContextMenu}
-        onMouseMove={handleCanvasMouseMove}
-        onMouseDown={handleCanvasMouseDown}
+        onPointerDown={handleCanvasPointerDown}
         onWheel={handleCanvasWheel}
-        className="block h-full w-full"
+        className="block h-full w-full touch-none"
       />
 
       {hud.phase === 'title' && !isCustomizingTouchLayout && (

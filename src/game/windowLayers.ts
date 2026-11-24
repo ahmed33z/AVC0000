@@ -12,6 +12,8 @@ export function isInPagePlatformKind(kind?: WindowSurfaceKind | null): boolean {
   return (
     kind === 'shortcutTop' ||
     kind === 'shortcutBottom' ||
+    kind === 'productBoxTop' ||
+    kind === 'productBoxBottom' ||
     kind === 'warningTop' ||
     kind === 'warningBottom' ||
     kind === 'adTop' ||
@@ -187,11 +189,15 @@ export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[]
         ? Math.min(maxVisibleY, cardR.y + cardR.height - 2)
         : maxVisibleY;
 
-    // 1. Invisible walkable underlines positioned directly beneath page text characters
+    const wr = world.browser.warningBoxRect;
+    const hasFixedWarn = wr.width >= 30 && wr.height >= 16;
+    const scrollClipMaxY = hasFixedWarn ? Math.min(cardMaxY, wr.y - 4) : cardMaxY;
+
+    // 1. Invisible walkable underlines positioned directly beneath page text characters across all boxes
     world.browser.contentTextLines.forEach((entry, idx) => {
       if (loadProgress < entry.revealThreshold) return;
       if (entry.width < 10) return;
-      if (entry.lineY < cardMinY || entry.lineY > cardMaxY) return;
+      if (entry.lineY < cardMinY || entry.lineY > scrollClipMaxY) return;
       const minX = entry.x;
       const maxX = Math.max(minX + 8, entry.x + entry.width);
       surfaces.push({
@@ -211,9 +217,42 @@ export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[]
       });
     });
 
-    // 2. Warning box top & bottom standable surfaces (mirrors <New shortcut > behavior, clipped to card bounds)
-    const wr = world.browser.warningBoxRect;
-    if (loadProgress >= 0.68 && wr.width >= 30 && wr.height >= 16) {
+    // 1b. Product boxes (brushes, antivirus, < soon >): standable on top AND inner bottom surface
+    for (const box of world.browser.productBoxes) {
+      if (loadProgress < box.revealThreshold) continue;
+      const brBox = box.rect;
+      if (brBox.width < 30 || brBox.height < 16) continue;
+      const minX = brBox.x + 2;
+      const maxX = Math.max(minX + 4, brBox.x + brBox.width - 2);
+      if (brBox.y >= cardMinY - 2 && brBox.y <= scrollClipMaxY) {
+        surfaces.push({
+          appId: 'browser',
+          kind: 'productBoxTop',
+          surfaceKey: `box:${box.id}:top`,
+          surfaceY: brBox.y,
+          hangY: brBox.y,
+          rect: brBox,
+          minX,
+          maxX,
+        });
+      }
+      const bottomY = brBox.y + brBox.height;
+      if (bottomY >= cardMinY && bottomY <= scrollClipMaxY + 2) {
+        surfaces.push({
+          appId: 'browser',
+          kind: 'productBoxBottom',
+          surfaceKey: `box:${box.id}:bottom`,
+          surfaceY: bottomY,
+          hangY: bottomY,
+          rect: brBox,
+          minX,
+          maxX,
+        });
+      }
+    }
+
+    // 2. Fixed footer Warning box top & bottom standable surfaces
+    if (loadProgress >= 0.68 && hasFixedWarn) {
       const minX = wr.x + 2;
       const maxX = Math.max(minX + 4, wr.x + wr.width - 2);
       if (wr.y >= cardMinY - 2 && wr.y <= cardMaxY) {

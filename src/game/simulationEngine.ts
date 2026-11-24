@@ -13,7 +13,9 @@ import {
 } from './cursorAi';
 import {
   createDesktopWorld,
+  endBrowserScrollbarPress,
   executeInteractTarget,
+  getActiveBrowserTab,
   isPointOccludedByFrontWindow,
   stepDesktopWorld,
   stepSystemMetrics,
@@ -619,6 +621,37 @@ export function stepFixedSimulationTick(
     }
   } else if (interactRes.toggledStartMenu || interactRes.browserInteracted) {
     sounds.push('startToggle');
+  }
+
+  const sb = sim.world.browser.scrollbar;
+  if (sb.heldButton && sb.holdSource === 'stickman') {
+    const browserApp = sim.world.apps.find((a) => a.id === 'browser');
+    const activeTab = getActiveBrowserTab(sim.world);
+    const heldRect = sb.heldButton === 'up' ? sb.upButtonRect : sb.downButtonRect;
+    const btnCx = heldRect.x + heldRect.width * 0.5;
+    const btnCy = heldRect.y + heldRect.height * 0.5;
+    const p = activeStickman.points;
+    const minDist = Math.min(
+      Math.hypot(p.pelvis.x - btnCx, p.pelvis.y - btnCy),
+      Math.hypot(p.lHand.x - btnCx, p.lHand.y - btnCy),
+      Math.hypot(p.rHand.x - btnCx, p.rHand.y - btnCy),
+      Math.hypot(p.lFoot.x - btnCx, p.lFoot.y - btnCy),
+      Math.hypot(p.rFoot.x - btnCx, p.rFoot.y - btnCy),
+      Math.hypot(p.chest.x - btnCx, p.chest.y - btnCy)
+    );
+    if (
+      !resolved.intent.interactHeld ||
+      activeStickman.hurtTimer > 0 ||
+      activeStickman.cursorGrabbed ||
+      activeStickman.eliminated ||
+      !browserApp ||
+      browserApp.status !== 'open' ||
+      activeTab.pageKind !== 'content' ||
+      heldRect.width <= 4 ||
+      minDist > 60
+    ) {
+      endBrowserScrollbarPress(sim.world);
+    }
   }
 
   for (const st of [sim.player, sim.redPlayer, sim.partner]) {

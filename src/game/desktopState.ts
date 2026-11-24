@@ -94,6 +94,8 @@ export function createDefaultBrowserState(): BrowserWindowState {
     adDownloadActive: false,
     adDownloadProgress: 0,
     adDownloadComplete: false,
+    downloadNoticeText: '',
+    downloadNoticeTimer: 0,
     downloadSource: null,
     antivirusProtected: false,
     brushPackDownloaded: false,
@@ -303,13 +305,13 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       temperatureC: 42,
       wifiConnected: true,
       languageCode: 'EN',
-      antivirusActive: true,
+      antivirusActive: false,
       cpuIconRect: { x: 0, y: 0, width: 56, height: 32 },
       tempIconRect: { x: 0, y: 0, width: 58, height: 32 },
       wifiIconRect: { x: 0, y: 0, width: 28, height: 32 },
       dateIconRect: { x: 0, y: 0, width: 54, height: 32 },
       languageIconRect: { x: 0, y: 0, width: 30, height: 32 },
-      shieldIconRect: { x: 0, y: 0, width: 28, height: 32 },
+      shieldIconRect: { x: 0, y: 0, width: 0, height: 32 },
     },
     contextMenu: {
       isOpen: false,
@@ -470,6 +472,40 @@ function updateStartMenuCurrentRect(world: DesktopWorld): void {
   }));
 }
 
+export function layoutSystemTray(world: DesktopWorld): void {
+  const width = world.width;
+  const height = world.height;
+  const barY = height - world.taskbarHeight;
+  const compact = width < 640;
+
+  // Bottom-right taskbar system tray icons: CPU | Temp | (Antivirus Shield if installed) | Wi-Fi | Lang | Date+Time
+  const iconH = compact ? 30 : 34;
+  const iconY = barY + (world.taskbarHeight - iconH) * 0.5;
+  const trayGap = compact ? 7 : 11;
+  const dateGap = compact ? 9 : 13;
+  const dateW = compact ? 38 : 48;
+  const langW = compact ? 22 : 24;
+  const wifiW = compact ? 20 : 22;
+  const showShield = world.systemMetrics.antivirusActive;
+  const shieldW = showShield ? (compact ? 20 : 22) : 0;
+  const tempW = compact ? 20 : 22;
+  const cpuW = compact ? 22 : 24;
+
+  const dateX = width - 14 - dateW;
+  const langX = dateX - langW - dateGap;
+  const wifiX = langX - wifiW - trayGap;
+  const shieldX = showShield ? wifiX - shieldW - trayGap : wifiX;
+  const tempX = (showShield ? shieldX : wifiX) - tempW - trayGap;
+  const cpuX = tempX - cpuW - trayGap;
+
+  world.systemMetrics.dateIconRect = { x: dateX, y: iconY, width: dateW, height: iconH };
+  world.systemMetrics.languageIconRect = { x: langX, y: iconY, width: langW, height: iconH };
+  world.systemMetrics.wifiIconRect = { x: wifiX, y: iconY, width: wifiW, height: iconH };
+  world.systemMetrics.shieldIconRect = { x: shieldX, y: iconY, width: shieldW, height: iconH };
+  world.systemMetrics.tempIconRect = { x: tempX, y: iconY, width: tempW, height: iconH };
+  world.systemMetrics.cpuIconRect = { x: cpuX, y: iconY, width: cpuW, height: iconH };
+}
+
 export function layoutDesktopWorld(world: DesktopWorld, width: number, height: number): void {
   world.width = width;
   world.height = height;
@@ -486,33 +522,9 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
     height: startSize,
   };
 
-  // Bottom-right taskbar system tray icons: CPU, Temperature, Antivirus Shield, Wi-Fi, Language, Date (to the left of clock)
-  const clockReserve = compact ? 46 : 58;
-  const iconH = compact ? 28 : 30;
-  const iconY = barY + (world.taskbarHeight - iconH) * 0.5;
-  const trayGap = compact ? 7 : 11;
-  const dateW = compact ? 24 : 50;
-  const langW = compact ? 22 : 24;
-  const wifiW = compact ? 20 : 22;
-  const shieldW = compact ? 20 : 22;
-  const tempW = compact ? 20 : 22;
-  const cpuW = compact ? 22 : 24;
+  layoutSystemTray(world);
 
-  const dateX = width - clockReserve - dateW - (compact ? 6 : 8);
-  const langX = dateX - langW - trayGap;
-  const wifiX = langX - wifiW - trayGap;
-  const shieldX = wifiX - shieldW - trayGap;
-  const tempX = shieldX - tempW - trayGap;
-  const cpuX = tempX - cpuW - trayGap;
-
-  world.systemMetrics.dateIconRect = { x: dateX, y: iconY, width: dateW, height: iconH };
-  world.systemMetrics.languageIconRect = { x: langX, y: iconY, width: langW, height: iconH };
-  world.systemMetrics.wifiIconRect = { x: wifiX, y: iconY, width: wifiW, height: iconH };
-  world.systemMetrics.shieldIconRect = { x: shieldX, y: iconY, width: shieldW, height: iconH };
-  world.systemMetrics.tempIconRect = { x: tempX, y: iconY, width: tempW, height: iconH };
-  world.systemMetrics.cpuIconRect = { x: cpuX, y: iconY, width: cpuW, height: iconH };
-
-  const trayReserve = Math.max(compact ? 226 : 292, width - cpuX + 10);
+  const trayReserve = Math.max(compact ? 226 : 272, width - world.systemMetrics.cpuIconRect.x + 10);
   const availableW = Math.max(150, width - (startX + startSize + 14) - trayReserve);
   const gap = compact ? 5 : 10;
   const slotW = clamp(
@@ -1113,6 +1125,13 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
     world.browser.downloadAnimTime = 0;
   }
 
+  if ((world.browser.downloadNoticeTimer ?? 0) > 0) {
+    world.browser.downloadNoticeTimer = Math.max(0, (world.browser.downloadNoticeTimer ?? 0) - dt);
+    if (world.browser.downloadNoticeTimer <= 0) {
+      world.browser.downloadNoticeText = '';
+    }
+  }
+
   // Vertical scrollbar hold repeat: initial step on press -> brief pause -> continuous smooth scroll
   const sb = world.browser.scrollbar;
   if (sb.heldButton) {
@@ -1126,6 +1145,7 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
   }
 
   updateBrowserLayoutRects(world);
+  layoutSystemTray(world);
 
   // Start menu smooth rise + automatic hide after a few seconds
   if (world.startMenu.isOpen) {
@@ -1359,6 +1379,7 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.scrollbar.maxScroll = 0;
     bState.scrollbar.contentHeight = 0;
     bState.scrollbar.heldButton = null;
+    bState.scrollbar.holdSource = null;
     bState.scrollbar.draggingThumb = false;
     bState.secretBrush.dockRect = { ...offRect };
     bState.quickLinkRects = [];
@@ -1531,7 +1552,7 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     const availH = Math.max(46, viewH - bottomReserve);
 
     // Far-right vertical scrollbar strip (outside/to the right of Ad sidebar)
-    const scrollW = bodyW >= 260 ? 16 : 12;
+    const scrollW = bodyW >= 260 ? 18 : 14;
     const scrollX = bodyX + bodyW - scrollW - 3;
     const scrollY = bodyY + tabBarH + navBarH + 2;
     const scrollH = Math.max(36, bodyH - tabBarH - navBarH - 6);
@@ -1564,7 +1585,8 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
       innerViewW,
       viewH,
       bState.adBannerRect,
-      bState.scrollbar.scrollOffset
+      bState.scrollbar.scrollOffset,
+      bState.antivirusProtected
     );
     bState.contentCardRect = storeLayout.contentCardRect;
     bState.newHeaderRect = storeLayout.newHeaderRect;
@@ -1576,13 +1598,13 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
 
     // Update Scrollbar metrics & interactive rects
     const sbState = bState.scrollbar;
-    const vpH = storeLayout.contentCardRect.height > 10 ? storeLayout.contentCardRect.height : viewH;
+    const vpH = storeLayout.scrollViewportH > 10 ? storeLayout.scrollViewportH : viewH;
     sbState.maxScroll = storeLayout.maxScroll;
     sbState.contentHeight = storeLayout.contentHeight;
     sbState.viewportHeight = vpH;
     sbState.scrollOffset = clamp(sbState.scrollOffset, 0, sbState.maxScroll);
 
-    const btnH = Math.min(18, Math.max(12, Math.floor(scrollH * 0.12)));
+    const btnH = Math.min(20, Math.max(14, Math.floor(scrollH * 0.12)));
     sbState.upButtonRect = { x: scrollX, y: scrollY, width: scrollW, height: btnH };
     sbState.downButtonRect = { x: scrollX, y: scrollY + scrollH - btnH, width: scrollW, height: btnH };
     sbState.trackRect = {
@@ -1704,6 +1726,7 @@ export function navigateBrowserPage(world: DesktopWorld, pageKind: BrowserPageKi
   world.browser.activeToolbarPopup = null;
   world.browser.scrollbar.scrollOffset = 0;
   world.browser.scrollbar.heldButton = null;
+  world.browser.scrollbar.holdSource = null;
   world.browser.scrollbar.draggingThumb = false;
   if (tab.pageKind === pageKind) {
     world.browser.refreshDuration = 1.45;
@@ -1796,18 +1819,25 @@ export function triggerBrowserAdDownload(
   if (source === 'ad') {
     bState.adPressTimer = 0.24;
     bState.downloadItemLabel = 'patch_pack.exe';
-    if (!bState.adDownloadActive) {
-      if (!world.downloadedFile.active && !world.virus.active) {
-        bState.adDownloadActive = true;
-        bState.adDownloadProgress = 0;
-        bState.adDownloadComplete = false;
-        bState.downloadAnimTime = 0;
-      } else {
-        bState.adDownloadProgress = 1;
-        bState.adDownloadComplete = true;
-      }
+    const alreadyPresent = world.downloadedFile.active || world.virus.active;
+    if (alreadyPresent) {
+      bState.adDownloadActive = false;
+      bState.adDownloadProgress = 1;
+      bState.adDownloadComplete = true;
+      bState.downloadAnimTime = 0;
+      bState.downloadNoticeText = 'Already downloaded';
+      bState.downloadNoticeTimer = 2.6;
+    } else if (!bState.adDownloadActive) {
+      bState.downloadNoticeText = '';
+      bState.downloadNoticeTimer = 0;
+      bState.adDownloadActive = true;
+      bState.adDownloadProgress = 0;
+      bState.adDownloadComplete = false;
+      bState.downloadAnimTime = 0;
     }
   } else {
+    bState.downloadNoticeText = '';
+    bState.downloadNoticeTimer = 0;
     bState.downloadItemLabel =
       source === 'brushes' ? 'amazing_brushes_v2.zip' : 'stickguard_shield.exe';
     bState.adDownloadActive = true;
@@ -1891,6 +1921,34 @@ export function scrollBrowserBy(world: DesktopWorld, deltaPx: number): boolean {
   return changed;
 }
 
+export function beginBrowserScrollbarButtonHold(
+  world: DesktopWorld,
+  dir: 'up' | 'down',
+  source: 'pointer' | 'stickman' = 'stickman'
+): boolean {
+  const browserApp = world.apps.find((a) => a.id === 'browser');
+  if (!browserApp || browserApp.status !== 'open' || browserApp.animProgress < 0.6) {
+    return false;
+  }
+  const activeTab = getActiveBrowserTab(world);
+  if (!world.systemMetrics.wifiConnected || activeTab.pageKind !== 'content') return false;
+
+  updateBrowserLayoutRects(world);
+  const sb = world.browser.scrollbar;
+  const targetRect = dir === 'up' ? sb.upButtonRect : sb.downButtonRect;
+  if (targetRect.width <= 4 || targetRect.height <= 4) return false;
+
+  world.browser.activeToolbarPopup = null;
+  sb.heldButton = dir;
+  sb.holdSource = source;
+  sb.holdElapsed = 0;
+  sb.draggingThumb = false;
+  const delta = dir === 'up' ? -sb.stepPx : sb.stepPx;
+  sb.scrollOffset = clamp(sb.scrollOffset + delta, 0, sb.maxScroll);
+  updateBrowserLayoutRects(world);
+  return true;
+}
+
 export function beginBrowserScrollbarPress(world: DesktopWorld, wx: number, wy: number): boolean {
   const browserApp = world.apps.find((a) => a.id === 'browser');
   if (!browserApp || browserApp.status !== 'open' || browserApp.animProgress < 0.6) {
@@ -1905,23 +1963,11 @@ export function beginBrowserScrollbarPress(world: DesktopWorld, wx: number, wy: 
   const sb = world.browser.scrollbar;
 
   if (sb.upButtonRect.width > 4 && pointInRect(wx, wy, sb.upButtonRect, 2)) {
-    world.browser.activeToolbarPopup = null;
-    sb.heldButton = 'up';
-    sb.holdElapsed = 0;
-    sb.draggingThumb = false;
-    sb.scrollOffset = clamp(sb.scrollOffset - sb.stepPx, 0, sb.maxScroll);
-    updateBrowserLayoutRects(world);
-    return true;
+    return beginBrowserScrollbarButtonHold(world, 'up', 'pointer');
   }
 
   if (sb.downButtonRect.width > 4 && pointInRect(wx, wy, sb.downButtonRect, 2)) {
-    world.browser.activeToolbarPopup = null;
-    sb.heldButton = 'down';
-    sb.holdElapsed = 0;
-    sb.draggingThumb = false;
-    sb.scrollOffset = clamp(sb.scrollOffset + sb.stepPx, 0, sb.maxScroll);
-    updateBrowserLayoutRects(world);
-    return true;
+    return beginBrowserScrollbarButtonHold(world, 'down', 'pointer');
   }
 
   if (sb.thumbRect.width > 2 && pointInRect(wx, wy, sb.thumbRect, 3)) {
@@ -1930,6 +1976,7 @@ export function beginBrowserScrollbarPress(world: DesktopWorld, wx: number, wy: 
     sb.dragStartY = wy;
     sb.dragStartOffset = sb.scrollOffset;
     sb.heldButton = null;
+    sb.holdSource = null;
     return true;
   }
 
@@ -1958,6 +2005,7 @@ export function moveBrowserScrollbarDrag(world: DesktopWorld, wy: number): boole
 export function endBrowserScrollbarPress(world: DesktopWorld): void {
   const sb = world.browser.scrollbar;
   sb.heldButton = null;
+  sb.holdSource = null;
   sb.holdElapsed = 0;
   sb.draggingThumb = false;
 }
@@ -2038,13 +2086,19 @@ export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: num
 
   bState.searchFocused = false;
 
-  // Scrollbar button clicks (also supported via beginBrowserScrollbarPress for hold repeat)
+  // Scrollbar button & track clicks (also supported via beginBrowserScrollbarPress for hold repeat/drag)
   if (bState.scrollbar.upButtonRect.width > 4 && pointInRect(wx, wy, bState.scrollbar.upButtonRect, 2)) {
     scrollBrowserBy(world, -bState.scrollbar.stepPx);
     return true;
   }
   if (bState.scrollbar.downButtonRect.width > 4 && pointInRect(wx, wy, bState.scrollbar.downButtonRect, 2)) {
     scrollBrowserBy(world, bState.scrollbar.stepPx);
+    return true;
+  }
+  if (bState.scrollbar.trackRect.width > 4 && pointInRect(wx, wy, bState.scrollbar.trackRect, 2)) {
+    const step = Math.max(bState.scrollbar.stepPx * 2, bState.scrollbar.viewportHeight * 0.65);
+    const dir = wy < bState.scrollbar.thumbRect.y ? -1 : 1;
+    scrollBrowserBy(world, dir * step);
     return true;
   }
 
@@ -2269,7 +2323,27 @@ export function getHighlightedInteractTarget(
       } else if (isVisibleAt(bState.searchBarRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchBarRect, bPad))) {
         winCandidates.push(makeCandidate({ kind: 'browserSearch', rect: bState.searchBarRect, appId: 'browser' }, 2));
       }
-      if (isVisibleAt(bState.adBannerRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.adBannerRect, bPad))) {
+      const sbUpR = bState.scrollbar.upButtonRect;
+      const sbDnR = bState.scrollbar.downButtonRect;
+      const nearScrollUp =
+        isVisibleAt(sbUpR) && probes.some((pt) => pointInRect(pt.x, pt.y, sbUpR, 20));
+      const nearScrollDn =
+        isVisibleAt(sbDnR) && probes.some((pt) => pointInRect(pt.x, pt.y, sbDnR, 20));
+      if (nearScrollUp) {
+        winCandidates.push(makeCandidate({ kind: 'browserScrollUp', rect: sbUpR, appId: 'browser' }, 1));
+      }
+      if (nearScrollDn) {
+        winCandidates.push(makeCandidate({ kind: 'browserScrollDown', rect: sbDnR, appId: 'browser' }, 1));
+      }
+      const onScrollbarSide =
+        (nearScrollUp || nearScrollDn) &&
+        bState.adBannerRect.width > 0 &&
+        px >= bState.adBannerRect.x + bState.adBannerRect.width - 14;
+      if (
+        !onScrollbarSide &&
+        isVisibleAt(bState.adBannerRect) &&
+        probes.some((pt) => pointInRect(pt.x, pt.y, bState.adBannerRect, bPad))
+      ) {
         winCandidates.push(makeCandidate({ kind: 'browserAd', rect: bState.adBannerRect, appId: 'browser' }, 2));
       }
       for (const pa of bState.pageActionRects) {
@@ -2475,11 +2549,22 @@ export function findBestInteractTarget(
   const isWindowTopButton =
     targetKind === 'close' || targetKind === 'minimize' || targetKind === 'maximize';
   const standingNearFloor = py >= world.height - world.taskbarHeight - 56;
-  const limb: 'hand' | 'foot' =
-    !isWindowTopButton && isTaskbarTarget && standingNearFloor && targetY >= py + 18
+  const isHangingOrClinging = Boolean(stickman.hangState?.active) || stickman.wallClingSide !== 0;
+  const limb: 'hand' | 'foot' = isHangingOrClinging
+    ? 'hand'
+    : targetKind === 'browserScrollDown'
       ? 'foot'
-      : 'hand';
-  const side: 'left' | 'right' = targetX >= px ? 'right' : 'left';
+      : !isWindowTopButton && isTaskbarTarget && standingNearFloor && targetY >= py + 18
+        ? 'foot'
+        : 'hand';
+  const side: 'left' | 'right' =
+    stickman.wallClingSide !== 0
+      ? stickman.wallClingSide === 1
+        ? 'left'
+        : 'right'
+      : targetX >= px
+        ? 'right'
+        : 'left';
 
   return {
     active: true,
@@ -2603,6 +2688,12 @@ export function executeInteractTarget(
   } else if (reach.targetKind === 'browserAd') {
     bringWindowToFront(world, 'browser');
     feedback.browserInteracted = triggerBrowserAdDownload(world);
+  } else if (reach.targetKind === 'browserScrollUp') {
+    bringWindowToFront(world, 'browser');
+    feedback.browserInteracted = beginBrowserScrollbarButtonHold(world, 'up', 'stickman');
+  } else if (reach.targetKind === 'browserScrollDown') {
+    bringWindowToFront(world, 'browser');
+    feedback.browserInteracted = beginBrowserScrollbarButtonHold(world, 'down', 'stickman');
   } else if (reach.targetKind === 'browserPageAction' && reach.browserActionId) {
     bringWindowToFront(world, 'browser');
     feedback.browserInteracted = activateBrowserPageAction(world, reach.browserActionId);

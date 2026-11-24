@@ -10,7 +10,9 @@ import {
   createDesktopWorld,
   endBrowserScrollbarPress,
   getActiveBrowserTab,
+  getHighlightedInteractTarget,
   handleBrowserPointClick,
+  moveBrowserScrollbarDrag,
   openAppFromStickman,
   scrollBrowserBy,
   stepDesktopWorld,
@@ -185,15 +187,43 @@ test('Invisible textLine surfaces, Product Boxes (Brushes + (*seriously*), Antiv
   handleBrowserPointClick(world, ql0.x + ql0.width * 0.5, ql0.y + ql0.height * 0.5);
   for (let i = 0; i < 95; i++) stepDesktopWorld(world, 1 / 60);
 
-  // Verify product boxes grid (Brushes, Antivirus, two < soon >) & (*seriously*) subtle note
+  // Verify single-column vertical product boxes (Brushes, Antivirus, two < soon >) & (*seriously*) subtle note
   const boxes = world.browser.productBoxes;
   assert.equal(boxes.length, 4);
   assert.equal(boxes[0].kind, 'brushes');
   assert.equal(boxes[1].kind, 'antivirus');
   assert.equal(boxes[2].kind, 'soon');
   assert.equal(boxes[3].kind, 'soon');
+  for (let i = 0; i < boxes.length; i++) {
+    assert.equal(boxes[i].rect.x, boxes[0].rect.x, `Box ${i} must share left X in single column`);
+    assert.equal(boxes[i].rect.width, boxes[0].rect.width, `Box ${i} must share full width in single column`);
+    if (i > 0) {
+      assert.ok(
+        boxes[i - 1].rect.y + boxes[i - 1].rect.height < boxes[i].rect.y,
+        `Box ${i} must be stacked strictly below box ${i - 1}`
+      );
+    }
+  }
+
+  // Large NEW header and secret pickable brush sit INSIDE top Brushes box above "try our new brushes, It's special"
+  const b1 = boxes[0].rect;
+  const newR = world.browser.newHeaderRect;
+  const dockR = world.browser.secretBrush.dockRect;
+  assert.ok(newR.x >= b1.x && newR.x + newR.width <= b1.x + b1.width, 'NEW must sit horizontally inside Brushes box');
+  assert.ok(newR.y >= b1.y && newR.y + newR.height <= b1.y + b1.height, 'NEW must sit vertically inside Brushes box');
+  assert.ok(dockR.x >= b1.x && dockR.x + dockR.width <= b1.x + b1.width, 'Secret brush must sit inside Brushes box');
+  assert.ok(dockR.y >= b1.y && dockR.y + dockR.height <= b1.y + b1.height, 'Secret brush must sit vertically inside Brushes box');
+
   const lines = world.browser.contentTextLines;
   assert.ok(lines.length >= 2, 'Expected NEW and headline textLine entries');
+  const newLine = lines.find((l) => l.isNewHeader);
+  const firstHeadline = lines.find((l) => l.isHeadline);
+  assert.ok(newLine && firstHeadline);
+  assert.ok(newLine.baselineY < firstHeadline.baselineY, 'NEW must sit above "try our new brushes, It\'s special"');
+  assert.ok(
+    world.browser.warningBoxRect.y >= world.browser.contentCardRect.y + world.browser.contentCardRect.height - world.browser.warningBoxRect.height - 24,
+    'Warning box must remain anchored at the fixed lower footer of the content card'
+  );
   assert.ok(
     lines.some((l) => l.subNote?.text === '(*seriously*)'),
     'Brushes box headline should include subtle (*seriously*) note'
@@ -217,7 +247,8 @@ test('Invisible textLine surfaces, Product Boxes (Brushes + (*seriously*), Antiv
   assert.equal(world.browser.brushPackDownloaded, true);
   assert.equal(world.downloadedFile.active, false);
 
-  const avBtn = boxes[1].buttonRect!;
+  scrollBrowserBy(world, 120);
+  const avBtn = world.browser.productBoxes[1].buttonRect!;
   assert.equal(
     handleBrowserPointClick(world, avBtn.x + avBtn.width * 0.5, avBtn.y + avBtn.height * 0.5),
     true
@@ -227,6 +258,7 @@ test('Invisible textLine surfaces, Product Boxes (Brushes + (*seriously*), Antiv
   assert.equal(world.browser.antivirusProtected, true);
   assert.equal(world.systemMetrics.antivirusActive, true);
   assert.equal(world.downloadedFile.active, false);
+  scrollBrowserBy(world, -world.browser.scrollbar.maxScroll);
 
   // Test scrollbar Up/Down button timing: single step -> pause -> smooth continuous scroll -> stop on release
   const sb = world.browser.scrollbar;
@@ -247,9 +279,12 @@ test('Invisible textLine surfaces, Product Boxes (Brushes + (*seriously*), Antiv
   endBrowserScrollbarPress(world);
   assert.equal(sb.heldButton, null);
 
-  // Scroll back up to test textLine walking cleanly
+  // Scroll back up to test textLine walking cleanly (stand on lowest visible textLine and drop cleanly beneath it)
   scrollBrowserBy(world, -sb.maxScroll);
-  const lowestLine = lines[0];
+  const currentLines = world.browser.contentTextLines.filter(
+    (l) => l.lineY < world.browser.warningBoxRect.y - 6
+  );
+  const lowestLine = currentLines.reduce((best, cur) => (cur.lineY > best.lineY ? cur : best), currentLines[0]);
   const st = createStickman('player', lowestLine.x + lowestLine.width * 0.5, lowestLine.lineY - 6);
   st.grounded = false;
   st.insideWindowId = 'browser';
@@ -273,7 +308,7 @@ test('Invisible textLine surfaces, Product Boxes (Brushes + (*seriously*), Antiv
   scrollBrowserBy(world, world.browser.scrollbar.maxScroll);
   const warnRect = world.browser.warningBoxRect;
   assert.ok(warnRect.width > 40 && warnRect.height > 20);
-  positionStickmanOnY(st, warnRect.x + warnRect.width * 0.5, warnRect.y - 18);
+  positionStickmanOnY(st, warnRect.x + warnRect.width * 0.5, warnRect.y - 6);
   st.grounded = false;
   for (let i = 0; i < 30; i++) {
     stepStickmanPhysics(st, world, emptyInput(), 1 / 60);
@@ -392,17 +427,19 @@ test('Secret brush icon can be picked up silently, thrown within viewport bounds
   );
   rawInput.keysJustPressed.clear();
   rawInput.keysHeld.clear();
-  stepSimulationFrame(
-    sim,
-    FIXED_PHYSICS_DT,
-    'playing',
-    'orange',
-    rawInput,
-    DEFAULT_CONTROL_BINDINGS,
-    true,
-    false,
-    false
-  );
+  for (let i = 0; i < 8; i++) {
+    stepSimulationFrame(
+      sim,
+      FIXED_PHYSICS_DT,
+      'playing',
+      'orange',
+      rawInput,
+      DEFAULT_CONTROL_BINDINGS,
+      true,
+      false,
+      false
+    );
+  }
 
   assert.equal(brush.status, 'carried');
   assert.equal(sim.player.hasBrush, true);
@@ -486,7 +523,9 @@ test('Secret brush icon can be picked up silently, thrown within viewport bounds
   stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
   rawInput.keysJustPressed.clear();
   rawInput.keysHeld.clear();
-  stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  for (let i = 0; i < 8; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
   assert.equal(brush.status, 'carried');
 
   rawInput.keysHeld.add('KeyG');
@@ -527,4 +566,133 @@ test('Secret brush icon can be picked up silently, thrown within viewport bounds
     stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
   }
   assert.equal(brush.status, 'docked', 'Brush should reappear on Amazing Store page when Browser opens');
+});
+
+test('Prevent duplicate virus downloads with Already downloaded notification when file or active Virus already exists', () => {
+  const world = createDesktopWorld(1440, 900);
+  openAppFromStickman(world, 'browser');
+  for (let i = 0; i < 45; i++) stepDesktopWorld(world, 1 / 60);
+  const ql0 = world.browser.quickLinkRects[0].rect;
+  handleBrowserPointClick(world, ql0.x + ql0.width * 0.5, ql0.y + ql0.height * 0.5);
+  for (let i = 0; i < 95; i++) stepDesktopWorld(world, 1 / 60);
+
+  const adR = world.browser.adBannerRect;
+  const adClickX = adR.x + adR.width * 0.5;
+  const adClickY = adR.y + adR.height * 0.62;
+
+  // First download succeeds normally
+  assert.equal(handleBrowserPointClick(world, adClickX, adClickY), true);
+  assert.equal(world.browser.adDownloadActive, true);
+  for (let i = 0; i < 165; i++) stepDesktopWorld(world, 1 / 60);
+  assert.equal(world.browser.adDownloadActive, false);
+  assert.equal(world.downloadedFile.active, true);
+
+  // Clicking Superfigure ad while desktop file is already present must NOT download a duplicate
+  assert.equal(handleBrowserPointClick(world, adClickX, adClickY), true);
+  assert.equal(world.browser.adDownloadActive, false, 'Must not restart download when file already exists');
+  assert.equal(world.browser.downloadNoticeText, 'Already downloaded');
+  assert.ok((world.browser.downloadNoticeTimer ?? 0) > 1.5);
+
+  // Notice decays cleanly over time
+  for (let i = 0; i < 180; i++) stepDesktopWorld(world, 1 / 60);
+  assert.equal(world.browser.downloadNoticeTimer, 0);
+
+  // If downloadedFile was removed/spawned into an active Virus, still block duplicate download with notice
+  world.downloadedFile.active = false;
+  world.virus.active = true;
+  assert.equal(handleBrowserPointClick(world, adClickX, adClickY), true);
+  assert.equal(world.browser.adDownloadActive, false, 'Must not download duplicate while Virus entity is active');
+  assert.equal(world.browser.downloadNoticeText, 'Already downloaded');
+  assert.ok((world.browser.downloadNoticeTimer ?? 0) > 1.5);
+
+  // Once neither downloadedFile nor active Virus exists, downloading is allowed again
+  world.virus.active = false;
+  assert.equal(handleBrowserPointClick(world, adClickX, adClickY), true);
+  assert.equal(world.browser.adDownloadActive, true);
+  assert.equal(world.browser.downloadNoticeTimer, 0);
+});
+
+test('Right-side scrollbar thumb drag, track click, and Stickman Interact Up/Down hold repeat physics', () => {
+  const sim = createSimulationState(1440, 900);
+  const rawInput = createRawInputSnapshot();
+  openAppFromStickman(sim.world, 'browser');
+  for (let i = 0; i < 45; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+  const ql0 = sim.world.browser.quickLinkRects[0].rect;
+  handleBrowserPointClick(sim.world, ql0.x + ql0.width * 0.5, ql0.y + ql0.height * 0.5);
+  for (let i = 0; i < 95; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+
+  const sb = sim.world.browser.scrollbar;
+  assert.ok(sb.maxScroll > 40, 'Page should have vertical scroll overflow');
+  assert.equal(sb.scrollOffset, 0);
+
+  // 1. Pointer drag on thumb moves scrollOffset proportionally
+  assert.equal(
+    beginBrowserScrollbarPress(
+      sim.world,
+      sb.thumbRect.x + sb.thumbRect.width * 0.5,
+      sb.thumbRect.y + sb.thumbRect.height * 0.5
+    ),
+    true
+  );
+  assert.equal(sb.draggingThumb, true);
+  assert.equal(moveBrowserScrollbarDrag(sim.world, sb.thumbRect.y + sb.thumbRect.height * 0.5 + 32), true);
+  assert.ok(sb.scrollOffset > 0, 'Dragging scrollbar thumb down should scroll down');
+  endBrowserScrollbarPress(sim.world);
+  assert.equal(sb.draggingThumb, false);
+
+  // 2. Clicking on scrollbar track above thumb pages up back toward 0
+  const beforeTrack = sb.scrollOffset;
+  assert.equal(
+    beginBrowserScrollbarPress(sim.world, sb.trackRect.x + sb.trackRect.width * 0.5, sb.trackRect.y + 3),
+    true
+  );
+  assert.ok(sb.scrollOffset < beforeTrack, 'Clicking track above thumb should scroll up');
+  endBrowserScrollbarPress(sim.world);
+  scrollBrowserBy(sim.world, -sb.maxScroll);
+  assert.equal(sb.scrollOffset, 0);
+
+  // 3. Stickman Interact highlight + hold on Down button -> step -> pause -> continuous scroll -> stop on release
+  const dnR = sb.downButtonRect;
+  positionStickmanOnY(sim.player, dnR.x - 4, dnR.y + 8);
+  sim.player.insideWindowId = 'browser';
+  sim.player.grounded = true;
+  const hlDown = getHighlightedInteractTarget(sim.world, sim.player);
+  assert.equal(hlDown?.kind, 'browserScrollDown', 'Stickman near Down button should highlight browserScrollDown');
+
+  rawInput.keysHeld.add('KeyE');
+  rawInput.keysJustPressed.add('KeyE');
+  for (let i = 0; i < 12; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+  assert.equal(sb.heldButton, 'down');
+  assert.equal(sb.holdSource, 'stickman');
+  assert.equal(sb.scrollOffset, sb.stepPx, 'Stickman press performs initial step and pauses briefly');
+
+  for (let i = 0; i < 40; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+  assert.ok(sb.scrollOffset > sb.stepPx, 'Holding Interact continues scrolling smoothly');
+
+  rawInput.keysHeld.delete('KeyE');
+  stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  assert.equal(sb.heldButton, null, 'Releasing Interact stops continuous scrolling');
+
+  // 4. Stickman Interact highlight + hold on Up button scrolls back up
+  const upR = sb.upButtonRect;
+  positionStickmanOnY(sim.player, upR.x - 4, upR.y + 8);
+  const hlUp = getHighlightedInteractTarget(sim.world, sim.player);
+  assert.equal(hlUp?.kind, 'browserScrollUp', 'Stickman near Up button should highlight browserScrollUp');
+  const beforeUpScroll = sb.scrollOffset;
+  rawInput.keysHeld.add('KeyE');
+  rawInput.keysJustPressed.add('KeyE');
+  for (let i = 0; i < 52; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+  assert.ok(sb.scrollOffset < beforeUpScroll, 'Holding Interact on Up button scrolls up');
+  rawInput.keysHeld.clear();
+  endBrowserScrollbarPress(sim.world);
 });

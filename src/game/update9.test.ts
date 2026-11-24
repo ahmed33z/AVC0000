@@ -8,6 +8,7 @@ import {
 import {
   createDesktopWorld,
   openContextMenu,
+  stepDesktopWorld,
   stepSystemMetrics,
   updateContextMenuHover,
 } from './desktopState';
@@ -324,7 +325,7 @@ test('Distracting the cursor shifts focus to attacker, and 3 hits on Recycle Bin
   );
 });
 
-test('Taskbar tray includes Wi-Fi, Date, Language, and Antivirus Shield icons cleanly alongside CPU and Temperature', () => {
+test('Taskbar tray includes Wi-Fi, Date, Language, and Antivirus Shield (after install) cleanly alongside CPU and Temperature', () => {
   for (const width of [1420, 520]) {
     const world = createDesktopWorld(width, 780);
     const barY = world.height - world.taskbarHeight;
@@ -332,7 +333,12 @@ test('Taskbar tray includes Wi-Fi, Date, Language, and Antivirus Shield icons cl
 
     assert.equal(m.wifiConnected, true);
     assert.equal(m.languageCode, 'EN');
-    assert.equal(m.antivirusActive, true);
+    assert.equal(m.antivirusActive, false);
+    assert.equal(m.shieldIconRect.width, 0, 'Antivirus shield must stay hidden before installation at width=' + width);
+
+    // After Antivirus is installed/activated, the shield icon appears cleanly in the tray
+    m.antivirusActive = true;
+    stepDesktopWorld(world, 1 / 60);
 
     const trayRects = [
       m.cpuIconRect,

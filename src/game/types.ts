@@ -100,6 +100,8 @@ export type WindowSurfaceKind =
   | 'inner'
   | 'shortcutTop'
   | 'shortcutBottom'
+  | 'productBoxTop'
+  | 'productBoxBottom'
   | 'warningTop'
   | 'warningBottom'
   | 'adTop'
@@ -145,7 +147,9 @@ export type InteractTargetKind =
   | 'browserSearch'
   | 'browserQuickLink'
   | 'browserPageAction'
-  | 'browserAd';
+  | 'browserAd'
+  | 'browserScrollUp'
+  | 'browserScrollDown';
 
 export interface InteractReachState {
   active: boolean;
@@ -167,6 +171,17 @@ export interface InteractReachState {
 export interface SwordPickupReachState {
   active: boolean;
   swordId: number;
+  side: 'left' | 'right';
+  targetX: number;
+  targetY: number;
+  elapsed: number;
+  duration: number;
+  picked: boolean;
+}
+
+export interface BrushPickupReachState {
+  active: boolean;
+  source: 'dock' | 'world';
   side: 'left' | 'right';
   targetX: number;
   targetY: number;
@@ -235,6 +250,7 @@ export interface Stickman {
   ledgeClimbTopY: number;
   interactReach: InteractReachState | null;
   swordPickupReach: SwordPickupReachState | null;
+  brushPickupReach?: BrushPickupReachState | null;
   pushingSide: -1 | 0 | 1;
   pushTargetEdgeX: number;
   dashTimer: number;
@@ -474,6 +490,7 @@ export interface BrowserTextLineEntry {
   revealThreshold: number;
   isHeadline?: boolean;
   isNewHeader?: boolean;
+  centeredAtX?: number;
   subNote?: {
     text: string;
     font: string;
@@ -510,6 +527,7 @@ export interface BrowserScrollbarState {
   downButtonRect: Rect;
   thumbRect: Rect;
   heldButton: 'up' | 'down' | null;
+  holdSource?: 'pointer' | 'stickman' | null;
   holdElapsed: number;
   repeatDelay: number;
   stepPx: number;
@@ -582,6 +600,8 @@ export interface BrowserWindowState {
   adDownloadActive: boolean;
   adDownloadProgress: number;
   adDownloadComplete: boolean;
+  downloadNoticeText?: string;
+  downloadNoticeTimer?: number;
   downloadSource: 'ad' | 'brushes' | 'antivirus' | null;
   antivirusProtected: boolean;
   brushPackDownloaded: boolean;
@@ -630,6 +650,7 @@ export interface InputState {
   throwAimY?: number;
   throwChargeTime?: number;
   interactPressed: boolean;
+  interactHeld?: boolean;
   pickThrowPressed: boolean;
   pickThrowHeld?: boolean;
   pickThrowThrowReleased?: boolean;

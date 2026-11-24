@@ -97,6 +97,7 @@ export function createDefaultBrowserScrollbarState(): BrowserScrollbarState {
     downButtonRect: { x: -100, y: -100, width: 0, height: 0 },
     thumbRect: { x: -100, y: -100, width: 0, height: 0 },
     heldButton: null,
+    holdSource: null,
     holdElapsed: 0,
     repeatDelay: 0.30,
     stepPx: 36,
@@ -116,6 +117,7 @@ export interface AmazingStoreLayoutResult {
   contentTextLines: BrowserTextLineEntry[];
   productBoxes: BrowserProductBox[];
   contentHeight: number;
+  scrollViewportH: number;
   maxScroll: number;
 }
 
@@ -125,7 +127,8 @@ export function computeAmazingStoreContentLayout(
   viewW: number,
   viewH: number,
   adBannerRect: Rect,
-  rawScrollOffset = 0
+  rawScrollOffset = 0,
+  antivirusProtected = false
 ): AmazingStoreLayoutResult {
   const offRect: Rect = { x: -100, y: -100, width: 0, height: 0 };
   const availH = Math.max(46, viewH - 8);
@@ -145,6 +148,7 @@ export function computeAmazingStoreContentLayout(
       contentTextLines: [],
       productBoxes: [],
       contentHeight: 0,
+      scrollViewportH: 0,
       maxScroll: 0,
     };
   }
@@ -155,42 +159,105 @@ export function computeAmazingStoreContentLayout(
     ? Math.max(1, Math.min(1.8, Math.min(leftW / 460, leftH / 240)))
     : 1;
   const padIn = isLargeLeft ? 18 : 10;
+  const topPad = isLargeLeft ? 16 : 8;
+  const boxGap = isLargeLeft ? 16 : 10;
+  const innerW = Math.max(40, leftW - padIn * 2);
 
-  // Measure full scrollable vertical flow first so maxScroll clamps cleanly
+  // Single-column vertical layout (one full-width box stacked above the next)
+  const boxW = innerW;
+  const bPad = isLargeLeft ? 18 : 10;
   const newFontSize = isLargeLeft
     ? Math.round(Math.min(34, 22 + (uiScale - 1) * 12))
-    : Math.max(18, Math.min(22, Math.round(leftH * 0.13)));
-  const topHeaderPad = isLargeLeft ? 14 : 8;
-  const headerH = newFontSize + 6;
-  const gridGap = isLargeLeft ? 16 : 8;
-  const innerW = Math.max(40, leftW - padIn * 2);
-  const twoCols = innerW >= 240;
-  const boxW = twoCols ? (innerW - gridGap) * 0.5 : innerW;
-  const row1H = isLargeLeft
-    ? Math.max(220, Math.round(leftH * 0.48))
-    : Math.max(114, Math.round(leftH * 0.68));
-  const row2H = isLargeLeft
-    ? Math.max(175, Math.round(leftH * 0.38))
-    : Math.max(82, Math.round(leftH * 0.50));
-  const warnH = isLargeLeft
-    ? Math.max(92, Math.min(130, Math.round(leftH * 0.16)))
-    : leftH >= 110
-      ? 58
-      : 44;
+    : Math.max(17, Math.min(21, Math.round(leftH * 0.12)));
+  const brushSize = isLargeLeft ? Math.round(28 * Math.min(1.36, uiScale)) : 22;
+  const brushScale = brushSize / 24;
+  const newRowH = Math.max(newFontSize + 4, brushSize);
 
-  const afterHeaderY = topHeaderPad + headerH + (isLargeLeft ? 14 : 8);
-  const row1TopRel = afterHeaderY;
-  const row2TopRel = twoCols ? row1TopRel + row1H + gridGap : row1TopRel + (row1H + gridGap) * 2;
-  const warnTopRel = twoCols
-    ? row2TopRel + row2H + (isLargeLeft ? 18 : 10)
-    : row2TopRel + (row2H + gridGap) * 2 + 8;
-  const totalContentHeight = warnTopRel + warnH + (isLargeLeft ? 18 : 10);
-  const maxScroll = Math.max(0, totalContentHeight - leftH);
+  const hasCup = boxW >= 150;
+  const cupW = hasCup ? (isLargeLeft ? Math.min(176, boxW * 0.24) : 48) : 0;
+  const bHeadW = Math.max(48, boxW - bPad * 2 - (cupW > 0 ? cupW + 14 : 0));
+  const headSize = isLargeLeft ? Math.round(Math.min(22, 15 + (uiScale - 1) * 6)) : 10.5;
+  const headLines = wrapTextLines("try our new brushes, It's special", bHeadW, headSize, true);
+  const headStep = headSize + (isLargeLeft ? 6 : 3);
+  const usedHeadLines = Math.min(2, headLines.length);
+
+  const descSize = isLargeLeft ? 13.5 : 8.5;
+  const descText = isLargeLeft
+    ? 'Smooth artist brush pack for crisp lines, clean ink flow, and rich desktop strokes.'
+    : 'Smooth artist brush pack.';
+  const bDescW = bHeadW;
+  const descLines = wrapTextLines(descText, bDescW, descSize, false);
+  const usedDescLines = Math.min(3, descLines.length);
+
+  const btnH = isLargeLeft ? 34 : 22;
+  const btnW = isLargeLeft
+    ? Math.min(156, boxW - bPad * 2)
+    : Math.min(92, Math.max(64, boxW - bPad * 2 - (hasCup ? cupW + 10 : 0)));
+
+  const headerToHeadlineGap = isLargeLeft ? 12 : 7;
+  const headlineToDescGap = isLargeLeft ? 8 : 5;
+  const descToBtnGap = isLargeLeft ? 14 : 8;
+  const computedBox1H =
+    bPad +
+    newRowH +
+    headerToHeadlineGap +
+    usedHeadLines * headStep +
+    headlineToDescGap +
+    usedDescLines * (descSize + (isLargeLeft ? 5 : 3)) +
+    descToBtnGap +
+    btnH +
+    bPad;
+  const box1H = isLargeLeft ? Math.max(230, computedBox1H) : Math.max(142, computedBox1H);
+  const box2H = isLargeLeft ? Math.max(220, Math.round(leftH * 0.30)) : 114;
+  const soonH = isLargeLeft ? Math.max(112, Math.round(leftH * 0.16)) : 56;
+  const warnH = isLargeLeft
+    ? Math.max(96, Math.min(132, Math.round(leftH * 0.16)))
+    : Math.max(42, Math.min(54, Math.round(leftH * 0.34)));
+
+  const box1TopRel = topPad;
+  const box2TopRel = box1TopRel + box1H + boxGap;
+  const box3TopRel = box2TopRel + box2H + boxGap;
+  const box4TopRel = box3TopRel + soonH + boxGap;
+
+  // Fixed footer Warning Box anchored in the lower area of the page (never pushed into product scroll slots)
+  const warnBottomPad = isLargeLeft ? 14 : 8;
+  const warnGap = isLargeLeft ? 12 : 8;
+  const warnY = leftY + leftH - warnBottomPad - warnH;
+  const scrollViewportH = Math.max(40, warnY - warnGap - leftY);
+  const totalContentHeight = box4TopRel + soonH + (isLargeLeft ? 14 : 10);
+  const maxScroll = Math.max(0, totalContentHeight - scrollViewportH);
   const scrollOffset = clamp(rawScrollOffset, 0, maxScroll);
 
-  // 1. Large "NEW" header + Secret pickable Brush icon
-  const newX = leftX + padIn;
-  const newTop = leftY + topHeaderPad - scrollOffset;
+  // Product Boxes stacked vertically in a single column
+  const productBoxes: BrowserProductBox[] = [];
+  const box1Rect: Rect = {
+    x: leftX + padIn,
+    y: leftY + box1TopRel - scrollOffset,
+    width: boxW,
+    height: box1H,
+  };
+  const box2Rect: Rect = {
+    x: leftX + padIn,
+    y: leftY + box2TopRel - scrollOffset,
+    width: boxW,
+    height: box2H,
+  };
+  const box3Rect: Rect = {
+    x: leftX + padIn,
+    y: leftY + box3TopRel - scrollOffset,
+    width: boxW,
+    height: soonH,
+  };
+  const box4Rect: Rect = {
+    x: leftX + padIn,
+    y: leftY + box4TopRel - scrollOffset,
+    width: boxW,
+    height: soonH,
+  };
+
+  // 1. Large "NEW" header + Secret pickable Brush icon INSIDE the top Brushes Product Box
+  const newX = box1Rect.x + bPad;
+  const newTop = box1Rect.y + bPad;
   const newBaselineY = newTop + newFontSize;
   const newTextW = estimateTextWidth('NEW', newFontSize, true);
   const newHeaderRect: Rect = {
@@ -200,8 +267,6 @@ export function computeAmazingStoreContentLayout(
     height: newFontSize + 4,
   };
 
-  const brushSize = isLargeLeft ? Math.round(28 * Math.min(1.36, uiScale)) : 24;
-  const brushScale = brushSize / 24;
   const brushDockRect: Rect = {
     x: newX + newTextW + (isLargeLeft ? 14 : 10),
     y: newTop + Math.max(0, (newHeaderRect.height - brushSize) * 0.45),
@@ -223,52 +288,18 @@ export function computeAmazingStoreContentLayout(
     },
   ];
 
-  // 2. Product Boxes Grid: Brushes Box, Antivirus Box, and < soon > Boxes
-  const productBoxes: BrowserProductBox[] = [];
-  const box1Rect: Rect = {
-    x: leftX + padIn,
-    y: leftY + row1TopRel - scrollOffset,
-    width: boxW,
-    height: row1H,
-  };
-  const box2Rect: Rect = {
-    x: twoCols ? leftX + padIn + boxW + gridGap : leftX + padIn,
-    y: twoCols ? box1Rect.y : box1Rect.y + row1H + gridGap,
-    width: boxW,
-    height: row1H,
-  };
-  const box3Rect: Rect = {
-    x: leftX + padIn,
-    y: leftY + row2TopRel - scrollOffset,
-    width: boxW,
-    height: row2H,
-  };
-  const box4Rect: Rect = {
-    x: twoCols ? leftX + padIn + boxW + gridGap : leftX + padIn,
-    y: twoCols ? box3Rect.y : box3Rect.y + row2H + gridGap,
-    width: boxW,
-    height: row2H,
-  };
-
-  // Brushes Box interior text lines + Cup area + Download button
-  const bPad = isLargeLeft ? 18 : 8;
-  const hasCup = boxW >= 135;
-  const cupW = hasCup ? (isLargeLeft ? Math.min(180, boxW * 0.28) : 36) : 0;
-  const bHeadW = Math.max(48, boxW - bPad * 2 - (isLargeLeft && cupW > 0 ? cupW + 10 : 0));
+  // Brushes Box interior text lines right below NEW + Brush icon
   const bCopyX = box1Rect.x + bPad;
-  const headSize = isLargeLeft ? Math.round(Math.min(22, 14 + (uiScale - 1) * 7)) : 10;
-  const headLines = wrapTextLines("try our new brushes, It's special", bHeadW, headSize, true);
-  const headStep = headSize + (isLargeLeft ? 6 : 3);
-  let lineYCursor = box1Rect.y + bPad + headSize;
+  let lineYCursor = newTop + newRowH + headerToHeadlineGap + headSize;
 
   const seriouslySize = isLargeLeft ? 10.5 : 7.5;
   const seriouslyColor = 'rgba(100, 116, 139, 0.42)';
   const seriouslyFont = `500 ${seriouslySize}px system-ui, sans-serif`;
 
-  for (let li = 0; li < Math.min(2, headLines.length); li++) {
+  for (let li = 0; li < usedHeadLines; li++) {
     const lineTxt = headLines[li];
     const lineW = estimateTextWidth(lineTxt, headSize, true);
-    const isLastHeadLine = li === Math.min(2, headLines.length) - 1;
+    const isLastHeadLine = li === usedHeadLines - 1;
     const fitsInlineNote =
       isLastHeadLine &&
       lineW + 6 + estimateTextWidth('(*seriously*)', seriouslySize, false) <= boxW - bPad * 2;
@@ -305,21 +336,9 @@ export function computeAmazingStoreContentLayout(
     };
   }
 
-  const descSize = isLargeLeft ? 13.5 : 8.2;
-  const descText = isLargeLeft
-    ? 'Smooth artist brush pack for crisp lines, clean ink flow, and rich desktop strokes.'
-    : 'Smooth artist brush pack.';
-  const bDescW = isLargeLeft ? bHeadW : Math.max(48, boxW - bPad * 2 - (hasCup ? 40 : 0));
-  const descLines = wrapTextLines(descText, bDescW, descSize, false);
-  const btnH = isLargeLeft ? 34 : 21;
-  const btnW = isLargeLeft
-    ? Math.min(148, boxW - bPad * 2)
-    : hasCup
-      ? Math.min(72, boxW - bPad * 2 - 42)
-      : Math.min(84, boxW - bPad * 2);
   const box1BtnY = box1Rect.y + box1Rect.height - bPad - btnH;
-  let descY = lineYCursor + (isLargeLeft ? 8 : 4);
-  for (let di = 0; di < Math.min(3, descLines.length); di++) {
+  let descY = lineYCursor + headlineToDescGap;
+  for (let di = 0; di < usedDescLines; di++) {
     if (descY + 4 < box1BtnY) {
       textLines.push({
         text: descLines[di],
@@ -346,23 +365,85 @@ export function computeAmazingStoreContentLayout(
       height: btnH,
     },
     buttonLabel: 'Download',
-    revealThreshold: 0.28,
+    revealThreshold: 0.14,
     cupArea: hasCup
       ? isLargeLeft
         ? {
-            cx: box1Rect.x + box1Rect.width - bPad - cupW * 0.48,
-            cy: box1Rect.y + box1Rect.height * 0.48,
-            scale: Math.min(2.65, cupW / 46),
+            cx: box1Rect.x + box1Rect.width - bPad - cupW * 0.5,
+            cy: box1Rect.y + box1Rect.height * 0.5,
+            scale: Math.min(2.35, cupW / 54),
           }
         : {
-            cx: box1Rect.x + box1Rect.width - 25,
-            cy: box1Rect.y + box1Rect.height - 26,
-            scale: 0.62,
+            cx: box1Rect.x + box1Rect.width - 28,
+            cy: box1Rect.y + box1Rect.height * 0.54,
+            scale: 0.72,
           }
       : undefined,
   });
 
-  // Antivirus Box
+  // Antivirus Box directly below Brushes Box + walkable text lines inside Antivirus box
+  const avPad = isLargeLeft ? 18 : 10;
+  const avTitleSize = isLargeLeft ? 20 : 10.5;
+  const avTitleBaselineY = box2Rect.y + avPad + (isLargeLeft ? 20 : 10);
+  const avTitleW = estimateTextWidth('Antivirus', avTitleSize, true);
+  textLines.push({
+    text: 'Antivirus',
+    x: box2Rect.x + avPad,
+    baselineY: avTitleBaselineY,
+    lineY: avTitleBaselineY + 2.5,
+    width: avTitleW,
+    font: `800 ${avTitleSize}px system-ui, sans-serif`,
+    color: '#0F172A',
+    revealThreshold: 0.38,
+  });
+
+  const avDescSize = isLargeLeft ? 13.5 : 8;
+  const avDescStr = antivirusProtected
+    ? isLargeLeft
+      ? 'Real-time StickGuard shield is active and scanning files.'
+      : 'StickGuard shield is active.'
+    : isLargeLeft
+      ? 'Protect desktop from harmful downloads and rogue programs.'
+      : 'Protect desktop from harmful downloads.';
+  const avDescMaxW = Math.max(40, box2Rect.width - avPad * 2 - (isLargeLeft ? 96 : 44));
+  const avDescLines = wrapTextLines(avDescStr, avDescMaxW, avDescSize, false);
+  const avDescStep = isLargeLeft ? 18 : 11;
+  const avDescStartY = box2Rect.y + avPad + (isLargeLeft ? 48 : 24);
+  for (let i = 0; i < Math.min(2, avDescLines.length); i++) {
+    const dy = avDescStartY + i * avDescStep;
+    textLines.push({
+      text: avDescLines[i],
+      x: box2Rect.x + avPad,
+      baselineY: dy,
+      lineY: dy + 2.5,
+      width: estimateTextWidth(avDescLines[i], avDescSize, false),
+      font: `500 ${avDescSize}px system-ui, sans-serif`,
+      color: antivirusProtected ? '#047857' : '#475569',
+      revealThreshold: 0.41 + i * 0.03,
+    });
+  }
+
+  if (isLargeLeft && box2Rect.height >= 220) {
+    const featY = box2Rect.y + avPad + 98;
+    const bullets = [
+      '• Suspicious ad payload inspection',
+      '• Instant executable quarantine',
+    ];
+    bullets.forEach((bText, bi) => {
+      const by = featY + bi * 20;
+      textLines.push({
+        text: bText,
+        x: box2Rect.x + avPad,
+        baselineY: by,
+        lineY: by + 2.5,
+        width: estimateTextWidth(bText, 12, false),
+        font: '500 12px system-ui, sans-serif',
+        color: '#334155',
+        revealThreshold: 0.45 + bi * 0.03,
+      });
+    });
+  }
+
   const avBtnW = isLargeLeft ? Math.min(144, boxW - bPad * 2) : Math.min(92, boxW - bPad * 2);
   productBoxes.push({
     id: 'antivirus',
@@ -375,27 +456,54 @@ export function computeAmazingStoreContentLayout(
       height: btnH,
     },
     buttonLabel: 'Download',
-    revealThreshold: 0.40,
+    revealThreshold: 0.38,
   });
 
-  // Remaining < soon > Boxes
+  // Remaining < soon > Boxes stacked vertically below Antivirus Box + walkable < soon > labels
+  const soonFontSize = isLargeLeft ? 13 : 10;
+  const soonFont = `600 ${soonFontSize}px "JetBrains Mono", monospace`;
+  const soonTextW = estimateTextWidth('< soon >', soonFontSize, true);
+
   productBoxes.push({
     id: 'soon-1',
     kind: 'soon',
     rect: box3Rect,
-    revealThreshold: 0.52,
+    revealThreshold: 0.50,
   });
+  textLines.push({
+    text: '< soon >',
+    x: box3Rect.x + box3Rect.width * 0.5 - soonTextW * 0.5,
+    centeredAtX: box3Rect.x + box3Rect.width * 0.5,
+    baselineY: box3Rect.y + box3Rect.height * 0.5 + 4,
+    lineY: box3Rect.y + box3Rect.height * 0.5 + 6.5,
+    width: soonTextW,
+    font: soonFont,
+    color: '#64748B',
+    revealThreshold: 0.50,
+  });
+
   productBoxes.push({
     id: 'soon-2',
     kind: 'soon',
     rect: box4Rect,
-    revealThreshold: 0.60,
+    revealThreshold: 0.58,
+  });
+  textLines.push({
+    text: '< soon >',
+    x: box4Rect.x + box4Rect.width * 0.5 - soonTextW * 0.5,
+    centeredAtX: box4Rect.x + box4Rect.width * 0.5,
+    baselineY: box4Rect.y + box4Rect.height * 0.5 + 4,
+    lineY: box4Rect.y + box4Rect.height * 0.5 + 6.5,
+    width: soonTextW,
+    font: soonFont,
+    color: '#64748B',
+    revealThreshold: 0.58,
   });
 
-  // 3. Warning Box below the product grid (standable top & bottom)
+  // Fixed footer Warning Box anchored in the lower area (standable top & bottom, never pushed into scroll list)
   const warningBoxRect: Rect = {
     x: leftX + padIn,
-    y: leftY + warnTopRel - scrollOffset,
+    y: warnY,
     width: innerW,
     height: warnH,
   };
@@ -409,6 +517,7 @@ export function computeAmazingStoreContentLayout(
     contentTextLines: textLines,
     productBoxes,
     contentHeight: totalContentHeight,
+    scrollViewportH,
     maxScroll,
   };
 }
@@ -520,6 +629,40 @@ export function stepSecretBrushPhysics(
         ? browserApp.currentRect.y + 110
         : world.height * 0.4;
 
+  // Complete ongoing reach-and-grab pickup animation when arm reaches the secret brush icon
+  if (!activeStickman.hasBrush && activeStickman.brushPickupReach && activeStickman.brushPickupReach.active) {
+    const reach = activeStickman.brushPickupReach;
+    const canFinish =
+      !activeStickman.hasSword &&
+      activeStickman.hurtTimer <= 0 &&
+      !activeStickman.cursorGrabbed &&
+      !activeStickman.eliminated &&
+      !activeStickman.trappedInBin &&
+      ((reach.source === 'dock' && brush.status === 'docked' && onContentPage) ||
+        (reach.source === 'world' && (brush.status === 'thrown' || brush.status === 'returning')));
+    if (!canFinish) {
+      activeStickman.brushPickupReach = null;
+    } else {
+      reach.targetX = reach.source === 'dock' ? dockCx : brush.x;
+      reach.targetY = reach.source === 'dock' ? dockCy : brush.y;
+      if (!reach.picked && reach.elapsed >= reach.duration * 0.45) {
+        reach.picked = true;
+        activeStickman.hasBrush = true;
+        activeStickman.brushThrowAiming = false;
+        brush.status = 'carried';
+        brush.carrierId = activeStickman.id;
+        brush.justPickedThisPress = Boolean(ctrl.rawHeld);
+        brush.throwArmed = false;
+        brush.throwHoldTime = 0;
+        brush.grounded = false;
+        brush.insideWindowId = activeStickman.insideWindowId;
+        events.pickedUpBrush = true;
+        events.impactX = reach.targetX;
+        events.impactY = reach.targetY;
+      }
+    }
+  }
+
   // Reappear when Browser is opened back to the Amazing Store page
   if (brush.status === 'dissolved') {
     if (onContentPage) {
@@ -546,7 +689,7 @@ export function stepSecretBrushPhysics(
     brush.insideWindowId = 'browser';
     brush.carrierId = null;
 
-    // Allow secret pickup when active stickman presses Grab/Throw next to the brush icon
+    // Start arm-reach & grab animation when active stickman presses Grab/Throw next to the brush icon
     const canPickup =
       onContentPage &&
       getBrowserLoadProgress(bState) >= 0.22 &&
@@ -554,6 +697,7 @@ export function stepSecretBrushPhysics(
       ctrl.pressed &&
       !activeStickman.hasSword &&
       !activeStickman.hasBrush &&
+      !activeStickman.brushPickupReach?.active &&
       activeStickman.hurtTimer <= 0 &&
       !activeStickman.cursorGrabbed &&
       !activeStickman.eliminated &&
@@ -561,18 +705,17 @@ export function stepSecretBrushPhysics(
       minStickmanDistToPoint(activeStickman, dockCx, dockCy) <= 68;
 
     if (canPickup) {
-      activeStickman.hasBrush = true;
-      activeStickman.brushThrowAiming = false;
-      brush.status = 'carried';
-      brush.carrierId = activeStickman.id;
-      brush.justPickedThisPress = true;
-      brush.throwArmed = false;
-      brush.throwHoldTime = 0;
-      brush.grounded = false;
-      brush.insideWindowId = activeStickman.insideWindowId;
-      events.pickedUpBrush = true;
-      events.impactX = dockCx;
-      events.impactY = dockCy;
+      activeStickman.facing = dockCx >= activeStickman.points.pelvis.x ? 1 : -1;
+      activeStickman.brushPickupReach = {
+        active: true,
+        source: 'dock',
+        side: dockCx >= activeStickman.points.pelvis.x ? 'right' : 'left',
+        targetX: dockCx,
+        targetY: dockCy,
+        elapsed: 0,
+        duration: 0.22,
+        picked: false,
+      };
     }
     return events;
   }
@@ -768,26 +911,41 @@ export function stepSecretBrushPhysics(
   if (brush.status === 'thrown') {
     brush.flightTime += dt;
 
-    // Allow catching/picking up off the floor or mid-air
+    // Allow catching/picking up off the floor (arm reach) or mid-air
     if (
       brush.flightTime >= 0.14 &&
       ctrl.pressed &&
       !activeStickman.hasSword &&
       !activeStickman.hasBrush &&
+      !activeStickman.brushPickupReach?.active &&
       activeStickman.hurtTimer <= 0 &&
       !activeStickman.cursorGrabbed &&
       minStickmanDistToPoint(activeStickman, brush.x, brush.y) <= 68
     ) {
-      activeStickman.hasBrush = true;
-      brush.status = 'carried';
-      brush.carrierId = activeStickman.id;
-      brush.justPickedThisPress = true;
-      brush.throwArmed = false;
-      brush.throwHoldTime = 0;
-      brush.grounded = false;
-      events.pickedUpBrush = true;
-      events.impactX = brush.x;
-      events.impactY = brush.y;
+      if (brush.grounded) {
+        activeStickman.facing = brush.x >= activeStickman.points.pelvis.x ? 1 : -1;
+        activeStickman.brushPickupReach = {
+          active: true,
+          source: 'world',
+          side: brush.x >= activeStickman.points.pelvis.x ? 'right' : 'left',
+          targetX: brush.x,
+          targetY: brush.y,
+          elapsed: 0,
+          duration: 0.22,
+          picked: false,
+        };
+      } else {
+        activeStickman.hasBrush = true;
+        brush.status = 'carried';
+        brush.carrierId = activeStickman.id;
+        brush.justPickedThisPress = true;
+        brush.throwArmed = false;
+        brush.throwHoldTime = 0;
+        brush.grounded = false;
+        events.pickedUpBrush = true;
+        events.impactX = brush.x;
+        events.impactY = brush.y;
+      }
       return events;
     }
 

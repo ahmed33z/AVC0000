@@ -14,6 +14,7 @@ export const IDLE_INPUT: InputState = {
   dashPressed: false,
   attackPressed: false,
   interactPressed: false,
+  interactHeld: false,
   pickThrowPressed: false,
   coopPressed: false,
 };
@@ -330,6 +331,8 @@ export function resolvePlayerInputIntent(
     throwChargeTime: attackChargeTime,
     interactPressed:
       isControlActionActive(just, controls, 'interact') || tj.interact || gpInteractPressed,
+    interactHeld:
+      isControlActionActive(held, controls, 'interact') || th.interact || Boolean(gp?.interactHeld),
     pickThrowPressed,
     pickThrowHeld: pickThrowHeld && charge.pickThrowStartedWithSword,
     pickThrowThrowReleased: pickThrowReleased,
