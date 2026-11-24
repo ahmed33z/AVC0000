@@ -6,15 +6,20 @@ import { soundEngine } from './game/audio';
 import { CHARACTER_ORDER } from './game/characterState';
 import { triggerContextMenuOption } from './game/cursorAi';
 import {
+  beginBrowserScrollbarPress,
   bringWindowToFront,
   closeAppFromStickman,
   closeContextMenu,
+  endBrowserScrollbarPress,
   getAppsInZOrder,
   handleBrowserPointClick,
+  isPointOccludedByFrontWindow,
   layoutDesktopWorld,
   minimizeAppFromStickman,
+  moveBrowserScrollbarDrag,
   openContextMenu,
   pointInRect,
+  scrollBrowserBy,
   submitBrowserSearch,
   toggleMaximizeAppFromStickman,
   updateContextMenuHover,
@@ -303,11 +308,37 @@ export default function App() {
     (e: React.MouseEvent<HTMLCanvasElement>) => {
       if (phaseRef.current !== 'playing' || isSettingsOpenRef.current) return;
       const rt = runtimeRef.current;
-      if (!rt || !rt.sim.world.contextMenu.isOpen) return;
-      if (rt.sim.cursor.mode === 'binMenuNavigate') return;
+      if (!rt) return;
       const pt = toWorldPoint(e.clientX, e.clientY);
       if (!pt) return;
+      if (rt.sim.world.browser.scrollbar.draggingThumb) {
+        moveBrowserScrollbarDrag(rt.sim.world, pt.y);
+      }
+      if (!rt.sim.world.contextMenu.isOpen) return;
+      if (rt.sim.cursor.mode === 'binMenuNavigate') return;
       updateContextMenuHover(rt.sim.world, pt.x, pt.y);
+    },
+    [toWorldPoint]
+  );
+
+  const handleCanvasWheel = useCallback(
+    (e: React.WheelEvent<HTMLCanvasElement>) => {
+      if (phaseRef.current !== 'playing' || isSettingsOpenRef.current) return;
+      const rt = runtimeRef.current;
+      if (!rt) return;
+      const pt = toWorldPoint(e.clientX, e.clientY);
+      if (!pt) return;
+      const world = rt.sim.world;
+      const browserApp = world.apps.find((a) => a.id === 'browser');
+      if (
+        browserApp &&
+        browserApp.status === 'open' &&
+        browserApp.animProgress >= 0.5 &&
+        pointInRect(pt.x, pt.y, browserApp.currentRect, 0) &&
+        !isPointOccludedByFrontWindow(world, 'browser', pt.x, pt.y)
+      ) {
+        scrollBrowserBy(world, e.deltaY * 0.5);
+      }
     },
     [toWorldPoint]
   );
@@ -396,8 +427,14 @@ export default function App() {
         }
         if (pointInRect(pt.x, pt.y, app.currentRect, 0)) {
           bringWindowToFront(world, app.id);
-          if (app.id === 'browser' && handleBrowserPointClick(world, pt.x, pt.y)) {
-            soundEngine.play('startToggle');
+          if (app.id === 'browser') {
+            if (beginBrowserScrollbarPress(world, pt.x, pt.y)) {
+              soundEngine.play('startToggle');
+              return;
+            }
+            if (handleBrowserPointClick(world, pt.x, pt.y)) {
+              soundEngine.play('startToggle');
+            }
           }
           return;
         }
@@ -597,10 +634,22 @@ export default function App() {
 
     const onBlur = () => {
       clearInputs();
+      const rt = runtimeRef.current;
+      if (rt) {
+        endBrowserScrollbarPress(rt.sim.world);
+      }
+    };
+
+    const onMouseUp = () => {
+      const rt = runtimeRef.current;
+      if (rt) {
+        endBrowserScrollbarPress(rt.sim.world);
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('blur', onBlur);
     document.addEventListener('visibilitychange', onBlur);
 
@@ -737,6 +786,7 @@ export default function App() {
       ro.disconnect();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onBlur);
     };
@@ -759,6 +809,7 @@ export default function App() {
         onContextMenu={handleCanvasContextMenu}
         onMouseMove={handleCanvasMouseMove}
         onMouseDown={handleCanvasMouseDown}
+        onWheel={handleCanvasWheel}
         className="block h-full w-full"
       />
 

@@ -82,12 +82,16 @@ test('Req 1: Browser content page positions tall Ad sidebar on right without ove
   assert.equal(activeTab?.pageKind, 'content');
 
   const adR = world.browser.adBannerRect;
-  const backBtn = world.browser.pageActionRects[0];
+  const cardR = world.browser.contentCardRect;
   assert.ok(adR.width >= 112 && adR.height >= 120, 'Ad banner is a tall right-hand sidebar');
-  assert.ok(backBtn, 'Back to Home action exists in left column');
+  assert.equal(
+    world.browser.pageActionRects.length,
+    0,
+    'Back to Home button should be removed from Amazing Store content page'
+  );
   assert.ok(
-    backBtn.rect.x + backBtn.rect.width < adR.x,
-    'Left column Back to Home button does not overlap right-hand Ad sidebar'
+    cardR.x + cardR.width < adR.x,
+    'Left column content card does not overlap right-hand Ad sidebar'
   );
   assert.ok(
     adR.x > world.apps.find((a) => a.id === 'browser')!.currentRect.x + 200,

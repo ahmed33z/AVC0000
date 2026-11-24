@@ -14,6 +14,8 @@ export function isInPagePlatformKind(kind?: WindowSurfaceKind | null): boolean {
     kind === 'shortcutBottom' ||
     kind === 'warningTop' ||
     kind === 'warningBottom' ||
+    kind === 'adTop' ||
+    kind === 'adBottom' ||
     kind === 'textLine'
   );
 }
@@ -178,11 +180,18 @@ export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[]
   }
 
   if (activeTab.pageKind === 'content') {
+    const cardR = world.browser.contentCardRect;
+    const cardMinY = cardR.width > 10 ? Math.max(minVisibleY + 2, cardR.y + 2) : minVisibleY + 4;
+    const cardMaxY =
+      cardR.width > 10
+        ? Math.min(maxVisibleY, cardR.y + cardR.height - 2)
+        : maxVisibleY;
+
     // 1. Invisible walkable underlines positioned directly beneath page text characters
     world.browser.contentTextLines.forEach((entry, idx) => {
       if (loadProgress < entry.revealThreshold) return;
       if (entry.width < 10) return;
-      if (entry.lineY < minVisibleY + 4 || entry.lineY > maxVisibleY) return;
+      if (entry.lineY < cardMinY || entry.lineY > cardMaxY) return;
       const minX = entry.x;
       const maxX = Math.max(minX + 8, entry.x + entry.width);
       surfaces.push({
@@ -202,35 +211,67 @@ export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[]
       });
     });
 
-    // 2. Warning box top & bottom standable surfaces (mirrors <New shortcut > behavior)
+    // 2. Warning box top & bottom standable surfaces (mirrors <New shortcut > behavior, clipped to card bounds)
     const wr = world.browser.warningBoxRect;
-    if (
-      loadProgress >= 0.62 &&
-      wr.width >= 30 &&
-      wr.height >= 16 &&
-      wr.y >= minVisibleY &&
-      wr.y + wr.height <= maxVisibleY
-    ) {
+    if (loadProgress >= 0.68 && wr.width >= 30 && wr.height >= 16) {
       const minX = wr.x + 2;
       const maxX = Math.max(minX + 4, wr.x + wr.width - 2);
+      if (wr.y >= cardMinY - 2 && wr.y <= cardMaxY) {
+        surfaces.push({
+          appId: 'browser',
+          kind: 'warningTop',
+          surfaceKey: 'warning:top',
+          surfaceY: wr.y,
+          hangY: wr.y,
+          rect: wr,
+          minX,
+          maxX,
+        });
+      }
+      const bottomY = wr.y + wr.height;
+      if (bottomY >= cardMinY && bottomY <= cardMaxY + 2) {
+        surfaces.push({
+          appId: 'browser',
+          kind: 'warningBottom',
+          surfaceKey: 'warning:bottom',
+          surfaceY: bottomY,
+          hangY: bottomY,
+          rect: wr,
+          minX,
+          maxX,
+        });
+      }
+    }
+
+    // 3. Ad box top & bottom standable surfaces (one-way platforms, jumpable from below & Down drop-through)
+    const adR = world.browser.adBannerRect;
+    if (
+      loadProgress >= 0.78 &&
+      adR.width >= 30 &&
+      adR.height >= 20 &&
+      adR.y >= minVisibleY &&
+      adR.y + adR.height <= maxVisibleY
+    ) {
+      const minX = adR.x + 2;
+      const maxX = Math.max(minX + 4, adR.x + adR.width - 2);
       surfaces.push({
         appId: 'browser',
-        kind: 'warningTop',
-        surfaceKey: 'warning:top',
-        surfaceY: wr.y,
-        hangY: wr.y,
-        rect: wr,
+        kind: 'adTop',
+        surfaceKey: 'ad:top',
+        surfaceY: adR.y,
+        hangY: adR.y,
+        rect: adR,
         minX,
         maxX,
       });
-      const bottomY = wr.y + wr.height;
+      const adBottomY = adR.y + adR.height;
       surfaces.push({
         appId: 'browser',
-        kind: 'warningBottom',
-        surfaceKey: 'warning:bottom',
-        surfaceY: bottomY,
-        hangY: bottomY,
-        rect: wr,
+        kind: 'adBottom',
+        surfaceKey: 'ad:bottom',
+        surfaceY: adBottomY,
+        hangY: adBottomY,
+        rect: adR,
         minX,
         maxX,
       });

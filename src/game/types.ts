@@ -102,6 +102,8 @@ export type WindowSurfaceKind =
   | 'shortcutBottom'
   | 'warningTop'
   | 'warningBottom'
+  | 'adTop'
+  | 'adBottom'
   | 'textLine';
 
 export interface HangState {
@@ -472,6 +474,49 @@ export interface BrowserTextLineEntry {
   revealThreshold: number;
   isHeadline?: boolean;
   isNewHeader?: boolean;
+  subNote?: {
+    text: string;
+    font: string;
+    color: string;
+    offsetX: number;
+  };
+}
+
+export type BrowserProductBoxKind = 'brushes' | 'antivirus' | 'soon';
+
+export interface BrowserProductBox {
+  id: string;
+  kind: BrowserProductBoxKind;
+  rect: Rect;
+  buttonRect?: Rect;
+  buttonLabel?: string;
+  revealThreshold: number;
+  cupArea?: {
+    cx: number;
+    cy: number;
+    scale: number;
+  };
+}
+
+export type BrowserToolbarPopupKind = 'extensions' | 'downloads' | 'profile' | null;
+
+export interface BrowserScrollbarState {
+  scrollOffset: number;
+  maxScroll: number;
+  contentHeight: number;
+  viewportHeight: number;
+  trackRect: Rect;
+  upButtonRect: Rect;
+  downButtonRect: Rect;
+  thumbRect: Rect;
+  heldButton: 'up' | 'down' | null;
+  holdElapsed: number;
+  repeatDelay: number;
+  stepPx: number;
+  continuousSpeed: number;
+  draggingThumb: boolean;
+  dragStartY: number;
+  dragStartOffset: number;
 }
 
 export type SecretBrushStatus =
@@ -529,11 +574,17 @@ export interface BrowserWindowState {
   newHeaderRect: Rect;
   contentCardRect: Rect;
   contentTextLines: BrowserTextLineEntry[];
+  productBoxes: BrowserProductBox[];
+  scrollbar: BrowserScrollbarState;
+  activeToolbarPopup: BrowserToolbarPopupKind;
   secretBrush: SecretBrushState;
   adPressTimer: number;
   adDownloadActive: boolean;
   adDownloadProgress: number;
   adDownloadComplete: boolean;
+  downloadSource: 'ad' | 'brushes' | 'antivirus' | null;
+  antivirusProtected: boolean;
+  brushPackDownloaded: boolean;
   searchQuery: string;
   searchFocused: boolean;
   searchFeedback: string;

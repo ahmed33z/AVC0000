@@ -1,5 +1,6 @@
 import {
   computeAmazingStoreContentLayout,
+  createDefaultBrowserScrollbarState,
   createDefaultSecretBrushState,
 } from './browserContent';
 import {
@@ -41,7 +42,7 @@ const BROWSER_PAGES: Record<BrowserPageKind, BrowserPageEntry> = {
   content: {
     pageKind: 'content',
     title: 'Amazing Store',
-    url: 'https://amazingstore.tech/digital/desktop',
+    url: 'https://amazingstore.tech/digital-software',
     accent: '#10B981',
   },
 };
@@ -65,7 +66,7 @@ export function createDefaultBrowserState(): BrowserWindowState {
     activeTabId: 1,
     nextTabId: 2,
     refreshTimer: 0,
-    refreshDuration: 0.72,
+    refreshDuration: 1.45,
     downloadAnimTime: 0,
     downloadItemLabel: 'patch_pack.exe',
     tabRects: [],
@@ -85,11 +86,17 @@ export function createDefaultBrowserState(): BrowserWindowState {
     newHeaderRect: { x: 0, y: 0, width: 0, height: 0 },
     contentCardRect: { x: 0, y: 0, width: 0, height: 0 },
     contentTextLines: [],
+    productBoxes: [],
+    scrollbar: createDefaultBrowserScrollbarState(),
+    activeToolbarPopup: null,
     secretBrush: createDefaultSecretBrushState(),
     adPressTimer: 0,
     adDownloadActive: false,
     adDownloadProgress: 0,
     adDownloadComplete: false,
+    downloadSource: null,
+    antivirusProtected: false,
+    brushPackDownloaded: false,
     searchQuery: '',
     searchFocused: false,
     searchFeedback: '',
@@ -1083,12 +1090,18 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
   }
   if (world.browser.adDownloadActive) {
     world.browser.downloadAnimTime += dt;
-    world.browser.adDownloadProgress = Math.min(1, world.browser.adDownloadProgress + dt * 0.92);
+    world.browser.adDownloadProgress = Math.min(1, world.browser.adDownloadProgress + dt * 0.42);
     if (world.browser.adDownloadProgress >= 1) {
       world.browser.adDownloadActive = false;
       world.browser.adDownloadComplete = true;
       world.browser.downloadAnimTime = 0;
-      if (!world.downloadedFile.active && !world.virus.active) {
+      const dlSource = world.browser.downloadSource ?? 'ad';
+      if (dlSource === 'antivirus') {
+        world.browser.antivirusProtected = true;
+        world.systemMetrics.antivirusActive = true;
+      } else if (dlSource === 'brushes') {
+        world.browser.brushPackDownloaded = true;
+      } else if (!world.downloadedFile.active && !world.virus.active) {
         world.downloadedFile.active = true;
         world.downloadedFile.hits = 0;
         world.downloadedFile.hitCooldown = 0;
@@ -1099,6 +1112,19 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
   } else {
     world.browser.downloadAnimTime = 0;
   }
+
+  // Vertical scrollbar hold repeat: initial step on press -> brief pause -> continuous smooth scroll
+  const sb = world.browser.scrollbar;
+  if (sb.heldButton) {
+    const prevElapsed = sb.holdElapsed;
+    sb.holdElapsed += dt;
+    if (sb.holdElapsed >= sb.repeatDelay && sb.maxScroll > 0) {
+      const activeDt = prevElapsed < sb.repeatDelay ? sb.holdElapsed - sb.repeatDelay : dt;
+      const dir = sb.heldButton === 'up' ? -1 : 1;
+      sb.scrollOffset = clamp(sb.scrollOffset + dir * sb.continuousSpeed * activeDt, 0, sb.maxScroll);
+    }
+  }
+
   updateBrowserLayoutRects(world);
 
   // Start menu smooth rise + automatic hide after a few seconds
@@ -1245,8 +1271,9 @@ export function openAppFromStickman(world: DesktopWorld, appId: AppId): boolean 
     app.pushVx = 0;
     world.startMenu.isOpen = false;
     if (appId === 'browser') {
-      world.browser.refreshDuration = 0.6;
-      world.browser.refreshTimer = 0.6;
+      world.browser.refreshDuration = 1.25;
+      world.browser.refreshTimer = 1.25;
+      world.browser.activeToolbarPopup = null;
     }
     return true;
   }
@@ -1324,6 +1351,15 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.newHeaderRect = { ...offRect };
     bState.contentCardRect = { ...offRect };
     bState.contentTextLines = [];
+    bState.productBoxes = [];
+    bState.scrollbar.trackRect = { ...offRect };
+    bState.scrollbar.upButtonRect = { ...offRect };
+    bState.scrollbar.downButtonRect = { ...offRect };
+    bState.scrollbar.thumbRect = { ...offRect };
+    bState.scrollbar.maxScroll = 0;
+    bState.scrollbar.contentHeight = 0;
+    bState.scrollbar.heldButton = null;
+    bState.scrollbar.draggingThumb = false;
     bState.secretBrush.dockRect = { ...offRect };
     bState.quickLinkRects = [];
     bState.pageActionRects = [];
@@ -1366,7 +1402,7 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     height: 22,
   };
 
-  // Nav & Address Bar + Top-Right 3 Icons (Profile Avatar, Download Indicator, Extensions)
+  // Nav & Address Bar + Top-Right 3 Toolbar Icons (left to right: Extensions Puzzle -> Download Arrow -> Profile Avatar)
   const navY = bodyY + tabBarH + 5;
   bState.backButtonRect = { x: bodyX + 10, y: navY, width: 24, height: 24 };
   bState.forwardButtonRect = { x: bodyX + 38, y: navY, width: 24, height: 24 };
@@ -1374,19 +1410,19 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
   bState.homeButtonRect = { x: bodyX + 94, y: navY, width: 24, height: 24 };
 
   const navIconSize = 22;
-  const navIconGap = 3;
-  const extX = bodyX + bodyW - navIconSize - 10;
-  const dlX = extX - navIconSize - navIconGap;
-  const profX = dlX - navIconSize - navIconGap;
-  bState.profileIconRect = { x: profX, y: navY + 1, width: navIconSize, height: navIconSize };
-  bState.downloadIconRect = { x: dlX, y: navY + 1, width: navIconSize, height: navIconSize };
+  const navIconGap = 4;
+  const profX = bodyX + bodyW - navIconSize - 10;
+  const dlX = profX - navIconSize - navIconGap;
+  const extX = dlX - navIconSize - navIconGap;
   bState.extensionsIconRect = { x: extX, y: navY + 1, width: navIconSize, height: navIconSize };
+  bState.downloadIconRect = { x: dlX, y: navY + 1, width: navIconSize, height: navIconSize };
+  bState.profileIconRect = { x: profX, y: navY + 1, width: navIconSize, height: navIconSize };
 
   const addrX = bodyX + 124;
   bState.addressBarRect = {
     x: addrX,
     y: navY - 1,
-    width: Math.max(48, profX - addrX - 8),
+    width: Math.max(48, extX - addrX - 8),
     height: 26,
   };
 
@@ -1397,6 +1433,17 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
   const viewH = Math.max(24, bodyH - (tabBarH + navBarH + 16));
   const activeTab = getActiveBrowserTab(world);
 
+  const resetScrollbar = () => {
+    bState.scrollbar.trackRect = { ...offRect };
+    bState.scrollbar.upButtonRect = { ...offRect };
+    bState.scrollbar.downButtonRect = { ...offRect };
+    bState.scrollbar.thumbRect = { ...offRect };
+    bState.scrollbar.maxScroll = 0;
+    bState.scrollbar.contentHeight = 0;
+    bState.scrollbar.viewportHeight = 0;
+    bState.scrollbar.scrollOffset = 0;
+  };
+
   if (!world.systemMetrics.wifiConnected) {
     bState.searchBarRect = { ...offRect };
     bState.searchSubmitRect = { ...offRect };
@@ -1405,6 +1452,8 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.newHeaderRect = { ...offRect };
     bState.contentCardRect = { ...offRect };
     bState.contentTextLines = [];
+    bState.productBoxes = [];
+    resetScrollbar();
     bState.secretBrush.dockRect = { ...offRect };
     bState.pageActionRects = [];
     // Reconnect button rect inside offline viewport
@@ -1427,6 +1476,8 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.newHeaderRect = { ...offRect };
     bState.contentCardRect = { ...offRect };
     bState.contentTextLines = [];
+    bState.productBoxes = [];
+    resetScrollbar();
     bState.secretBrush.dockRect = { ...offRect };
     const barW = Math.min(480, Math.max(150, viewW * 0.76));
     const barH = 28;
@@ -1474,24 +1525,33 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.searchBarRect = { ...offRect };
     bState.searchSubmitRect = { ...offRect };
     bState.quickLinkRects = [];
+    bState.pageActionRects = [];
 
     const bottomReserve = 8;
     const availH = Math.max(46, viewH - bottomReserve);
 
-    if (viewW >= 250) {
-      const adW = clamp(viewW * 0.32, 112, 300);
+    // Far-right vertical scrollbar strip (outside/to the right of Ad sidebar)
+    const scrollW = bodyW >= 260 ? 16 : 12;
+    const scrollX = bodyX + bodyW - scrollW - 3;
+    const scrollY = bodyY + tabBarH + navBarH + 2;
+    const scrollH = Math.max(36, bodyH - tabBarH - navBarH - 6);
+    const availRight = scrollX - 8;
+    const innerViewW = Math.max(40, availRight - viewX);
+
+    if (innerViewW >= 230) {
+      const adW = clamp(innerViewW * 0.31, 112, 290);
       const adH = Math.max(46, availH - 12);
       bState.adBannerRect = {
-        x: viewX + viewW - adW - 4,
+        x: availRight - adW,
         y: viewY + 6,
         width: adW,
         height: adH,
       };
     } else {
-      const adW = Math.max(110, viewW - 12);
+      const adW = Math.max(110, innerViewW - 8);
       const adH = clamp(availH * 0.42, 34, 52);
       bState.adBannerRect = {
-        x: viewX + 6,
+        x: viewX + 4,
         y: viewY + Math.max(26, availH - adH - 6),
         width: adW,
         height: adH,
@@ -1501,40 +1561,55 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     const storeLayout = computeAmazingStoreContentLayout(
       viewX,
       viewY,
-      viewW,
+      innerViewW,
       viewH,
-      bState.adBannerRect
+      bState.adBannerRect,
+      bState.scrollbar.scrollOffset
     );
     bState.contentCardRect = storeLayout.contentCardRect;
     bState.newHeaderRect = storeLayout.newHeaderRect;
     bState.warningBoxRect = storeLayout.warningBoxRect;
     bState.contentTextLines = storeLayout.contentTextLines;
+    bState.productBoxes = storeLayout.productBoxes;
     bState.secretBrush.dockRect = storeLayout.brushDockRect;
     bState.secretBrush.scale = storeLayout.brushScale;
 
-    const leftColW = Math.max(60, bState.adBannerRect.x - viewX - 10);
-    if (viewW >= 250 && viewH >= 96 && leftColW >= 150) {
-      const btnH = availH >= 280 && leftColW >= 460 ? 28 : 20;
-      const brushRight =
-        storeLayout.brushDockRect.width > 0
-          ? storeLayout.brushDockRect.x + storeLayout.brushDockRect.width + 8
-          : viewX + 90;
-      const maxBtnW = Math.max(58, viewX + leftColW - 10 - brushRight);
-      const btnW = Math.min(maxBtnW, clamp(leftColW * 0.24, 72, 126));
-      bState.pageActionRects = [
-        {
-          id: 'openHome',
-          label: 'Back to Home',
-          rect: {
-            x: viewX + leftColW - btnW - 10,
-            y: viewY + (availH >= 280 && leftColW >= 460 ? 16 : 10),
-            width: btnW,
-            height: btnH,
-          },
-        },
-      ];
+    // Update Scrollbar metrics & interactive rects
+    const sbState = bState.scrollbar;
+    const vpH = storeLayout.contentCardRect.height > 10 ? storeLayout.contentCardRect.height : viewH;
+    sbState.maxScroll = storeLayout.maxScroll;
+    sbState.contentHeight = storeLayout.contentHeight;
+    sbState.viewportHeight = vpH;
+    sbState.scrollOffset = clamp(sbState.scrollOffset, 0, sbState.maxScroll);
+
+    const btnH = Math.min(18, Math.max(12, Math.floor(scrollH * 0.12)));
+    sbState.upButtonRect = { x: scrollX, y: scrollY, width: scrollW, height: btnH };
+    sbState.downButtonRect = { x: scrollX, y: scrollY + scrollH - btnH, width: scrollW, height: btnH };
+    sbState.trackRect = {
+      x: scrollX,
+      y: scrollY + btnH + 2,
+      width: scrollW,
+      height: Math.max(12, scrollH - (btnH + 2) * 2),
+    };
+    const innerTrackH = Math.max(8, sbState.trackRect.height - 4);
+    if (sbState.maxScroll <= 0.5) {
+      sbState.thumbRect = {
+        x: sbState.trackRect.x + 2,
+        y: sbState.trackRect.y + 2,
+        width: Math.max(4, sbState.trackRect.width - 4),
+        height: innerTrackH,
+      };
     } else {
-      bState.pageActionRects = [];
+      const ratio = clamp(vpH / Math.max(vpH + 1, sbState.contentHeight), 0.16, 0.92);
+      const thumbH = Math.max(20, Math.min(innerTrackH, Math.round(innerTrackH * ratio)));
+      const travel = Math.max(0, innerTrackH - thumbH);
+      const tScroll = sbState.scrollOffset / sbState.maxScroll;
+      sbState.thumbRect = {
+        x: sbState.trackRect.x + 2,
+        y: sbState.trackRect.y + 2 + travel * tScroll,
+        width: Math.max(4, sbState.trackRect.width - 4),
+        height: thumbH,
+      };
     }
   } else {
     bState.searchBarRect = { ...offRect };
@@ -1544,6 +1619,8 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.newHeaderRect = { ...offRect };
     bState.contentCardRect = { ...offRect };
     bState.contentTextLines = [];
+    bState.productBoxes = [];
+    resetScrollbar();
     bState.secretBrush.dockRect = { ...offRect };
     bState.quickLinkRects = [];
 
@@ -1611,8 +1688,10 @@ export function addBrowserTab(world: DesktopWorld, pageKind: BrowserPageKind = '
   bState.tabs.push(tab);
   bState.activeTabId = tab.id;
   bState.searchFocused = false;
-  bState.refreshDuration = 0.6;
-  bState.refreshTimer = 0.6;
+  bState.activeToolbarPopup = null;
+  bState.scrollbar.scrollOffset = 0;
+  bState.refreshDuration = 1.25;
+  bState.refreshTimer = 1.25;
   updateBrowserLayoutRects(world);
   return tab;
 }
@@ -1622,9 +1701,14 @@ export function navigateBrowserPage(world: DesktopWorld, pageKind: BrowserPageKi
   if (!tab) return false;
   const entry = BROWSER_PAGES[pageKind];
   world.browser.searchFocused = false;
+  world.browser.activeToolbarPopup = null;
+  world.browser.scrollbar.scrollOffset = 0;
+  world.browser.scrollbar.heldButton = null;
+  world.browser.scrollbar.draggingThumb = false;
   if (tab.pageKind === pageKind) {
-    world.browser.refreshDuration = 0.72;
-    world.browser.refreshTimer = 0.72;
+    world.browser.refreshDuration = 1.45;
+    world.browser.refreshTimer = 1.45;
+    updateBrowserLayoutRects(world);
     return true;
   }
   const nextHistory = tab.history.slice(0, tab.historyIndex + 1);
@@ -1635,8 +1719,8 @@ export function navigateBrowserPage(world: DesktopWorld, pageKind: BrowserPageKi
   tab.title = entry.title;
   tab.url = entry.url;
   tab.accent = entry.accent;
-  world.browser.refreshDuration = 0.72;
-  world.browser.refreshTimer = 0.72;
+  world.browser.refreshDuration = 1.45;
+  world.browser.refreshTimer = 1.45;
   updateBrowserLayoutRects(world);
   return true;
 }
@@ -1651,8 +1735,10 @@ export function browserGoBack(world: DesktopWorld): boolean {
   tab.url = entry.url;
   tab.accent = entry.accent;
   world.browser.searchFocused = false;
-  world.browser.refreshDuration = 0.55;
-  world.browser.refreshTimer = 0.55;
+  world.browser.activeToolbarPopup = null;
+  world.browser.scrollbar.scrollOffset = 0;
+  world.browser.refreshDuration = 1.1;
+  world.browser.refreshTimer = 1.1;
   updateBrowserLayoutRects(world);
   return true;
 }
@@ -1667,15 +1753,18 @@ export function browserGoForward(world: DesktopWorld): boolean {
   tab.url = entry.url;
   tab.accent = entry.accent;
   world.browser.searchFocused = false;
-  world.browser.refreshDuration = 0.55;
-  world.browser.refreshTimer = 0.55;
+  world.browser.activeToolbarPopup = null;
+  world.browser.scrollbar.scrollOffset = 0;
+  world.browser.refreshDuration = 1.1;
+  world.browser.refreshTimer = 1.1;
   updateBrowserLayoutRects(world);
   return true;
 }
 
 export function browserRefresh(world: DesktopWorld): void {
-  world.browser.refreshDuration = 0.72;
-  world.browser.refreshTimer = 0.72;
+  world.browser.activeToolbarPopup = null;
+  world.browser.refreshDuration = 1.45;
+  world.browser.refreshTimer = 1.45;
 }
 
 export function resolveBrowserSearchTarget(query: string): BrowserPageKind | null {
@@ -1697,19 +1786,34 @@ export function resolveBrowserSearchTarget(query: string): BrowserPageKind | nul
   return 'search';
 }
 
-export function triggerBrowserAdDownload(world: DesktopWorld): boolean {
+export function triggerBrowserAdDownload(
+  world: DesktopWorld,
+  source: 'ad' | 'brushes' | 'antivirus' = 'ad'
+): boolean {
   const bState = world.browser;
-  bState.adPressTimer = 0.24;
-  if (!bState.adDownloadActive) {
-    if (!world.downloadedFile.active && !world.virus.active) {
-      bState.adDownloadActive = true;
-      bState.adDownloadProgress = 0;
-      bState.adDownloadComplete = false;
-      bState.downloadAnimTime = 0;
-    } else {
-      bState.adDownloadProgress = 1;
-      bState.adDownloadComplete = true;
+  bState.activeToolbarPopup = null;
+  bState.downloadSource = source;
+  if (source === 'ad') {
+    bState.adPressTimer = 0.24;
+    bState.downloadItemLabel = 'patch_pack.exe';
+    if (!bState.adDownloadActive) {
+      if (!world.downloadedFile.active && !world.virus.active) {
+        bState.adDownloadActive = true;
+        bState.adDownloadProgress = 0;
+        bState.adDownloadComplete = false;
+        bState.downloadAnimTime = 0;
+      } else {
+        bState.adDownloadProgress = 1;
+        bState.adDownloadComplete = true;
+      }
     }
+  } else {
+    bState.downloadItemLabel =
+      source === 'brushes' ? 'amazing_brushes_v2.zip' : 'stickguard_shield.exe';
+    bState.adDownloadActive = true;
+    bState.adDownloadProgress = 0;
+    bState.adDownloadComplete = false;
+    bState.downloadAnimTime = 0;
   }
   updateBrowserLayoutRects(world);
   return true;
@@ -1751,8 +1855,8 @@ export function submitBrowserSearch(world: DesktopWorld, customQuery?: string): 
   tab.url = entry.url;
   tab.accent = entry.accent;
   bState.searchFeedback = `Search: "${cleanQuery}"`;
-  bState.refreshDuration = 0.65;
-  bState.refreshTimer = 0.65;
+  bState.refreshDuration = 1.25;
+  bState.refreshTimer = 1.25;
   updateBrowserLayoutRects(world);
   return 'search';
 }
@@ -1777,6 +1881,87 @@ export function activateBrowserPageAction(world: DesktopWorld, actionId: string)
   return false;
 }
 
+export function scrollBrowserBy(world: DesktopWorld, deltaPx: number): boolean {
+  const sb = world.browser.scrollbar;
+  if (sb.maxScroll <= 0) return false;
+  const next = clamp(sb.scrollOffset + deltaPx, 0, sb.maxScroll);
+  const changed = Math.abs(next - sb.scrollOffset) > 0.01;
+  sb.scrollOffset = next;
+  updateBrowserLayoutRects(world);
+  return changed;
+}
+
+export function beginBrowserScrollbarPress(world: DesktopWorld, wx: number, wy: number): boolean {
+  const browserApp = world.apps.find((a) => a.id === 'browser');
+  if (!browserApp || browserApp.status !== 'open' || browserApp.animProgress < 0.6) {
+    return false;
+  }
+  if (!pointInRect(wx, wy, browserApp.currentRect, 0)) return false;
+  if (isPointOccludedByFrontWindow(world, 'browser', wx, wy)) return false;
+  const activeTab = getActiveBrowserTab(world);
+  if (!world.systemMetrics.wifiConnected || activeTab.pageKind !== 'content') return false;
+
+  updateBrowserLayoutRects(world);
+  const sb = world.browser.scrollbar;
+
+  if (sb.upButtonRect.width > 4 && pointInRect(wx, wy, sb.upButtonRect, 2)) {
+    world.browser.activeToolbarPopup = null;
+    sb.heldButton = 'up';
+    sb.holdElapsed = 0;
+    sb.draggingThumb = false;
+    sb.scrollOffset = clamp(sb.scrollOffset - sb.stepPx, 0, sb.maxScroll);
+    updateBrowserLayoutRects(world);
+    return true;
+  }
+
+  if (sb.downButtonRect.width > 4 && pointInRect(wx, wy, sb.downButtonRect, 2)) {
+    world.browser.activeToolbarPopup = null;
+    sb.heldButton = 'down';
+    sb.holdElapsed = 0;
+    sb.draggingThumb = false;
+    sb.scrollOffset = clamp(sb.scrollOffset + sb.stepPx, 0, sb.maxScroll);
+    updateBrowserLayoutRects(world);
+    return true;
+  }
+
+  if (sb.thumbRect.width > 2 && pointInRect(wx, wy, sb.thumbRect, 3)) {
+    world.browser.activeToolbarPopup = null;
+    sb.draggingThumb = true;
+    sb.dragStartY = wy;
+    sb.dragStartOffset = sb.scrollOffset;
+    sb.heldButton = null;
+    return true;
+  }
+
+  if (sb.trackRect.width > 4 && pointInRect(wx, wy, sb.trackRect, 2)) {
+    world.browser.activeToolbarPopup = null;
+    const step = Math.max(sb.stepPx * 2, sb.viewportHeight * 0.65);
+    const dir = wy < sb.thumbRect.y ? -1 : 1;
+    sb.scrollOffset = clamp(sb.scrollOffset + dir * step, 0, sb.maxScroll);
+    updateBrowserLayoutRects(world);
+    return true;
+  }
+
+  return false;
+}
+
+export function moveBrowserScrollbarDrag(world: DesktopWorld, wy: number): boolean {
+  const sb = world.browser.scrollbar;
+  if (!sb.draggingThumb || sb.maxScroll <= 0) return false;
+  const travel = Math.max(1, sb.trackRect.height - 4 - sb.thumbRect.height);
+  const dy = wy - sb.dragStartY;
+  sb.scrollOffset = clamp(sb.dragStartOffset + (dy / travel) * sb.maxScroll, 0, sb.maxScroll);
+  updateBrowserLayoutRects(world);
+  return true;
+}
+
+export function endBrowserScrollbarPress(world: DesktopWorld): void {
+  const sb = world.browser.scrollbar;
+  sb.heldButton = null;
+  sb.holdElapsed = 0;
+  sb.draggingThumb = false;
+}
+
 export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: number): boolean {
   const browserApp = world.apps.find((a) => a.id === 'browser');
   if (!browserApp || browserApp.status !== 'open' || browserApp.animProgress < 0.6) {
@@ -1791,6 +1976,25 @@ export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: num
   bringWindowToFront(world, 'browser');
   updateBrowserLayoutRects(world);
   const bState = world.browser;
+
+  // Top-right 3 clickable toolbar icons: Extensions, Download, Profile Avatar (no visual outline)
+  if (bState.extensionsIconRect.width > 4 && pointInRect(wx, wy, bState.extensionsIconRect, 2)) {
+    bState.searchFocused = false;
+    bState.activeToolbarPopup = bState.activeToolbarPopup === 'extensions' ? null : 'extensions';
+    return true;
+  }
+  if (bState.downloadIconRect.width > 4 && pointInRect(wx, wy, bState.downloadIconRect, 2)) {
+    bState.searchFocused = false;
+    bState.activeToolbarPopup = bState.activeToolbarPopup === 'downloads' ? null : 'downloads';
+    return true;
+  }
+  if (bState.profileIconRect.width > 4 && pointInRect(wx, wy, bState.profileIconRect, 2)) {
+    bState.searchFocused = false;
+    bState.activeToolbarPopup = bState.activeToolbarPopup === 'profile' ? null : 'profile';
+    return true;
+  }
+
+  bState.activeToolbarPopup = null;
 
   if (pointInRect(wx, wy, bState.newTabButtonRect, 2)) {
     addBrowserTab(world, 'newtab');
@@ -1834,8 +2038,32 @@ export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: num
 
   bState.searchFocused = false;
 
+  // Scrollbar button clicks (also supported via beginBrowserScrollbarPress for hold repeat)
+  if (bState.scrollbar.upButtonRect.width > 4 && pointInRect(wx, wy, bState.scrollbar.upButtonRect, 2)) {
+    scrollBrowserBy(world, -bState.scrollbar.stepPx);
+    return true;
+  }
+  if (bState.scrollbar.downButtonRect.width > 4 && pointInRect(wx, wy, bState.scrollbar.downButtonRect, 2)) {
+    scrollBrowserBy(world, bState.scrollbar.stepPx);
+    return true;
+  }
+
+  // Product Boxes buttons inside clipped Amazing Store card
+  const cardR = bState.contentCardRect;
+  if (cardR.width > 10 && pointInRect(wx, wy, cardR, 0)) {
+    for (const box of bState.productBoxes) {
+      if (
+        (box.kind === 'brushes' || box.kind === 'antivirus') &&
+        box.buttonRect &&
+        pointInRect(wx, wy, box.buttonRect, 2)
+      ) {
+        return triggerBrowserAdDownload(world, box.kind);
+      }
+    }
+  }
+
   if (bState.adBannerRect.width > 0 && pointInRect(wx, wy, bState.adBannerRect, 2)) {
-    return triggerBrowserAdDownload(world);
+    return triggerBrowserAdDownload(world, 'ad');
   }
 
   for (const pa of bState.pageActionRects) {

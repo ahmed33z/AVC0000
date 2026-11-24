@@ -633,25 +633,27 @@ function renderWindowBody(
     ctx.fillText(shownUrl, addrR.x + 26, addrR.y + 16.5);
     ctx.restore();
 
-    // Top-Right 3 Toolbar Icons: Stick-figure Avatar, Download Arrow, Extensions Puzzle
-    const profR = bState.profileIconRect;
-    if (profR.width > 8) {
-      const pcx = profR.x + profR.width * 0.5;
-      const pcy = profR.y + profR.height * 0.5;
+    // Top-Right 3 Toolbar Icons (left to right: Extensions Puzzle, Download Arrow, Dark Profile Avatar Badge) — ZERO selection borders/outlines
+    const extR = bState.extensionsIconRect;
+    if (extR.width > 8) {
+      const ecx = extR.x + extR.width * 0.5;
+      const ecy = extR.y + extR.height * 0.5;
       ctx.save();
-      ctx.strokeStyle = '#334155';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.arc(pcx, pcy, 8, 0, Math.PI * 2);
-      ctx.stroke();
-      // Stick-figure avatar silhouette inside ring
       ctx.fillStyle = '#1E293B';
+      // Realistic puzzle-piece extension glyph (top tab, right tab, concave left socket)
       ctx.beginPath();
-      ctx.arc(pcx, pcy - 2.3, 2.3, 0, Math.PI * 2);
+      ctx.moveTo(ecx - 5.2, ecy - 3.6);
+      ctx.lineTo(ecx - 1.7, ecy - 3.6);
+      ctx.bezierCurveTo(ecx - 2.3, ecy - 7.1, ecx + 2.3, ecy - 7.1, ecx + 1.7, ecy - 3.6);
+      ctx.lineTo(ecx + 4.4, ecy - 3.6);
+      ctx.lineTo(ecx + 4.4, ecy - 1.2);
+      ctx.bezierCurveTo(ecx + 7.9, ecy - 1.8, ecx + 7.9, ecy + 2.6, ecx + 4.4, ecy + 2.0);
+      ctx.lineTo(ecx + 4.4, ecy + 5.2);
+      ctx.lineTo(ecx - 5.2, ecy + 5.2);
+      ctx.lineTo(ecx - 5.2, ecy + 2.1);
+      ctx.bezierCurveTo(ecx - 2.3, ecy + 2.7, ecx - 2.3, ecy - 1.7, ecx - 5.2, ecy - 1.1);
+      ctx.closePath();
       ctx.fill();
-      ctx.beginPath();
-      ctx.arc(pcx, pcy + 5.8, 4.6, Math.PI * 1.15, Math.PI * 1.85);
-      ctx.stroke();
       ctx.restore();
     }
 
@@ -728,26 +730,31 @@ function renderWindowBody(
       ctx.restore();
     }
 
-    const extR = bState.extensionsIconRect;
-    if (extR.width > 8) {
-      const ecx = extR.x + extR.width * 0.5;
-      const ecy = extR.y + extR.height * 0.5;
+    // Far-right Profile Avatar: dark circular badge containing a clean light stick-figure head and shoulders
+    const profR = bState.profileIconRect;
+    if (profR.width > 8) {
+      const pcx = profR.x + profR.width * 0.5;
+      const pcy = profR.y + profR.height * 0.5;
+      const badgeR = 8.8;
       ctx.save();
-      ctx.strokeStyle = '#1E293B';
-      ctx.lineWidth = 1.45;
-      ctx.lineJoin = 'round';
-      // Crisp extensions puzzle-piece glyph
+      ctx.fillStyle = '#1E293B';
       ctx.beginPath();
-      ctx.moveTo(ecx - 4.5, ecy - 3.5);
-      ctx.lineTo(ecx - 1.5, ecy - 3.5);
-      ctx.arc(ecx, ecy - 3.5, 1.8, Math.PI, 0, false);
-      ctx.lineTo(ecx + 4.2, ecy - 3.5);
-      ctx.lineTo(ecx + 4.2, ecy - 1.2);
-      ctx.arc(ecx + 4.2, ecy + 0.5, 1.7, -Math.PI * 0.5, Math.PI * 0.5, false);
-      ctx.lineTo(ecx + 4.2, ecy + 4.8);
-      ctx.lineTo(ecx - 4.5, ecy + 4.8);
-      ctx.closePath();
-      ctx.stroke();
+      ctx.arc(pcx, pcy, badgeR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Clip inside dark badge and render clean light head & shoulders silhouette
+      ctx.beginPath();
+      ctx.arc(pcx, pcy, badgeR, 0, Math.PI * 2);
+      ctx.clip();
+
+      ctx.fillStyle = '#F8FAFC';
+      ctx.beginPath();
+      ctx.arc(pcx, pcy - 2.3, 2.75, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(pcx, pcy + 7.2, 5.8, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.fill();
       ctx.restore();
     }
 
@@ -968,9 +975,213 @@ function renderWindowBody(
 
           const isLargeLeft = leftW >= 460 && leftH >= 240;
 
-          // Progressive text rendering synced with invisible walkable lines beneath each line
+          // 1. Product Boxes Grid (Brushes, Antivirus, < soon >) rendered first as backgrounds
+          for (const box of bState.productBoxes) {
+            if (loadProgress < box.revealThreshold) continue;
+            const br = box.rect;
+            if (br.y + br.height < leftY - 8 || br.y > leftY + leftH + 8) continue;
+
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, (loadProgress - box.revealThreshold) / 0.14);
+            roundedRectPath(ctx, br.x, br.y, br.width, br.height, 7);
+
+            if (box.kind === 'soon') {
+              ctx.fillStyle = '#F8FAFC';
+              ctx.fill();
+              ctx.setLineDash([4, 3]);
+              ctx.strokeStyle = '#CBD5E1';
+              ctx.lineWidth = 1.2;
+              ctx.stroke();
+              ctx.setLineDash([]);
+
+              ctx.fillStyle = '#64748B';
+              ctx.font = `600 ${isLargeLeft ? 13 : 10}px "JetBrains Mono", monospace`;
+              ctx.textAlign = 'center';
+              ctx.fillText('< soon >', br.x + br.width * 0.5, br.y + br.height * 0.5 + 4);
+              ctx.restore();
+              continue;
+            }
+
+            ctx.fillStyle = box.kind === 'antivirus' && bState.antivirusProtected ? '#F0FDF4' : '#F8FAFC';
+            ctx.fill();
+            ctx.strokeStyle =
+              box.kind === 'antivirus' && bState.antivirusProtected ? '#86EFAC' : '#CBD5E1';
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+
+            if (box.kind === 'brushes') {
+              // Brushes box interior illustration: cup/holder with 3 colorful paintbrushes
+              if (box.cupArea) {
+                const { cx: cupCx, cy: cupCy, scale: cupScale } = box.cupArea;
+                ctx.save();
+                ctx.translate(cupCx, cupCy);
+                ctx.scale(cupScale, cupScale);
+
+                ctx.fillStyle = '#EFF6FF';
+                ctx.beginPath();
+                ctx.arc(0, -2, 26, 0, Math.PI * 2);
+                ctx.fill();
+
+                const cupBrushes = [
+                  { angle: -0.34, x: -7, handle: '#2563EB', tip: '#38BDF8', h: 28 },
+                  { angle: 0.04, x: 0, handle: '#D97706', tip: '#F59E0B', h: 31 },
+                  { angle: 0.36, x: 7, handle: '#DC2626', tip: '#FB7185', h: 27 },
+                ];
+                for (const brItem of cupBrushes) {
+                  ctx.save();
+                  ctx.translate(brItem.x, 4);
+                  ctx.rotate(brItem.angle);
+                  ctx.fillStyle = brItem.handle;
+                  ctx.fillRect(-2.1, -brItem.h, 4.2, brItem.h);
+                  ctx.fillStyle = '#CBD5E1';
+                  ctx.fillRect(-2.3, -brItem.h - 5, 4.6, 5);
+                  ctx.fillStyle = brItem.tip;
+                  ctx.beginPath();
+                  ctx.moveTo(-2.5, -brItem.h - 5);
+                  ctx.quadraticCurveTo(-3.2, -brItem.h - 11, 0, -brItem.h - 14);
+                  ctx.quadraticCurveTo(3.2, -brItem.h - 11, 2.5, -brItem.h - 5);
+                  ctx.closePath();
+                  ctx.fill();
+                  ctx.restore();
+                }
+
+                ctx.beginPath();
+                ctx.moveTo(-14, -2);
+                ctx.lineTo(14, -2);
+                ctx.lineTo(10.5, 21);
+                ctx.lineTo(-10.5, 21);
+                ctx.closePath();
+                ctx.fillStyle = '#334155';
+                ctx.fill();
+                ctx.strokeStyle = '#0F172A';
+                ctx.lineWidth = 1.4;
+                ctx.stroke();
+
+                roundedRectPath(ctx, -15.5, -4.5, 31, 5, 2.5);
+                ctx.fillStyle = '#64748B';
+                ctx.fill();
+                ctx.strokeStyle = '#0F172A';
+                ctx.lineWidth = 1.1;
+                ctx.stroke();
+                ctx.restore();
+              }
+
+              // Download button inside Brushes product box
+              if (box.buttonRect) {
+                const btnR = box.buttonRect;
+                const isThisDownloading =
+                  bState.adDownloadActive && bState.downloadSource === 'brushes';
+                roundedRectPath(ctx, btnR.x, btnR.y, btnR.width, btnR.height, 5);
+                ctx.fillStyle = isThisDownloading
+                  ? '#0284C7'
+                  : bState.brushPackDownloaded
+                    ? '#059669'
+                    : '#10B981';
+                ctx.fill();
+                ctx.fillStyle = '#FFFFFF';
+                ctx.font = `700 ${isLargeLeft ? 11.5 : 9}px system-ui, sans-serif`;
+                ctx.textAlign = 'center';
+                ctx.fillText(
+                  isThisDownloading
+                    ? 'Downloading...'
+                    : bState.brushPackDownloaded
+                      ? 'Downloaded'
+                      : 'Download',
+                  btnR.x + btnR.width * 0.5,
+                  btnR.y + btnR.height * 0.5 + (isLargeLeft ? 4 : 3)
+                );
+              }
+            } else if (box.kind === 'antivirus') {
+              const avPad = isLargeLeft ? 18 : 8;
+              const shieldCx = br.x + br.width - avPad - (isLargeLeft ? 42 : 12);
+              const shieldCy = br.y + (isLargeLeft ? br.height * 0.44 : avPad + 12);
+              const shieldScale = isLargeLeft ? 2.25 : 0.78;
+              ctx.save();
+              ctx.translate(shieldCx, shieldCy);
+              ctx.scale(shieldScale, shieldScale);
+              ctx.beginPath();
+              ctx.moveTo(0, -13);
+              ctx.lineTo(11, -9);
+              ctx.lineTo(10, 2);
+              ctx.quadraticCurveTo(8, 10, 0, 14);
+              ctx.quadraticCurveTo(-8, 10, -10, 2);
+              ctx.lineTo(-11, -9);
+              ctx.closePath();
+              ctx.fillStyle = bState.antivirusProtected ? '#10B981' : '#0284C7';
+              ctx.fill();
+              ctx.strokeStyle = '#FFFFFF';
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.moveTo(-4, 0.5);
+              ctx.lineTo(-1, 3.8);
+              ctx.lineTo(5, -3.5);
+              ctx.stroke();
+              ctx.restore();
+
+              ctx.fillStyle = '#0F172A';
+              ctx.font = `800 ${isLargeLeft ? 20 : 10.5}px system-ui, sans-serif`;
+              ctx.textAlign = 'left';
+              ctx.fillText('Antivirus', br.x + avPad, br.y + avPad + (isLargeLeft ? 20 : 10));
+
+              ctx.fillStyle = bState.antivirusProtected ? '#047857' : '#475569';
+              ctx.font = `500 ${isLargeLeft ? 13.5 : 8}px system-ui, sans-serif`;
+              drawWrappedText(
+                ctx,
+                bState.antivirusProtected
+                  ? isLargeLeft
+                    ? 'Real-time StickGuard shield is active and scanning files.'
+                    : 'StickGuard shield is active.'
+                  : isLargeLeft
+                    ? 'Protect desktop from harmful downloads and rogue programs.'
+                    : 'Protect desktop from harmful downloads.',
+                br.x + avPad,
+                br.y + avPad + (isLargeLeft ? 48 : 24),
+                Math.max(40, br.width - avPad * 2 - (isLargeLeft ? 96 : 24)),
+                isLargeLeft ? 18 : 11,
+                2,
+                'left'
+              );
+
+              if (isLargeLeft && br.height >= 220) {
+                const featY = br.y + avPad + 98;
+                ctx.fillStyle = '#334155';
+                ctx.font = '500 12px system-ui, sans-serif';
+                ctx.fillText('• Suspicious ad payload inspection', br.x + avPad, featY);
+                ctx.fillText('• Instant executable quarantine', br.x + avPad, featY + 20);
+              }
+
+              if (box.buttonRect) {
+                const btnR = box.buttonRect;
+                const isThisDownloading =
+                  bState.adDownloadActive && bState.downloadSource === 'antivirus';
+                roundedRectPath(ctx, btnR.x, btnR.y, btnR.width, btnR.height, 5);
+                ctx.fillStyle = isThisDownloading
+                  ? '#0284C7'
+                  : bState.antivirusProtected
+                    ? '#059669'
+                    : '#0F172A';
+                ctx.fill();
+                ctx.fillStyle = '#FFFFFF';
+                ctx.font = `700 ${isLargeLeft ? 12 : 9}px system-ui, sans-serif`;
+                ctx.textAlign = 'center';
+                ctx.fillText(
+                  isThisDownloading
+                    ? 'Downloading...'
+                    : bState.antivirusProtected
+                      ? 'Active'
+                      : 'Download',
+                  btnR.x + btnR.width * 0.5,
+                  btnR.y + btnR.height * 0.5 + (isLargeLeft ? 4 : 3)
+                );
+              }
+            }
+            ctx.restore();
+          }
+
+          // 2. Progressive text rendering ON TOP of product box backgrounds (synced with invisible walkable lines)
           for (const entry of bState.contentTextLines) {
             if (loadProgress < entry.revealThreshold) continue;
+            if (entry.baselineY < leftY - 12 || entry.baselineY > leftY + leftH + 24) continue;
             ctx.save();
             ctx.globalAlpha = Math.min(1, (loadProgress - entry.revealThreshold) / 0.14);
             ctx.fillStyle = entry.color;
@@ -981,12 +1192,27 @@ function renderWindowBody(
               entry.width = measuredW;
             }
             ctx.fillText(entry.text, entry.x, entry.baselineY);
+            if (entry.subNote) {
+              ctx.fillStyle = entry.subNote.color;
+              ctx.font = entry.subNote.font;
+              ctx.fillText(
+                entry.subNote.text,
+                entry.x + (measuredW > 4 ? measuredW : entry.width) + entry.subNote.offsetX,
+                entry.baselineY
+              );
+            }
             ctx.restore();
           }
 
-          // Secret pickable paintbrush icon right next to large "NEW" header (ZERO glow/hint)
+          // 3. Secret pickable paintbrush icon right next to large "NEW" header (ZERO glow/hint)
           const brushR = bState.secretBrush.dockRect;
-          if (loadProgress >= 0.22 && brushR.width > 8 && brushR.height > 8) {
+          if (
+            loadProgress >= 0.22 &&
+            brushR.width > 8 &&
+            brushR.height > 8 &&
+            brushR.y + brushR.height >= leftY &&
+            brushR.y <= leftY + leftH
+          ) {
             ctx.save();
             ctx.globalAlpha = Math.min(1, (loadProgress - 0.22) / 0.14);
             const isDocked = bState.secretBrush.status === 'docked';
@@ -1001,90 +1227,17 @@ function renderWindowBody(
             ctx.restore();
           }
 
-          // Cup/holder with paintbrushes illustration on right side of middle row
+          // 4. Clean restyled "Warning" box (standable top & bottom, zero extra highlights or shadows)
           const warnR = bState.warningBoxRect;
-          const cupTop =
-            bState.newHeaderRect.height > 0
-              ? bState.newHeaderRect.y + bState.newHeaderRect.height + (isLargeLeft ? 14 : 6)
-              : leftY + 34;
-          const cupBot =
-            warnR.height > 0 ? warnR.y - (isLargeLeft ? 12 : 6) : leftY + leftH - 8;
-          const cupAvailH = Math.max(0, cupBot - cupTop);
-          const cupAreaW =
-            leftW >= 200
-              ? isLargeLeft
-                ? Math.min(250, Math.max(118, leftW * 0.27))
-                : Math.min(86, Math.max(58, leftW * 0.28))
-              : 0;
-          if (loadProgress >= 0.42 && cupAreaW > 0 && cupAvailH >= 36) {
-            const cupCx = leftX + leftW - (isLargeLeft ? 34 : 10) - cupAreaW * 0.5;
-            const cupCy = isLargeLeft
-              ? cupTop + Math.min(cupAvailH * 0.36, 128)
-              : cupTop + cupAvailH * 0.52;
-            const maxCupScale = isLargeLeft ? 2.85 : 1.12;
-            const cupScale = Math.min(
-              maxCupScale,
-              Math.max(0.6, Math.min(cupAreaW / 64, cupAvailH / 54))
-            );
-
+          if (
+            loadProgress >= 0.68 &&
+            warnR.width > 30 &&
+            warnR.height > 16 &&
+            warnR.y + warnR.height >= leftY - 4 &&
+            warnR.y <= leftY + leftH + 4
+          ) {
             ctx.save();
-            ctx.globalAlpha = Math.min(1, (loadProgress - 0.42) / 0.16);
-            ctx.translate(cupCx, cupCy);
-            ctx.scale(cupScale, cupScale);
-
-            ctx.fillStyle = '#EFF6FF';
-            ctx.beginPath();
-            ctx.arc(0, -2, 27, 0, Math.PI * 2);
-            ctx.fill();
-
-            const cupBrushes = [
-              { angle: -0.34, x: -7, handle: '#2563EB', tip: '#38BDF8', h: 30 },
-              { angle: 0.04, x: 0, handle: '#D97706', tip: '#F59E0B', h: 33 },
-              { angle: 0.36, x: 7, handle: '#DC2626', tip: '#FB7185', h: 29 },
-            ];
-            for (const br of cupBrushes) {
-              ctx.save();
-              ctx.translate(br.x, 4);
-              ctx.rotate(br.angle);
-              ctx.fillStyle = br.handle;
-              ctx.fillRect(-2.1, -br.h, 4.2, br.h);
-              ctx.fillStyle = '#CBD5E1';
-              ctx.fillRect(-2.3, -br.h - 5, 4.6, 5);
-              ctx.fillStyle = br.tip;
-              ctx.beginPath();
-              ctx.moveTo(-2.5, -br.h - 5);
-              ctx.quadraticCurveTo(-3.2, -br.h - 11, 0, -br.h - 14);
-              ctx.quadraticCurveTo(3.2, -br.h - 11, 2.5, -br.h - 5);
-              ctx.closePath();
-              ctx.fill();
-              ctx.restore();
-            }
-
-            ctx.beginPath();
-            ctx.moveTo(-14, -2);
-            ctx.lineTo(14, -2);
-            ctx.lineTo(10.5, 22);
-            ctx.lineTo(-10.5, 22);
-            ctx.closePath();
-            ctx.fillStyle = '#334155';
-            ctx.fill();
-            ctx.strokeStyle = '#0F172A';
-            ctx.lineWidth = 1.4;
-            ctx.stroke();
-
-            roundedRectPath(ctx, -15.5, -4.5, 31, 5, 2.5);
-            ctx.fillStyle = '#64748B';
-            ctx.fill();
-            ctx.strokeStyle = '#0F172A';
-            ctx.lineWidth = 1.1;
-            ctx.stroke();
-            ctx.restore();
-          }
-
-          // Clean restyled "Warning" box (standable top & bottom, zero extra highlights or shadows)
-          if (loadProgress >= 0.62 && warnR.width > 30 && warnR.height > 16) {
-            ctx.save();
-            ctx.globalAlpha = Math.min(1, (loadProgress - 0.62) / 0.16);
+            ctx.globalAlpha = Math.min(1, (loadProgress - 0.68) / 0.16);
             roundedRectPath(ctx, warnR.x, warnR.y, warnR.width, warnR.height, 6);
             ctx.fillStyle = '#FFF5F5';
             ctx.fill();
@@ -1386,31 +1539,69 @@ function renderWindowBody(
           ctx.restore();
         }
 
-        // Page Action Buttons (Back to Home)
-        if (loadProgress >= 0.54) {
-          for (const pa of bState.pageActionRects) {
-            if (pa.rect.y + pa.rect.height > rect.y + rect.height - 6) continue;
-            const isActHL =
-              isBrowserHL &&
-              activeHighlight?.kind === 'browserPageAction' &&
-              activeHighlight.browserActionId === pa.id;
-            roundedRectPath(ctx, pa.rect.x, pa.rect.y, pa.rect.width, pa.rect.height, 5);
-            ctx.fillStyle = isActHL ? '#0284C7' : '#E2E8F0';
-            ctx.fill();
-            if (isActHL) {
-              ctx.strokeStyle = '#7DD3FC';
-              ctx.lineWidth = 1.8;
-              ctx.stroke();
-            }
-            ctx.fillStyle = isActHL ? '#FFFFFF' : '#1E293B';
-            ctx.font = '600 10px system-ui, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.fillText(
-              pa.label,
-              pa.rect.x + pa.rect.width * 0.5,
-              pa.rect.y + pa.rect.height * 0.5 + 3.5
+        // Far-Right Vertical Scrollbar with Up/Down buttons and proportional draggable thumb
+        const sb = bState.scrollbar;
+        if (loadProgress >= 0.12 && sb.trackRect.width > 4 && sb.trackRect.height > 10) {
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, (loadProgress - 0.12) / 0.14);
+          // Scrollbar rail background
+          ctx.fillStyle = '#F1F5F9';
+          ctx.fillRect(
+            sb.upButtonRect.x,
+            sb.upButtonRect.y,
+            sb.upButtonRect.width,
+            sb.downButtonRect.y + sb.downButtonRect.height - sb.upButtonRect.y
+          );
+          ctx.strokeStyle = '#E2E8F0';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(
+            sb.trackRect.x,
+            sb.trackRect.y,
+            sb.trackRect.width,
+            sb.trackRect.height
+          );
+
+          // Top Up button (▲)
+          const upR = sb.upButtonRect;
+          roundedRectPath(ctx, upR.x, upR.y, upR.width, upR.height, 3);
+          ctx.fillStyle = sb.heldButton === 'up' ? '#94A3B8' : '#E2E8F0';
+          ctx.fill();
+          ctx.fillStyle = sb.heldButton === 'up' ? '#0F172A' : '#475569';
+          ctx.beginPath();
+          ctx.moveTo(upR.x + upR.width * 0.5, upR.y + upR.height * 0.3);
+          ctx.lineTo(upR.x + upR.width * 0.76, upR.y + upR.height * 0.7);
+          ctx.lineTo(upR.x + upR.width * 0.24, upR.y + upR.height * 0.7);
+          ctx.closePath();
+          ctx.fill();
+
+          // Draggable Thumb
+          if (sb.thumbRect.width > 2 && sb.thumbRect.height > 4) {
+            roundedRectPath(
+              ctx,
+              sb.thumbRect.x,
+              sb.thumbRect.y,
+              sb.thumbRect.width,
+              sb.thumbRect.height,
+              4
             );
+            ctx.fillStyle = sb.draggingThumb ? '#475569' : '#94A3B8';
+            ctx.fill();
           }
+
+          // Bottom Down button (▼)
+          const dnR = sb.downButtonRect;
+          roundedRectPath(ctx, dnR.x, dnR.y, dnR.width, dnR.height, 3);
+          ctx.fillStyle = sb.heldButton === 'down' ? '#94A3B8' : '#E2E8F0';
+          ctx.fill();
+          ctx.fillStyle = sb.heldButton === 'down' ? '#0F172A' : '#475569';
+          ctx.beginPath();
+          ctx.moveTo(dnR.x + dnR.width * 0.5, dnR.y + dnR.height * 0.7);
+          ctx.lineTo(dnR.x + dnR.width * 0.76, dnR.y + dnR.height * 0.3);
+          ctx.lineTo(dnR.x + dnR.width * 0.24, dnR.y + dnR.height * 0.3);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.restore();
         }
       } else {
         // Search results page (progressive reveal)
@@ -1460,8 +1651,79 @@ function renderWindowBody(
         }
       }
 
-      // Active download notification popover anchored right below the top-right Download icon
-      if (bState.adDownloadActive && dlR.width > 8) {
+      // Clicked toolbar icon popover (or automatic live download notification when no popover is open)
+      if (bState.activeToolbarPopup) {
+        const anchorR =
+          bState.activeToolbarPopup === 'extensions'
+            ? extR
+            : bState.activeToolbarPopup === 'downloads'
+              ? dlR
+              : profR;
+        if (anchorR.width > 8) {
+          const popW = Math.min(184, Math.max(136, rect.width * 0.34));
+          const popH = bState.activeToolbarPopup === 'downloads' && bState.adDownloadActive ? 54 : 54;
+          const popX = Math.max(
+            rect.x + 8,
+            Math.min(rect.x + rect.width - popW - 10, anchorR.x + anchorR.width - popW + 8)
+          );
+          const popY = anchorR.y + anchorR.height + 6;
+          if (popY + popH < rect.y + rect.height - 4) {
+            ctx.save();
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
+            roundedRectPath(ctx, popX + 1, popY + 3, popW, popH, 7);
+            ctx.fill();
+
+            roundedRectPath(ctx, popX, popY, popW, popH, 7);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fill();
+            ctx.strokeStyle = '#CBD5E1';
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+
+            ctx.textAlign = 'left';
+            if (bState.activeToolbarPopup === 'extensions') {
+              ctx.fillStyle = '#0F172A';
+              ctx.font = '700 10px system-ui, sans-serif';
+              ctx.fillText('Extensions', popX + 10, popY + 17);
+              ctx.fillStyle = bState.antivirusProtected ? '#059669' : '#64748B';
+              ctx.font = '500 9.5px system-ui, sans-serif';
+              ctx.fillText(
+                bState.antivirusProtected ? 'StickGuard Shield: Enabled' : 'No active extensions',
+                popX + 10,
+                popY + 36
+              );
+            } else if (bState.activeToolbarPopup === 'downloads') {
+              ctx.fillStyle = '#0F172A';
+              ctx.font = '700 10px system-ui, sans-serif';
+              ctx.fillText(
+                bState.adDownloadActive ? 'Downloading...' : 'Downloads',
+                popX + 10,
+                popY + 17
+              );
+              ctx.fillStyle = '#475569';
+              ctx.font = '500 9px "JetBrains Mono", monospace';
+              ctx.fillText(
+                bState.adDownloadActive ||
+                  bState.adDownloadComplete ||
+                  bState.brushPackDownloaded ||
+                  bState.antivirusProtected
+                  ? bState.downloadItemLabel || 'patch_pack.exe'
+                  : 'No recent downloads',
+                popX + 10,
+                popY + 36
+              );
+            } else {
+              ctx.fillStyle = '#0F172A';
+              ctx.font = '700 10px system-ui, sans-serif';
+              ctx.fillText('StickOS Profile', popX + 10, popY + 17);
+              ctx.fillStyle = '#475569';
+              ctx.font = '500 9.5px system-ui, sans-serif';
+              ctx.fillText('Creator Account — Signed in', popX + 10, popY + 36);
+            }
+            ctx.restore();
+          }
+        }
+      } else if (bState.adDownloadActive && dlR.width > 8) {
         const popW = Math.min(182, Math.max(132, rect.width * 0.34));
         const popH = 44;
         const popX = Math.max(rect.x + 8, Math.min(rect.x + rect.width - popW - 10, dlR.x + dlR.width - popW + 22));

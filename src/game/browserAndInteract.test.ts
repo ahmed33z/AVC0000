@@ -301,7 +301,7 @@ test('Cursor AI test toggle defaults to enabled, pauses cursor completely when f
 test('Player can stand on both top and bottom surfaces of <New shortcut > items, jump up through them, and drop cleanly', () => {
   const world = createDesktopWorld(1440, 900);
   openAppFromStickman(world, 'browser');
-  for (let i = 0; i < 40; i++) stepDesktopWorld(world, 1 / 60);
+  for (let i = 0; i < 80; i++) stepDesktopWorld(world, 1 / 60);
 
   const browser = world.apps.find((a) => a.id === 'browser')!;
   const card = world.browser.quickLinkRects[1].rect;
@@ -436,7 +436,7 @@ test('Content page Ad Banner downloads desktop file below Recycle Bin and spawns
   assert.equal(sim.world.downloadedFile.active, false);
 
   // Step until download finishes -> downloadedFile spawns directly below Recycle Bin
-  for (let i = 0; i < 85; i++) {
+  for (let i = 0; i < 165; i++) {
     stepDesktopWorld(sim.world, 1 / 60);
   }
   assert.equal(sim.world.browser.adDownloadActive, false);
