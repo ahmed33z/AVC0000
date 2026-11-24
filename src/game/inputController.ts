@@ -36,6 +36,7 @@ export interface InputChargeState {
   attackHoldTime: number;
   prevAttackHeld: boolean;
   attackStartedWithSword: boolean;
+  attackStartedWithCarriedItem: boolean;
   chargedThrowAimX: number;
   chargedThrowAimY: number;
   chargedAimGraceTimer: number;
@@ -58,6 +59,8 @@ export interface ResolvedPlayerIntent {
   attackThrowInput: ResolvedSwordThrowInput | undefined;
   pickThrowHeld: boolean;
   attackHeld: boolean;
+  attackCarryThrowHeld?: boolean;
+  attackCarryThrowReleased?: boolean;
 }
 
 export function createRawInputSnapshot(): RawInputSnapshot {
@@ -98,6 +101,7 @@ export function createInputChargeState(): InputChargeState {
     attackHoldTime: 0,
     prevAttackHeld: false,
     attackStartedWithSword: false,
+    attackStartedWithCarriedItem: false,
     chargedThrowAimX: 0,
     chargedThrowAimY: 0,
     chargedAimGraceTimer: 0,
@@ -128,6 +132,7 @@ export function clearAllRawInputs(raw: RawInputSnapshot, charge: InputChargeStat
   charge.attackHoldTime = 0;
   charge.prevAttackHeld = false;
   charge.attackStartedWithSword = false;
+  charge.attackStartedWithCarriedItem = false;
   charge.chargedThrowAimX = 0;
   charge.chargedThrowAimY = 0;
   charge.chargedAimGraceTimer = 0;
@@ -186,7 +191,8 @@ export function resolvePlayerInputIntent(
   allowAttackThrow: boolean,
   isStickmanSwordUser: boolean,
   activeHasSword: boolean,
-  dt: number
+  dt: number,
+  activeHasCarriedItem = false
 ): ResolvedPlayerIntent {
   const held = raw.keysHeld;
   const just = raw.keysJustPressed;
@@ -212,23 +218,27 @@ export function resolvePlayerInputIntent(
   const pickThrowPressed =
     isControlActionActive(just, controls, 'pickThrow') || tj.pickThrow || gpPickThrowPressed;
 
-  if (pickThrowPressed) {
-    charge.pickThrowStartedWithSword = activeHasSword;
+  const activeSwordOnly = activeHasSword && !activeHasCarriedItem;
+  if (activeHasCarriedItem) {
+    charge.pickThrowStartedWithSword = false;
+    charge.pickThrowHoldTime = 0;
+  } else if (pickThrowPressed) {
+    charge.pickThrowStartedWithSword = activeSwordOnly;
   }
 
   const pickThrowReleased =
     charge.prevPickThrowHeld &&
     !pickThrowHeld &&
     charge.pickThrowStartedWithSword &&
-    activeHasSword &&
+    activeSwordOnly &&
     charge.pickThrowHoldTime >= HOLD_THROW_THRESHOLD;
 
-  if (activeHasSword && pickThrowHeld && charge.pickThrowStartedWithSword) {
+  if (activeSwordOnly && pickThrowHeld && charge.pickThrowStartedWithSword) {
     charge.pickThrowHoldTime += dt;
   }
   const chargeTime = charge.pickThrowHoldTime;
   const isChargingThrow =
-    activeHasSword &&
+    activeSwordOnly &&
     pickThrowHeld &&
     charge.pickThrowStartedWithSword &&
     chargeTime >= HOLD_THROW_THRESHOLD;
@@ -262,26 +272,29 @@ export function resolvePlayerInputIntent(
     charge.chargedAimGraceTimer = 0;
   }
   if (unifiedAttackDash) {
-    charge.attackStartedWithSword = allowAttackThrow && activeHasSword;
+    charge.attackStartedWithCarriedItem = allowAttackThrow && activeHasCarriedItem;
+    charge.attackStartedWithSword = allowAttackThrow && activeSwordOnly;
   }
 
+  const attackSwordThrowAllowed =
+    allowAttackThrow && activeSwordOnly && charge.attackStartedWithSword;
+  const attackCarryThrowAllowed =
+    allowAttackThrow && activeHasCarriedItem && charge.attackStartedWithCarriedItem;
+  const attackAnyThrowAllowed = attackSwordThrowAllowed || attackCarryThrowAllowed;
+
   const attackThrowReleased =
-    allowAttackThrow &&
     charge.prevAttackHeld &&
     !attackHeld &&
-    charge.attackStartedWithSword &&
-    activeHasSword &&
+    attackAnyThrowAllowed &&
     charge.attackHoldTime >= HOLD_THROW_THRESHOLD;
 
-  if (allowAttackThrow && activeHasSword && attackHeld && charge.attackStartedWithSword) {
+  if (attackAnyThrowAllowed && attackHeld) {
     charge.attackHoldTime += dt;
   }
   const attackChargeTime = allowAttackThrow ? charge.attackHoldTime : 0;
   const isChargingAttackThrow =
-    allowAttackThrow &&
-    activeHasSword &&
+    attackAnyThrowAllowed &&
     attackHeld &&
-    charge.attackStartedWithSword &&
     attackChargeTime >= HOLD_THROW_THRESHOLD;
 
   if (isChargingThrow || isChargingAttackThrow) {
@@ -308,6 +321,9 @@ export function resolvePlayerInputIntent(
     aimY = charge.chargedThrowAimY;
   }
 
+  const swordAttackThrowReleased = attackThrowReleased && attackSwordThrowAllowed;
+  const carryAttackThrowReleased = attackThrowReleased && attackCarryThrowAllowed;
+
   const intent: InputState = {
     left: moveLeft,
     right: moveRight,
@@ -324,8 +340,8 @@ export function resolvePlayerInputIntent(
       (isControlActionActive(held, controls, 'jump') || th.jump || Boolean(gp?.jumpHeld)),
     dashPressed: false,
     attackPressed: unifiedAttackDash,
-    attackHeld: allowAttackThrow && attackHeld && charge.attackStartedWithSword,
-    attackThrowReleased,
+    attackHeld: allowAttackThrow && attackHeld && (attackSwordThrowAllowed || attackCarryThrowAllowed),
+    attackThrowReleased: swordAttackThrowReleased,
     throwAimX: aimX,
     throwAimY: aimY,
     throwChargeTime: attackChargeTime,
@@ -334,7 +350,7 @@ export function resolvePlayerInputIntent(
     interactHeld:
       isControlActionActive(held, controls, 'interact') || th.interact || Boolean(gp?.interactHeld),
     pickThrowPressed,
-    pickThrowHeld: pickThrowHeld && charge.pickThrowStartedWithSword,
+    pickThrowHeld: pickThrowHeld && charge.pickThrowStartedWithSword && !activeHasCarriedItem,
     pickThrowThrowReleased: pickThrowReleased,
     pickThrowChargeTime: chargeTime,
     coopPressed: isControlActionActive(just, controls, 'coop') || tj.coop || gpCoopPressed,
@@ -344,10 +360,16 @@ export function resolvePlayerInputIntent(
     intent,
     pickThrowHeld,
     attackHeld,
+    attackCarryThrowHeld:
+      attackCarryThrowAllowed && attackHeld && attackChargeTime >= HOLD_THROW_THRESHOLD,
+    attackCarryThrowReleased: carryAttackThrowReleased,
     pickThrowInput: {
       pressed: isStickmanSwordUser ? pickThrowPressed : false,
-      held: isStickmanSwordUser ? pickThrowHeld && charge.pickThrowStartedWithSword : false,
-      released: isStickmanSwordUser ? pickThrowReleased : false,
+      held:
+        isStickmanSwordUser && !activeHasCarriedItem
+          ? pickThrowHeld && charge.pickThrowStartedWithSword
+          : false,
+      released: isStickmanSwordUser && !activeHasCarriedItem ? pickThrowReleased : false,
       aimX,
       aimY,
       chargeTime,
@@ -356,8 +378,8 @@ export function resolvePlayerInputIntent(
       isStickmanSwordUser && allowAttackThrow
         ? {
             pressed: unifiedAttackDash,
-            held: attackHeld && charge.attackStartedWithSword,
-            released: attackThrowReleased,
+            held: attackSwordThrowAllowed && attackHeld,
+            released: swordAttackThrowReleased,
             aimX,
             aimY,
             chargeTime: attackChargeTime,
@@ -383,6 +405,7 @@ export function finalizeInputChargeAfterStep(
   if (!attackHeld) {
     charge.attackHoldTime = 0;
     charge.attackStartedWithSword = false;
+    charge.attackStartedWithCarriedItem = false;
   }
 
   if (raw.clearTouchAimAfterFrame && !pickThrowHeld && !attackHeld) {

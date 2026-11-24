@@ -3,6 +3,10 @@ import {
   createDefaultBrowserScrollbarState,
   createDefaultSecretBrushState,
   createDefaultWarningBannerState,
+  getBrowserLoadProgress,
+  getWarningBannerDismissWorldRect,
+  getWarningDismissLocalRect,
+  getWarningPieceDismissWorldRect,
 } from './browserContent';
 import {
   AppId,
@@ -373,6 +377,8 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
     },
     selectionCages: [],
     browser: createDefaultBrowserState(),
+    warningEntities: [],
+    nextWarningEntityId: 1,
   };
 
   layoutDesktopWorld(world, width, height);
@@ -2122,6 +2128,33 @@ export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: num
     return true;
   }
 
+  // Warning box frameless bottom-right "dismiss" text label (when docked inside Amazing Store)
+  const activeTabForWarn = getActiveBrowserTab(world);
+  if (
+    bState.warningBanner.status === 'docked' &&
+    activeTabForWarn?.pageKind === 'content' &&
+    world.systemMetrics.wifiConnected &&
+    getBrowserLoadProgress(bState) >= 0.84 &&
+    bState.warningBoxRect.width > 24 &&
+    bState.warningBoxRect.height > 18
+  ) {
+    const warnR = bState.warningBoxRect;
+    const localDismiss = getWarningDismissLocalRect(warnR.width, warnR.height);
+    const dismissR: Rect = {
+      x: warnR.x + warnR.width * 0.5 + localDismiss.x,
+      y: warnR.y + warnR.height * 0.5 + localDismiss.y,
+      width: localDismiss.width,
+      height: localDismiss.height,
+    };
+    if (pointInRect(wx, wy, dismissR, 4)) {
+      bState.warningBanner.status = 'detached';
+      bState.warningBanner.grabHoldTime = 0;
+      bState.warningBanner.grabHoldSource = null;
+      bState.warningBanner.grabHoldPart = null;
+      return true;
+    }
+  }
+
   // Product Boxes buttons inside clipped Amazing Store card
   const cardR = bState.contentCardRect;
   if (cardR.width > 10 && pointInRect(wx, wy, cardR, 0)) {
@@ -2212,6 +2245,9 @@ export interface HighlightedInteractTarget {
   browserPageKind?: BrowserPageKind;
   browserActionId?: string;
   browserShortcutIndex?: number;
+  warningDismissSource?: 'dock' | 'world' | 'piece' | null;
+  warningDismissEntityId?: number | null;
+  warningDismissPieceIndex?: number | null;
 }
 
 function compareInteractCandidates(
@@ -2393,6 +2429,80 @@ export function getHighlightedInteractTarget(
           );
         }
       }
+      // Docked Warning Banner frameless "dismiss" label inside Amazing Store
+      const activeBrowserTab = getActiveBrowserTab(world);
+      const dockWarnR = bState.warningBoxRect;
+      if (
+        bState.warningBanner.status === 'docked' &&
+        activeBrowserTab?.pageKind === 'content' &&
+        world.systemMetrics.wifiConnected &&
+        getBrowserLoadProgress(bState) >= 0.84 &&
+        dockWarnR.width > 24 &&
+        dockWarnR.height > 18
+      ) {
+        const localDismiss = getWarningDismissLocalRect(dockWarnR.width, dockWarnR.height);
+        const dismissR: Rect = {
+          x: dockWarnR.x + dockWarnR.width * 0.5 + localDismiss.x,
+          y: dockWarnR.y + dockWarnR.height * 0.5 + localDismiss.y,
+          width: localDismiss.width,
+          height: localDismiss.height,
+        };
+        if (isVisibleAt(dismissR) && probes.some((pt) => pointInRect(pt.x, pt.y, dismissR, 14))) {
+          winCandidates.push(
+            makeCandidate(
+              {
+                kind: 'warningDismiss',
+                rect: dismissR,
+                appId: 'browser',
+                warningDismissSource: 'dock',
+              },
+              1
+            )
+          );
+        }
+      }
+    }
+
+    // Decoupled warning banners or broken fragments located inside this open window
+    for (const banner of world.warningEntities ?? []) {
+      if (banner.status === 'thrown' && banner.carriedPart === 'banner' && banner.insideWindowId === app.id) {
+        const dismissR = getWarningBannerDismissWorldRect(banner);
+        if (isVisibleAt(dismissR) && probes.some((pt) => pointInRect(pt.x, pt.y, dismissR, 14))) {
+          winCandidates.push(
+            makeCandidate(
+              {
+                kind: 'warningDismiss',
+                rect: dismissR,
+                appId: app.id,
+                warningDismissSource: 'world',
+                warningDismissEntityId: banner.id,
+              },
+              1
+            )
+          );
+        }
+      } else if (banner.status === 'broken') {
+        for (let pIdx = 0; pIdx < banner.pieces.length; pIdx++) {
+          const piece = banner.pieces[pIdx];
+          if (!piece.hasDismissLabel || piece.insideWindowId !== app.id) continue;
+          const dismissR = getWarningPieceDismissWorldRect(piece);
+          if (dismissR && isVisibleAt(dismissR) && probes.some((pt) => pointInRect(pt.x, pt.y, dismissR, 16))) {
+            winCandidates.push(
+              makeCandidate(
+                {
+                  kind: 'warningDismiss',
+                  rect: dismissR,
+                  appId: app.id,
+                  warningDismissSource: 'piece',
+                  warningDismissEntityId: banner.id,
+                  warningDismissPieceIndex: pIdx,
+                },
+                1
+              )
+            );
+          }
+        }
+      }
     }
 
     if (winCandidates.length > 0) {
@@ -2406,6 +2516,9 @@ export function getHighlightedInteractTarget(
         browserPageKind: best.browserPageKind,
         browserActionId: best.browserActionId,
         browserShortcutIndex: best.browserShortcutIndex,
+        warningDismissSource: best.warningDismissSource,
+        warningDismissEntityId: best.warningDismissEntityId,
+        warningDismissPieceIndex: best.warningDismissPieceIndex,
       };
     }
   }
@@ -2425,20 +2538,76 @@ export function getHighlightedInteractTarget(
     }
   }
 
-  // 3. Taskbar Start Button & App Icons (choose strictly one closest highlighted tile)
-  const taskbarCandidates: Candidate[] = [];
+  // 3. Desktop-level Warning Boxes / Broken Fragments (unoccluded) + Taskbar Start Button & App Icons
+  const desktopCandidates: Candidate[] = [];
+  const isDesktopPointOccluded = (rx: number, ry: number): boolean =>
+    appsTopToBottom.some(
+      (a) => a.status === 'open' && a.animProgress > 0.45 && pointInRect(rx, ry, a.currentRect)
+    );
+
+  for (const banner of world.warningEntities ?? []) {
+    if (banner.status === 'thrown' && banner.carriedPart === 'banner' && !banner.insideWindowId) {
+      const dismissR = getWarningBannerDismissWorldRect(banner);
+      const dcx = dismissR.x + dismissR.width * 0.5;
+      const dcy = dismissR.y + dismissR.height * 0.5;
+      if (!isDesktopPointOccluded(dcx, dcy) && probes.some((pt) => pointInRect(pt.x, pt.y, dismissR, 14))) {
+        desktopCandidates.push(
+          makeCandidate(
+            {
+              kind: 'warningDismiss',
+              rect: dismissR,
+              warningDismissSource: 'world',
+              warningDismissEntityId: banner.id,
+            },
+            0
+          )
+        );
+      }
+    } else if (banner.status === 'broken') {
+      for (let pIdx = 0; pIdx < banner.pieces.length; pIdx++) {
+        const piece = banner.pieces[pIdx];
+        if (!piece.hasDismissLabel || piece.insideWindowId) continue;
+        const dismissR = getWarningPieceDismissWorldRect(piece);
+        if (!dismissR) continue;
+        const dcx = dismissR.x + dismissR.width * 0.5;
+        const dcy = dismissR.y + dismissR.height * 0.5;
+        if (!isDesktopPointOccluded(dcx, dcy) && probes.some((pt) => pointInRect(pt.x, pt.y, dismissR, 16))) {
+          desktopCandidates.push(
+            makeCandidate(
+              {
+                kind: 'warningDismiss',
+                rect: dismissR,
+                warningDismissSource: 'piece',
+                warningDismissEntityId: banner.id,
+                warningDismissPieceIndex: pIdx,
+              },
+              0
+            )
+          );
+        }
+      }
+    }
+  }
+
   if (probes.some((pt) => pointInRect(pt.x, pt.y, world.startMenu.buttonRect, 22))) {
-    taskbarCandidates.push(makeCandidate({ kind: 'startButton', rect: world.startMenu.buttonRect }, 0));
+    desktopCandidates.push(makeCandidate({ kind: 'startButton', rect: world.startMenu.buttonRect }, 0));
   }
   for (const app of world.apps) {
     if (probes.some((pt) => pointInRect(pt.x, pt.y, app.taskbarRect, 22))) {
-      taskbarCandidates.push(makeCandidate({ kind: 'taskbarApp', rect: app.taskbarRect, appId: app.id }, 0));
+      desktopCandidates.push(makeCandidate({ kind: 'taskbarApp', rect: app.taskbarRect, appId: app.id }, 0));
     }
   }
-  if (taskbarCandidates.length > 0) {
-    taskbarCandidates.sort(compareInteractCandidates);
-    const best = taskbarCandidates[0];
-    return { kind: best.kind, rect: best.rect, appId: best.appId };
+  if (desktopCandidates.length > 0) {
+    desktopCandidates.sort(compareInteractCandidates);
+    const best = desktopCandidates[0];
+    return {
+      kind: best.kind,
+      rect: best.rect,
+      appId: best.appId,
+      warningDismissSource: best.warningDismissSource,
+      warningDismissEntityId: best.warningDismissEntityId,
+      warningDismissPieceIndex: best.warningDismissPieceIndex,
+    };
   }
 
   return null;
@@ -2585,15 +2754,18 @@ export function findBestInteractTarget(
     isHangingOrClinging &&
     targetY > minBelowHangY &&
     (footDist + 2 < armDist || (armDist > 34 && footDist <= 48));
-  const limb: 'hand' | 'foot' = isHangingOrClinging
-    ? preferFootWhileHanging
-      ? 'foot'
-      : 'hand'
-    : targetKind === 'browserScrollDown'
-      ? 'foot'
-      : !isWindowTopButton && isTaskbarTarget && standingNearFloor && targetY >= py + 18
-        ? 'foot'
-        : 'hand';
+  const limb: 'hand' | 'foot' =
+    targetKind === 'warningDismiss'
+      ? 'hand'
+      : isHangingOrClinging
+        ? preferFootWhileHanging
+          ? 'foot'
+          : 'hand'
+        : targetKind === 'browserScrollDown'
+          ? 'foot'
+          : !isWindowTopButton && isTaskbarTarget && standingNearFloor && targetY >= py + 18
+            ? 'foot'
+            : 'hand';
   const side: 'left' | 'right' =
     stickman.wallClingSide !== 0
       ? stickman.wallClingSide === 1
@@ -2618,6 +2790,9 @@ export function findBestInteractTarget(
     browserPageKind: highlighted.browserPageKind,
     browserActionId: highlighted.browserActionId,
     browserShortcutIndex: highlighted.browserShortcutIndex,
+    warningDismissSource: highlighted.warningDismissSource,
+    warningDismissEntityId: highlighted.warningDismissEntityId,
+    warningDismissPieceIndex: highlighted.warningDismissPieceIndex,
   };
 }
 
@@ -2734,6 +2909,39 @@ export function executeInteractTarget(
   } else if (reach.targetKind === 'browserPageAction' && reach.browserActionId) {
     bringWindowToFront(world, 'browser');
     feedback.browserInteracted = activateBrowserPageAction(world, reach.browserActionId);
+  } else if (reach.targetKind === 'warningDismiss') {
+    if (reach.warningDismissSource === 'dock') {
+      world.browser.warningBanner.status = 'detached';
+      world.browser.warningBanner.grabHoldTime = 0;
+      world.browser.warningBanner.grabHoldSource = null;
+      world.browser.warningBanner.grabHoldPart = null;
+      feedback.browserInteracted = true;
+    } else if (reach.warningDismissSource === 'world' && reach.warningDismissEntityId != null) {
+      const idx = (world.warningEntities ?? []).findIndex(
+        (w) => w.id === reach.warningDismissEntityId && w.status !== 'broken' && w.status !== 'carried'
+      );
+      if (idx >= 0) {
+        world.warningEntities.splice(idx, 1);
+      }
+    } else if (reach.warningDismissSource === 'piece' && reach.warningDismissEntityId != null) {
+      const bannerIdx = (world.warningEntities ?? []).findIndex(
+        (w) => w.id === reach.warningDismissEntityId && w.status === 'broken'
+      );
+      if (bannerIdx >= 0) {
+        const banner = world.warningEntities[bannerIdx];
+        const pIdx =
+          reach.warningDismissPieceIndex != null &&
+          banner.pieces[reach.warningDismissPieceIndex]?.hasDismissLabel
+            ? reach.warningDismissPieceIndex
+            : banner.pieces.findIndex((p) => p.hasDismissLabel);
+        if (pIdx >= 0) {
+          banner.pieces.splice(pIdx, 1);
+          if (banner.pieces.length === 0) {
+            world.warningEntities.splice(bannerIdx, 1);
+          }
+        }
+      }
+    }
   }
 
   return feedback;

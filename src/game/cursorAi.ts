@@ -3431,7 +3431,21 @@ export function stepCursorAndCreatures(
   }
 
   if (canUseSwordCtrl) {
-    if (!swordUser.hasSword) {
+    const blockedByCarriedItem = Boolean(
+      swordUser.hasWarningBanner ||
+        swordUser.hasBrush ||
+        swordUser.warningPickupReach?.active ||
+        swordUser.brushPickupReach?.active ||
+        world.browser.warningBanner.grabHoldSource != null ||
+        world.warningEntities.some((w) => w.grabHoldSource != null)
+    );
+    if (
+      !swordUser.hasSword &&
+      !swordUser.hasBrush &&
+      !swordUser.hasWarningBanner &&
+      !swordUser.brushPickupReach?.active &&
+      !swordUser.warningPickupReach?.active
+    ) {
       swordUser.swordThrowAiming = false;
       if (!swordUser.swordPickupReach || !swordUser.swordPickupReach.active) {
         // 1. Mid-air catch: catch rebounding swords tagged canAutoCatch, or explicit button press near flying sword
@@ -3495,9 +3509,9 @@ export function stepCursorAndCreatures(
           }
         }
       }
-    } else {
-      // Holding Black Sword: support BOTH Grab/Throw (collides/bounces with barriers & windows)
-      // AND Attack throw (ignores/bypasses window & barrier collisions and flies straight)
+    } else if (swordUser.hasSword && !blockedByCarriedItem) {
+      // Holding Black Sword (and no carried item takes priority): support BOTH Grab/Throw
+      // AND Attack throw
       const atkCtrl = attackThrowInput;
       const atkHoldTime = atkCtrl?.chargeTime ?? 0;
       const atkAiming = Boolean(atkCtrl?.held) && atkHoldTime >= HOLD_AIM_THRESHOLD;
@@ -3604,6 +3618,8 @@ export function stepCursorAndCreatures(
         events.impactX = spawnX;
         events.impactY = spawnY;
       }
+    } else {
+      swordUser.swordThrowAiming = false;
     }
   } else {
     swordUser.swordThrowAiming = false;

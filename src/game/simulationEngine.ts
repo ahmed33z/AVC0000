@@ -262,6 +262,14 @@ export function stepFixedSimulationTick(
   if (phase !== 'playing') return;
 
   const activeStickman = getActiveStickmanActor(sim, activeCharacter);
+  const activeHasCarriedItem = Boolean(
+    activeStickman.hasWarningBanner ||
+      activeStickman.hasBrush ||
+      activeStickman.warningPickupReach?.active ||
+      activeStickman.brushPickupReach?.active ||
+      sim.world.browser.warningBanner.grabHoldSource != null ||
+      sim.world.warningEntities.some((w) => w.grabHoldSource != null)
+  );
   const resolved = resolvePlayerInputIntent(
     rawInput,
     sim.inputCharge,
@@ -269,7 +277,8 @@ export function stepFixedSimulationTick(
     allowAttackThrow,
     true,
     activeStickman.hasSword,
-    dt
+    dt,
+    activeHasCarriedItem
   );
   // Consume discrete tap edges only when an actual fixed physics tick executes
   clearRawInputEdges(rawInput);
@@ -340,6 +349,8 @@ export function stepFixedSimulationTick(
       rawHeld: resolved.pickThrowHeld,
       aimX: resolved.intent.throwAimX ?? activeStickman.facing,
       aimY: resolved.intent.throwAimY ?? 0,
+      attackThrowHeld: resolved.attackCarryThrowHeld,
+      attackThrowReleased: resolved.attackCarryThrowReleased,
     },
     isBrushDockUnoccluded,
     dt
@@ -363,11 +374,26 @@ export function stepFixedSimulationTick(
       rawHeld: resolved.pickThrowHeld,
       aimX: resolved.intent.throwAimX ?? activeStickman.facing,
       aimY: resolved.intent.throwAimY ?? 0,
+      attackThrowHeld: resolved.attackCarryThrowHeld,
+      attackThrowReleased: resolved.attackCarryThrowReleased,
     },
     isWarningDockUnoccluded,
     dt,
     sim.cursor
   );
+
+  // If a grab/pull started mid-hold on this frame, ensure sword throw charge never triggers
+  if (
+    activeStickman.hasWarningBanner ||
+    activeStickman.hasBrush ||
+    activeStickman.warningPickupReach?.active ||
+    activeStickman.brushPickupReach?.active ||
+    sim.world.browser.warningBanner.grabHoldSource != null ||
+    sim.world.warningEntities.some((w) => w.grabHoldSource != null)
+  ) {
+    sim.inputCharge.pickThrowStartedWithSword = false;
+    sim.inputCharge.pickThrowHoldTime = 0;
+  }
 
   stepSystemMetrics(
     sim.world,
@@ -553,9 +579,6 @@ export function stepFixedSimulationTick(
     sounds.push('coopLaunch');
     sim.hitstop = Math.max(sim.hitstop, 0.036);
     sim.trauma = Math.min(1, sim.trauma + 0.26);
-    spawnBurst(sim, warningEvents.impactX, warningEvents.impactY, 1, '#FCA5A5', 0, 'ring');
-    spawnBurst(sim, warningEvents.impactX, warningEvents.impactY, 14, '#DC2626', 210, 'spark');
-    spawnBurst(sim, warningEvents.impactX, warningEvents.impactY, 6, '#FFFFFF', 150, 'dust');
   }
 
   const emitStickmanFeedback = (

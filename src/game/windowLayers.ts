@@ -127,31 +127,33 @@ export function findWindowSurface(
 
 export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[] {
   const surfaces: WindowSurface[] = [];
-  const wb = world.browser.warningBanner;
-  if (
-    wb &&
-    wb.status === 'thrown' &&
-    wb.carriedPart === 'banner' &&
-    wb.grounded &&
-    Math.abs(wb.angle) < 0.35 &&
-    wb.width > 20
-  ) {
-    const wrWorld: Rect = {
-      x: wb.x - wb.width * 0.5,
-      y: wb.y - wb.height * 0.5,
-      width: wb.width,
-      height: wb.height,
-    };
-    surfaces.push({
-      appId: wb.insideWindowId ?? 'browser',
-      kind: 'warningTop',
-      surfaceKey: 'warning:world:top',
-      surfaceY: wrWorld.y,
-      hangY: wrWorld.y,
-      rect: wrWorld,
-      minX: wrWorld.x + 2,
-      maxX: Math.max(wrWorld.x + 6, wrWorld.x + wrWorld.width - 2),
-    });
+  let worldWarnIdx = 0;
+  for (const wb of world.warningEntities ?? []) {
+    if (
+      wb.status === 'thrown' &&
+      wb.carriedPart === 'banner' &&
+      wb.grounded &&
+      Math.abs(wb.angle) < 0.35 &&
+      wb.width > 20
+    ) {
+      const wrWorld: Rect = {
+        x: wb.x - wb.width * 0.5,
+        y: wb.y - wb.height * 0.5,
+        width: wb.width,
+        height: wb.height,
+      };
+      surfaces.push({
+        appId: wb.insideWindowId ?? 'browser',
+        kind: 'warningTop',
+        surfaceKey: worldWarnIdx === 0 ? 'warning:world:top' : `warning:world:${wb.id}:top`,
+        surfaceY: wrWorld.y,
+        hangY: wrWorld.y,
+        rect: wrWorld,
+        minX: wrWorld.x + 2,
+        maxX: Math.max(wrWorld.x + 6, wrWorld.x + wrWorld.width - 2),
+      });
+      worldWarnIdx += 1;
+    }
   }
 
   const browser = world.apps.find((a) => a.id === 'browser');
@@ -279,9 +281,7 @@ export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[]
 
     // 2. Floating lower overlay Warning box top & bottom standable surfaces (reveals LAST at 0.84 while docked)
     const wbState = world.browser.warningBanner;
-    const isWarningDocked =
-      wbState?.status === 'docked' ||
-      Boolean(wbState?.triangleDetached && wbState?.carriedPart === 'triangle');
+    const isWarningDocked = wbState?.status === 'docked';
     if (loadProgress >= 0.84 && hasFixedWarn && isWarningDocked) {
       const minX = wr.x + 2;
       const maxX = Math.max(minX + 4, wr.x + wr.width - 2);

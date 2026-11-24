@@ -149,7 +149,8 @@ export type InteractTargetKind =
   | 'browserPageAction'
   | 'browserAd'
   | 'browserScrollUp'
-  | 'browserScrollDown';
+  | 'browserScrollDown'
+  | 'warningDismiss';
 
 export interface InteractReachState {
   active: boolean;
@@ -166,6 +167,9 @@ export interface InteractReachState {
   browserPageKind?: BrowserPageKind;
   browserActionId?: string;
   browserShortcutIndex?: number;
+  warningDismissSource?: 'dock' | 'world' | 'piece' | null;
+  warningDismissEntityId?: number | null;
+  warningDismissPieceIndex?: number | null;
 }
 
 export interface SwordPickupReachState {
@@ -201,6 +205,10 @@ export interface WarningPickupReachState {
   duration: number;
   picked: boolean;
   bannerVersion: number;
+  targetEntityId?: number | null;
+  startBoxX?: number;
+  startBoxY?: number;
+  gripLocalX?: number;
 }
 
 export interface Stickman {
@@ -289,9 +297,11 @@ export interface Stickman {
   brushThrowAimX?: number;
   brushThrowAimY?: number;
   hasWarningBanner?: boolean;
+  carriedWarningId?: number | null;
   warningThrowAiming?: boolean;
   warningThrowAimX?: number;
   warningThrowAimY?: number;
+  warningThrowAnimTimer?: number;
   coopBoostCooldown: number;
   coopBoostFlash: number;
   launchGraceTimer: number;
@@ -585,7 +595,7 @@ export interface SecretBrushState {
   throwHoldTime: number;
 }
 
-export type WarningBannerStatus = 'docked' | 'carried' | 'thrown' | 'broken';
+export type WarningBannerStatus = 'docked' | 'detached' | 'carried' | 'thrown' | 'broken';
 
 export interface WarningBannerPiece {
   x: number;
@@ -595,12 +605,22 @@ export interface WarningBannerPiece {
   angle: number;
   rotVel: number;
   size: number;
+  halfW?: number;
+  halfH?: number;
   grounded: boolean;
   insideWindowId: AppId | null;
   kind: 'shard' | 'triangle' | 'textChunk';
+  poly?: Array<{ x: number; y: number }>;
+  localBoxOffsetX?: number;
+  localBoxOffsetY?: number;
+  bannerWidth?: number;
+  bannerHeight?: number;
+  triangleDetached?: boolean;
+  hasDismissLabel?: boolean;
 }
 
 export interface WarningBannerState {
+  id: number;
   status: WarningBannerStatus;
   carrierId: 'player' | 'red' | 'partner' | null;
   carriedPart: 'banner' | 'triangle';
@@ -626,6 +646,9 @@ export interface WarningBannerState {
   cursorHitCooldown: number;
   version: number;
   pieces: WarningBannerPiece[];
+  pullVisualX?: number;
+  pullVisualY?: number;
+  pullVisualAngle?: number;
 }
 
 export interface BrowserWindowState {
@@ -692,6 +715,8 @@ export interface DesktopWorld {
   virus: VirusEntityState;
   selectionCages: SelectionCageState[];
   browser: BrowserWindowState;
+  warningEntities: WarningBannerState[];
+  nextWarningEntityId: number;
   openCount: number;
   closedCount: number;
 }

@@ -27,6 +27,9 @@ interface ActiveVisualHighlight {
   browserPageKind?: BrowserPageKind;
   browserActionId?: string;
   browserShortcutIndex?: number;
+  warningDismissSource?: 'dock' | 'world' | 'piece' | null;
+  warningDismissEntityId?: number | null;
+  warningDismissPieceIndex?: number | null;
 }
 
 function getActiveVisualHighlight(
@@ -43,6 +46,9 @@ function getActiveVisualHighlight(
       browserPageKind: reach.browserPageKind,
       browserActionId: reach.browserActionId,
       browserShortcutIndex: reach.browserShortcutIndex,
+      warningDismissSource: reach.warningDismissSource,
+      warningDismissEntityId: reach.warningDismissEntityId,
+      warningDismissPieceIndex: reach.warningDismissPieceIndex,
     };
   }
   const hl = getHighlightedInteractTarget(world, player);
@@ -54,6 +60,9 @@ function getActiveVisualHighlight(
     browserPageKind: hl.browserPageKind,
     browserActionId: hl.browserActionId,
     browserShortcutIndex: hl.browserShortcutIndex,
+    warningDismissSource: hl.warningDismissSource,
+    warningDismissEntityId: hl.warningDismissEntityId,
+    warningDismissPieceIndex: hl.warningDismissPieceIndex,
   };
 }
 
@@ -1320,22 +1329,27 @@ function renderWindowBody(
 
           // 4. Compact, centered bold red "WARNING !" banner as true floating lower overlay (no white mask, no ghost box)
           const wb = bState.warningBanner;
-          const isDockedOverlayVisible =
-            wb.status === 'docked' || (wb.triangleDetached && wb.carriedPart === 'triangle');
+          const isDockedOverlayVisible = wb.status === 'docked';
           if (hasFixedWarn && isDockedOverlayVisible) {
             if (loadProgress < 0.84) {
               drawShimmerPlaceholder(ctx, warnR, 6, animTime, 0.42);
             } else {
               const warnAlpha = Math.min(1, (loadProgress - 0.84) / 0.14);
+              const isDockDismissHL =
+                isBrowserHL &&
+                activeHighlight?.kind === 'warningDismiss' &&
+                activeHighlight.warningDismissSource === 'dock';
               drawWarningBannerGraphic(
                 ctx,
-                warnR.x + warnR.width * 0.5,
-                warnR.y + warnR.height * 0.5,
+                warnR.x + warnR.width * 0.5 + (wb.pullVisualX ?? 0),
+                warnR.y + warnR.height * 0.5 + (wb.pullVisualY ?? 0),
                 warnR.width,
                 warnR.height,
-                0,
+                wb.pullVisualAngle ?? 0,
                 warnAlpha,
-                wb.triangleDetached
+                wb.triangleDetached,
+                false,
+                isDockDismissHL
               );
             }
           }
@@ -3171,116 +3185,168 @@ export function renderStickman(
   drawSmoothLimb(ctx, p.pelvis.x, p.pelvis.y, p.rKnee.x, p.rKnee.y, p.rFoot.x, p.rFoot.y, 4.6, col);
   drawSmoothLimb(ctx, p.neck.x, p.neck.y, p.rElbow.x, p.rElbow.y, p.rHand.x, p.rHand.y, 4.1, col);
 
-  // Black Sword held & swung by player (if picked up from defeated Black Swordsman)
+  // Black Sword held & swung by player (slung diagonally on back while carrying warning box/brush)
   if (stickman.hasSword) {
-    const useRightSwordHand =
-      stickman.pose === 'hang' && stickman.hangState?.active && stickman.hangState.gripHand
-        ? stickman.hangState.gripHand === 'left'
-        : stickman.facing === 1;
-    const swordHand = useRightSwordHand ? p.rHand : p.lHand;
     const f = stickman.facing;
-    let swordAngle = f === 1 ? 0.32 : Math.PI - 0.32;
+    const carryingOtherItem = Boolean(
+      stickman.hasWarningBanner ||
+        stickman.warningPickupReach?.active ||
+        stickman.hasBrush ||
+        stickman.brushPickupReach?.active
+    );
 
-    if (stickman.swordThrowAiming) {
-      swordAngle = Math.atan2(stickman.swordThrowAimY, stickman.swordThrowAimX);
-    } else if (stickman.swordSwingTimer > 0) {
-      const swingP = 1 - Math.min(1, stickman.swordSwingTimer / 0.28);
-      const combo = stickman.attackComboStep % 3;
-      let localA = 0.32;
-      if (combo === 1) {
-        // Rising low-to-high reverse slash
-        if (swingP < 0.24) {
-          const w = swingP / 0.24;
-          localA = 0.5 + 0.9 * w;
-        } else if (swingP < 0.68) {
-          const s = (swingP - 0.24) / 0.44;
-          const ease = 1 - Math.pow(1 - s, 2.2);
-          localA = 1.4 - 2.9 * ease;
+    if (carryingOtherItem) {
+      const spineAngle = Math.atan2(p.neck.y - p.pelvis.y, p.neck.x - p.pelvis.x);
+      const slingAngle = spineAngle + f * 0.36 + Math.PI;
+      const hiltOriginX = p.neck.x - f * 7;
+      const hiltOriginY = p.neck.y - 4;
+      const bladeLen = 30;
+      const hiltBack = 6;
+      const baseX = hiltOriginX - Math.cos(slingAngle) * hiltBack;
+      const baseY = hiltOriginY - Math.sin(slingAngle) * hiltBack;
+      const tipX = hiltOriginX + Math.cos(slingAngle) * bladeLen;
+      const tipY = hiltOriginY + Math.sin(slingAngle) * bladeLen;
+      const perpX = -Math.sin(slingAngle);
+      const perpY = Math.cos(slingAngle);
+
+      ctx.save();
+      ctx.strokeStyle = '#1E293B';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(baseX, baseY);
+      ctx.lineTo(hiltOriginX, hiltOriginY);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 3.0;
+      ctx.beginPath();
+      ctx.moveTo(hiltOriginX + perpX * 5.0, hiltOriginY + perpY * 5.0);
+      ctx.lineTo(hiltOriginX - perpX * 5.0, hiltOriginY - perpY * 5.0);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#0B0F17';
+      ctx.lineWidth = 4.0;
+      ctx.beginPath();
+      ctx.moveTo(hiltOriginX, hiltOriginY);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(hiltOriginX + Math.cos(slingAngle) * 4, hiltOriginY + Math.sin(slingAngle) * 4);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      const useRightSwordHand =
+        stickman.pose === 'hang' && stickman.hangState?.active && stickman.hangState.gripHand
+          ? stickman.hangState.gripHand === 'left'
+          : stickman.facing === 1;
+      const swordHand = useRightSwordHand ? p.rHand : p.lHand;
+      let swordAngle = f === 1 ? 0.32 : Math.PI - 0.32;
+
+      if (stickman.swordThrowAiming) {
+        swordAngle = Math.atan2(stickman.swordThrowAimY, stickman.swordThrowAimX);
+      } else if (stickman.swordSwingTimer > 0) {
+        const swingP = 1 - Math.min(1, stickman.swordSwingTimer / 0.28);
+        const combo = stickman.attackComboStep % 3;
+        let localA = 0.32;
+        if (combo === 1) {
+          // Rising low-to-high reverse slash
+          if (swingP < 0.24) {
+            const w = swingP / 0.24;
+            localA = 0.5 + 0.9 * w;
+          } else if (swingP < 0.68) {
+            const s = (swingP - 0.24) / 0.44;
+            const ease = 1 - Math.pow(1 - s, 2.2);
+            localA = 1.4 - 2.9 * ease;
+          } else {
+            const r = (swingP - 0.68) / 0.32;
+            localA = -1.5 + 1.3 * r;
+          }
+        } else if (combo === 2) {
+          // Forward thrust / horizontal cleave
+          if (swingP < 0.22) {
+            const w = swingP / 0.22;
+            localA = 0.2 - 0.3 * w;
+          } else if (swingP < 0.68) {
+            const s = (swingP - 0.22) / 0.46;
+            const ease = 1 - Math.pow(1 - s, 2.4);
+            localA = -0.1 + 0.14 * ease;
+          } else {
+            const r = (swingP - 0.68) / 0.32;
+            localA = 0.04 + 0.26 * r;
+          }
         } else {
-          const r = (swingP - 0.68) / 0.32;
-          localA = -1.5 + 1.3 * r;
+          // Overhead downward diagonal slash
+          if (swingP < 0.24) {
+            const w = swingP / 0.24;
+            localA = -0.35 - 2.0 * w;
+          } else if (swingP < 0.68) {
+            const s = (swingP - 0.24) / 0.44;
+            const ease = 1 - Math.pow(1 - s, 2.2);
+            localA = -2.35 + 3.3 * ease;
+          } else {
+            const r = (swingP - 0.68) / 0.32;
+            localA = 0.95 - 0.55 * r;
+          }
         }
-      } else if (combo === 2) {
-        // Forward thrust / horizontal cleave
-        if (swingP < 0.22) {
-          const w = swingP / 0.22;
-          localA = 0.2 - 0.3 * w;
-        } else if (swingP < 0.68) {
-          const s = (swingP - 0.22) / 0.46;
-          const ease = 1 - Math.pow(1 - s, 2.4);
-          localA = -0.1 + 0.14 * ease;
-        } else {
-          const r = (swingP - 0.68) / 0.32;
-          localA = 0.04 + 0.26 * r;
-        }
-      } else {
-        // Overhead downward diagonal slash
-        if (swingP < 0.24) {
-          const w = swingP / 0.24;
-          localA = -0.35 - 2.0 * w;
-        } else if (swingP < 0.68) {
-          const s = (swingP - 0.24) / 0.44;
-          const ease = 1 - Math.pow(1 - s, 2.2);
-          localA = -2.35 + 3.3 * ease;
-        } else {
-          const r = (swingP - 0.68) / 0.32;
-          localA = 0.95 - 0.55 * r;
-        }
+        swordAngle = f === 1 ? localA : Math.PI - localA;
+      } else if (stickman.pose === 'hang') {
+        const swSide = useRightSwordHand ? 1 : -1;
+        const shimmyBlend = stickman.hangState?.active ? (stickman.hangState.shimmyActiveBlend ?? 0) : 0;
+        const swayOff = (stickman.hangState?.swayAngle ?? 0) * 0.35;
+        const downAngle = Math.PI * 0.5 - swSide * 0.12 + swayOff;
+        const raisedAngle = swSide === 1 ? -0.42 : Math.PI + 0.42;
+        swordAngle = downAngle + (raisedAngle - downAngle) * shimmyBlend;
+      } else if (stickman.pose === 'run') {
+        swordAngle = f === 1 ? -2.38 : Math.PI + 2.38;
       }
-      swordAngle = f === 1 ? localA : Math.PI - localA;
-    } else if (stickman.pose === 'hang') {
-      const swSide = useRightSwordHand ? 1 : -1;
-      const shimmyBlend = stickman.hangState?.active ? (stickman.hangState.shimmyActiveBlend ?? 0) : 0;
-      const swayOff = (stickman.hangState?.swayAngle ?? 0) * 0.35;
-      const downAngle = Math.PI * 0.5 - swSide * 0.12 + swayOff;
-      const raisedAngle = swSide === 1 ? -0.42 : Math.PI + 0.42;
-      swordAngle = downAngle + (raisedAngle - downAngle) * shimmyBlend;
-    } else if (stickman.pose === 'run') {
-      swordAngle = f === 1 ? -2.38 : Math.PI + 2.38;
+
+      const bladeLen = 32;
+      const hiltBack = 6;
+      const baseX = swordHand.x - Math.cos(swordAngle) * hiltBack;
+      const baseY = swordHand.y - Math.sin(swordAngle) * hiltBack;
+      const tipX = swordHand.x + Math.cos(swordAngle) * bladeLen;
+      const tipY = swordHand.y + Math.sin(swordAngle) * bladeLen;
+      const perpX = -Math.sin(swordAngle);
+      const perpY = Math.cos(swordAngle);
+
+      ctx.save();
+
+      // Hilt grip behind hand
+      ctx.strokeStyle = '#1E293B';
+      ctx.lineWidth = 3.4;
+      ctx.beginPath();
+      ctx.moveTo(baseX, baseY);
+      ctx.lineTo(swordHand.x, swordHand.y);
+      ctx.stroke();
+
+      // Crossguard
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(swordHand.x + perpX * 5.5, swordHand.y + perpY * 5.5);
+      ctx.lineTo(swordHand.x - perpX * 5.5, swordHand.y - perpY * 5.5);
+      ctx.stroke();
+
+      // Bold Black Blade with crisp edge sheen
+      ctx.strokeStyle = '#0B0F17';
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.moveTo(swordHand.x, swordHand.y);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(swordHand.x + Math.cos(swordAngle) * 4, swordHand.y + Math.sin(swordAngle) * 4);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+      ctx.restore();
     }
-
-    const bladeLen = 32;
-    const hiltBack = 6;
-    const baseX = swordHand.x - Math.cos(swordAngle) * hiltBack;
-    const baseY = swordHand.y - Math.sin(swordAngle) * hiltBack;
-    const tipX = swordHand.x + Math.cos(swordAngle) * bladeLen;
-    const tipY = swordHand.y + Math.sin(swordAngle) * bladeLen;
-    const perpX = -Math.sin(swordAngle);
-    const perpY = Math.cos(swordAngle);
-
-    ctx.save();
-
-    // Hilt grip behind hand
-    ctx.strokeStyle = '#1E293B';
-    ctx.lineWidth = 3.4;
-    ctx.beginPath();
-    ctx.moveTo(baseX, baseY);
-    ctx.lineTo(swordHand.x, swordHand.y);
-    ctx.stroke();
-
-    // Crossguard
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 3.2;
-    ctx.beginPath();
-    ctx.moveTo(swordHand.x + perpX * 5.5, swordHand.y + perpY * 5.5);
-    ctx.lineTo(swordHand.x - perpX * 5.5, swordHand.y - perpY * 5.5);
-    ctx.stroke();
-
-    // Bold Black Blade with crisp edge sheen
-    ctx.strokeStyle = '#0B0F17';
-    ctx.lineWidth = 4.2;
-    ctx.beginPath();
-    ctx.moveTo(swordHand.x, swordHand.y);
-    ctx.lineTo(tipX, tipY);
-    ctx.stroke();
-
-    ctx.strokeStyle = '#94A3B8';
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.moveTo(swordHand.x + Math.cos(swordAngle) * 4, swordHand.y + Math.sin(swordAngle) * 4);
-    ctx.lineTo(tipX, tipY);
-    ctx.stroke();
-    ctx.restore();
   }
 
   // Secret Paintbrush held by stickman when taken from Amazing Store page
@@ -3600,7 +3666,9 @@ function drawWarningBannerGraphic(
   height: number,
   angle = 0,
   alpha = 1,
-  triangleDetached = false
+  triangleDetached = false,
+  skipShadow = false,
+  dismissHighlighted = false
 ): void {
   if (width < 24 || height < 18 || alpha <= 0.01) return;
   const isLarge = width >= 210 && height >= 48;
@@ -3615,9 +3683,11 @@ function drawWarningBannerGraphic(
   const hh = height * 0.5;
 
   // Subtle drop shadow
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
-  roundedRectPath(ctx, -hw + 1, -hh + 2.5, width, height, 6);
-  ctx.fill();
+  if (!skipShadow) {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+    roundedRectPath(ctx, -hw + 1, -hh + 2.5, width, height, 6);
+    ctx.fill();
+  }
 
   // Bold red container with dark red border
   roundedRectPath(ctx, -hw, -hh, width, height, 6);
@@ -3674,7 +3744,7 @@ function drawWarningBannerGraphic(
   const textX = triCenterX + triHalfW + (isLarge ? 12 : 8);
   const textMaxW = Math.max(40, hw - 10 - textX);
   const warnHeadSize = isLarge ? 13 : 9.5;
-  const titleY = -hh + (isLarge ? 19 : 13);
+  const titleY = -hh + (isLarge ? 16 : 11.5);
 
   ctx.fillStyle = '#FFFFFF';
   ctx.font = `900 ${warnHeadSize}px system-ui, sans-serif`;
@@ -3683,7 +3753,7 @@ function drawWarningBannerGraphic(
   ctx.fillText('WARNING !', textX, titleY);
 
   ctx.fillStyle = '#FEF2F2';
-  const warnBodySize = isLarge ? 10.5 : 8;
+  const warnBodySize = isLarge ? 10 : 7.8;
   ctx.font = `600 ${warnBodySize}px system-ui, sans-serif`;
   drawWrappedText(
     ctx,
@@ -3691,12 +3761,21 @@ function drawWarningBannerGraphic(
       ? 'Suspicious ads may contain harmful files. Do not download!'
       : 'Do not download suspicious ads!',
     textX,
-    titleY + (isLarge ? 14 : 11),
+    titleY + (isLarge ? 12.5 : 9.5),
     textMaxW,
-    warnBodySize + 3.2,
+    warnBodySize + 2.4,
     2,
     'left'
   );
+
+  // Frameless darker-red plain "dismiss" text in bottom-right (no box, border, or enclosing rectangle)
+  const rightPad = isLarge ? 9 : 6;
+  const bottomPad = isLarge ? 5.5 : 4;
+  ctx.fillStyle = dismissHighlighted ? '#450A0A' : '#7F1D1D';
+  ctx.font = `700 ${isLarge ? 9.5 : 7.5}px system-ui, sans-serif`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('dismiss', hw - rightPad, hh - bottomPad);
 
   ctx.restore();
   ctx.restore();
@@ -3737,64 +3816,119 @@ function drawDetachedWarningTriangle(
 export function renderWarningBanner(
   ctx: CanvasRenderingContext2D,
   world: DesktopWorld,
-  filter?: (banner: WarningBannerState) => boolean
+  filter?: (banner: WarningBannerState) => boolean,
+  layerFilter: 'all' | 'broken' | 'intact' = 'all',
+  player?: Stickman
 ): void {
-  const banner = world.browser.warningBanner;
-  if (banner.status === 'broken') {
-    for (const piece of banner.pieces) {
-      if (filter && !filter({ ...banner, insideWindowId: piece.insideWindowId })) continue;
-      if (piece.kind === 'triangle') {
-        drawDetachedWarningTriangle(ctx, piece.x, piece.y, piece.size, piece.angle);
-      } else {
+  const entities = world.warningEntities ?? [];
+  const activeHighlight = getActiveVisualHighlight(world, player);
+  const floorY = world.height - world.taskbarHeight;
+
+  for (const banner of entities) {
+    if (banner.status === 'broken') {
+      if (layerFilter === 'intact') continue;
+      const isPieceHL =
+        activeHighlight?.kind === 'warningDismiss' &&
+        activeHighlight.warningDismissSource === 'piece' &&
+        activeHighlight.warningDismissEntityId === banner.id;
+      for (const piece of banner.pieces) {
+        if (filter && !filter({ ...banner, insideWindowId: piece.insideWindowId })) continue;
         ctx.save();
-        ctx.translate(piece.x, piece.y);
-        ctx.rotate(piece.angle);
-        const s = piece.size;
-        ctx.beginPath();
-        ctx.moveTo(-s * 0.55, -s * 0.28);
-        ctx.lineTo(s * 0.48, -s * 0.36);
-        ctx.lineTo(s * 0.58, s * 0.24);
-        ctx.lineTo(-s * 0.32, s * 0.34);
-        ctx.closePath();
-        ctx.fillStyle = piece.kind === 'textChunk' ? '#B91C1C' : '#DC2626';
-        ctx.fill();
-        ctx.strokeStyle = '#991B1B';
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        if (piece.kind === 'textChunk') {
-          ctx.fillStyle = '#FEF2F2';
-          ctx.fillRect(-s * 0.3, -2, s * 0.55, 2.5);
+        if (!piece.insideWindowId) {
+          ctx.beginPath();
+          ctx.rect(0, 0, world.width, floorY);
+          ctx.clip();
+        }
+        if (piece.poly && piece.poly.length >= 3 && piece.bannerWidth && piece.bannerHeight) {
+          ctx.save();
+          ctx.translate(piece.x, piece.y);
+          ctx.rotate(piece.angle);
+
+          // Drop shadow under fragment
+          ctx.beginPath();
+          ctx.moveTo(piece.poly[0].x + 1, piece.poly[0].y + 2);
+          for (let i = 1; i < piece.poly.length; i++) {
+            ctx.lineTo(piece.poly[i].x + 1, piece.poly[i].y + 2);
+          }
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.20)';
+          ctx.fill();
+
+          // Clip real warning box graphic to this fractured polygon piece
+          ctx.beginPath();
+          ctx.moveTo(piece.poly[0].x, piece.poly[0].y);
+          for (let i = 1; i < piece.poly.length; i++) {
+            ctx.lineTo(piece.poly[i].x, piece.poly[i].y);
+          }
+          ctx.closePath();
+          ctx.save();
+          ctx.clip();
+          drawWarningBannerGraphic(
+            ctx,
+            piece.localBoxOffsetX ?? 0,
+            piece.localBoxOffsetY ?? 0,
+            piece.bannerWidth,
+            piece.bannerHeight,
+            0,
+            1,
+            Boolean(piece.triangleDetached),
+            true,
+            Boolean(isPieceHL && piece.hasDismissLabel)
+          );
+          ctx.restore();
+
+          // Crisp fractured edge border along the cut lines
+          ctx.beginPath();
+          ctx.moveTo(piece.poly[0].x, piece.poly[0].y);
+          for (let i = 1; i < piece.poly.length; i++) {
+            ctx.lineTo(piece.poly[i].x, piece.poly[i].y);
+          }
+          ctx.closePath();
+          ctx.strokeStyle = '#7F1D1D';
+          ctx.lineWidth = 1.3;
+          ctx.lineJoin = 'round';
+          ctx.stroke();
+          ctx.restore();
+        } else if (piece.kind === 'triangle') {
+          drawDetachedWarningTriangle(ctx, piece.x, piece.y, piece.size, piece.angle);
         }
         ctx.restore();
       }
+      continue;
     }
-    return;
-  }
 
-  if (banner.status !== 'carried' && banner.status !== 'thrown') {
-    return;
-  }
-  if (filter && !filter(banner)) return;
-  if (banner.carriedPart === 'triangle') {
-    drawDetachedWarningTriangle(
+    if (layerFilter === 'broken') continue;
+    if (banner.status !== 'carried' && banner.status !== 'thrown') {
+      continue;
+    }
+    if (filter && !filter(banner)) continue;
+    if (banner.carriedPart === 'triangle') {
+      drawDetachedWarningTriangle(
+        ctx,
+        banner.x,
+        banner.y,
+        Math.max(26, banner.height),
+        banner.angle
+      );
+      continue;
+    }
+    const isWorldDismissHL =
+      activeHighlight?.kind === 'warningDismiss' &&
+      activeHighlight.warningDismissSource === 'world' &&
+      activeHighlight.warningDismissEntityId === banner.id;
+    drawWarningBannerGraphic(
       ctx,
-      banner.x,
-      banner.y,
-      Math.max(26, banner.height),
-      banner.angle
+      banner.x + (banner.pullVisualX ?? 0),
+      banner.y + (banner.pullVisualY ?? 0),
+      banner.width,
+      banner.height,
+      banner.angle + (banner.pullVisualAngle ?? 0),
+      1,
+      banner.triangleDetached,
+      false,
+      isWorldDismissHL
     );
-    return;
   }
-  drawWarningBannerGraphic(
-    ctx,
-    banner.x,
-    banner.y,
-    banner.width,
-    banner.height,
-    banner.angle,
-    1,
-    banner.triangleDetached
-  );
 }
 
 export function renderCursorEnemy(

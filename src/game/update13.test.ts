@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getBrowserLoadProgress } from './browserContent';
+import {
+  getBrowserLoadProgress,
+  getRotatedPieceExtents,
+  getWarningBannerDismissWorldRect,
+  getWarningDismissLocalRect,
+  getWarningPieceDismissWorldRect,
+} from './browserContent';
 import {
   browserRefresh,
   closeAppFromStickman,
@@ -22,7 +28,7 @@ import {
   FIXED_PHYSICS_DT,
   stepSimulationFrame,
 } from './simulationEngine';
-import { InputState } from './types';
+import { InputState, WarningPickupReachState } from './types';
 import { getBrowserShortcutSurfaces } from './windowLayers';
 
 function emptyInput(): InputState {
@@ -621,7 +627,7 @@ test('Warning banner is last to appear in Amazing Store load sequence after boxe
   assert.ok(fullSurfaces.some((s) => s.kind === 'warningBottom'), 'Warning banner bottom surface must appear at end of load');
 });
 
-test('Warning banner can be picked up, carried overhead, thrown onto desktop, and stood on', () => {
+test('Warning banner can be picked up, carried overhead while walking & jumping, thrown onto desktop, and stood on', () => {
   const sim = createSimulationState(1420, 780);
   openAmazingStore(sim.world);
 
@@ -635,27 +641,38 @@ test('Warning banner can be picked up, carried overhead, thrown onto desktop, an
   const rawInput = createRawInputSnapshot();
   rawInput.keysHeld.add('KeyG');
   rawInput.keysJustPressed.add('KeyG');
-  for (let i = 0; i < 32; i++) {
+  for (let i = 0; i < 40; i++) {
     stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
     rawInput.keysJustPressed.clear();
   }
 
   assert.equal(sim.player.hasWarningBanner, true, 'Stickman should be carrying the warning banner');
-  assert.equal(sim.world.browser.warningBanner.status, 'carried');
+  assert.equal(sim.world.browser.warningBanner.status, 'detached', 'Docked browser slot becomes detached');
+  assert.equal(sim.world.warningEntities.length, 1, 'Decoupled world warning entity should exist');
+  const carriedEntity = sim.world.warningEntities[0];
+  assert.equal(carriedEntity.status, 'carried');
   assert.equal(
     getBrowserShortcutSurfaces(sim.world).some((s) => s.surfaceKey === 'warning:bottom'),
     false,
     'Docked warning banner surfaces should disappear once picked up'
   );
 
-  // Release G, move left slightly, verify carried banner stays above head
+  // Release G, walk right and jump, verify carried banner & hands stay locked overhead
   rawInput.keysHeld.clear();
-  for (let i = 0; i < 10; i++) {
+  rawInput.keysHeld.add('KeyD');
+  rawInput.keysHeld.add('KeyW');
+  rawInput.keysJustPressed.add('KeyW');
+  for (let i = 0; i < 12; i++) {
     stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+    const gripY = carriedEntity.y + carriedEntity.height * 0.5 - 3;
+    assert.ok(Math.abs(sim.player.points.lHand.y - gripY) <= 4, 'Left hand must remain locked while walking/jumping');
+    assert.ok(Math.abs(sim.player.points.rHand.y - gripY) <= 4, 'Right hand must remain locked while walking/jumping');
   }
-  assert.ok(sim.world.browser.warningBanner.y < sim.player.points.head.y, 'Carried warning banner should sit overhead');
+  assert.ok(carriedEntity.y < sim.player.points.head.y, 'Carried warning banner should sit overhead');
 
   // Press and release G to throw the warning banner, then close Browser and let it land on desktop floor
+  rawInput.keysHeld.clear();
   rawInput.keysHeld.add('KeyG');
   rawInput.keysJustPressed.add('KeyG');
   stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
@@ -663,19 +680,18 @@ test('Warning banner can be picked up, carried overhead, thrown onto desktop, an
   rawInput.keysHeld.clear();
   closeAppFromStickman(sim.world, 'browser');
 
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 95; i++) {
     stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
   }
 
-  const banner = sim.world.browser.warningBanner;
-  assert.equal(banner.status, 'thrown');
-  assert.equal(banner.grounded, true, 'Thrown warning banner should land cleanly on desktop/floor');
+  assert.equal(carriedEntity.status, 'thrown');
+  assert.equal(carriedEntity.grounded, true, 'Thrown warning banner should land cleanly on desktop/floor');
   assert.ok(
-    banner.x - banner.width * 0.5 >= 0 && banner.x + banner.width * 0.5 <= sim.world.width,
+    carriedEntity.x - carriedEntity.width * 0.5 >= 0 && carriedEntity.x + carriedEntity.width * 0.5 <= sim.world.width,
     'Warning banner must remain clamped inside viewport width'
   );
   assert.ok(
-    banner.y + banner.height * 0.5 <= sim.world.height - sim.world.taskbarHeight + 1,
+    carriedEntity.y + carriedEntity.height * 0.5 <= sim.world.height - sim.world.taskbarHeight + 1,
     'Warning banner must stay above taskbar'
   );
   const worldWarnSurface = getBrowserShortcutSurfaces(sim.world).find((s) => s.surfaceKey === 'warning:world:top');
@@ -714,7 +730,7 @@ test('Superfigure Ad starts slightly offset downward and clamps at upper limit d
   assert.equal(world.browser.adBannerRect.y, initialAdY, 'Ad must return to its initial resting offset when scrolled back to top');
 });
 
-test('Warning banner ignores quick tap, grabs triangle vs banner by hold zone, locks hands while moving, and respawns on refresh', () => {
+test('Warning banner ignores quick tap, directly grabs unbreakable triangle, and persists world objects across browser refresh', () => {
   const sim = createSimulationState(1420, 780);
   openAmazingStore(sim.world);
 
@@ -725,7 +741,7 @@ test('Warning banner ignores quick tap, grabs triangle vs banner by hold zone, l
   sim.player.groundY = warnR.y;
   sim.player.insideWindowId = 'browser';
 
-  // Quick tap (< WARNING_GRAB_HOLD_SEC = 0.16s): 4 frames held then released -> must NOT start pull/strain or grab
+  // Quick tap (< WARNING_GRAB_HOLD_SEC = 0.18s): 4 frames held then released -> must NOT start pull/strain or grab
   const rawInput = createRawInputSnapshot();
   rawInput.keysHeld.add('KeyG');
   rawInput.keysJustPressed.add('KeyG');
@@ -742,70 +758,112 @@ test('Warning banner ignores quick tap, grabs triangle vs banner by hold zone, l
   assert.equal(sim.world.browser.warningBanner.status, 'docked');
   assert.equal(sim.world.browser.warningBanner.grabHoldTime, 0);
 
-  // Move to the far-left warning triangle zone and hold KeyG -> initiates triangle pull/strain and detaches triangle
+  // Move to the far-left warning triangle zone and press KeyG -> grabs triangle cleanly right away (no pull delay)
   positionStickmanOnY(sim.player, warnR.x + 18, warnR.y);
   sim.player.grounded = true;
   sim.player.groundY = warnR.y;
   rawInput.keysHeld.add('KeyG');
   rawInput.keysJustPressed.add('KeyG');
-  let sawTrianglePull = false;
-  for (let i = 0; i < 32; i++) {
-    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
-    rawInput.keysJustPressed.clear();
-    const reachState = sim.player.warningPickupReach as { active?: boolean; part?: string } | null;
-    if (reachState?.active && reachState.part === 'triangle') {
-      sawTrianglePull = true;
-    }
-  }
-  assert.equal(sawTrianglePull, true, 'Holding near far-left triangle should start triangle pull/strain animation');
-  assert.equal(sim.player.hasWarningBanner, true);
-  assert.equal(sim.world.browser.warningBanner.carriedPart, 'triangle');
-  assert.equal(sim.world.browser.warningBanner.triangleDetached, true);
+  stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  rawInput.keysJustPressed.clear();
 
-  // Verify hands stay locked onto carried object while walking & jumping
+  assert.equal(sim.player.warningPickupReach, null, 'Triangle grab should happen directly without pull/strain animation');
+  assert.equal(sim.player.hasWarningBanner, true, 'Triangle should be carried immediately on grab');
+  assert.equal(sim.world.browser.warningBanner.triangleDetached, true);
+  assert.equal(sim.world.warningEntities.length, 1);
+  const triEntity = sim.world.warningEntities[0];
+  assert.equal(triEntity.carriedPart, 'triangle');
+  assert.equal(triEntity.status, 'carried');
+
+  // Verify hands stay locked onto carried triangle while walking
   rawInput.keysHeld.clear();
   rawInput.keysHeld.add('KeyD');
   for (let i = 0; i < 6; i++) {
     stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
-    const b = sim.world.browser.warningBanner;
-    const targetY = b.y + b.height * 0.5 - 4;
-    const lDist = Math.hypot(sim.player.points.lHand.y - targetY, sim.player.points.lHand.x - (b.x - 8));
-    const rDist = Math.hypot(sim.player.points.rHand.y - targetY, sim.player.points.rHand.x - (b.x + 8));
-    assert.ok(Math.min(lDist, rDist) <= 5, 'At least one hand must stay locked on carried warning piece during movement');
+    const targetY = triEntity.y + triEntity.height * 0.5 - 4;
+    const lDist = Math.hypot(sim.player.points.lHand.y - targetY, sim.player.points.lHand.x - (triEntity.x - 8));
+    const rDist = Math.hypot(sim.player.points.rHand.y - targetY, sim.player.points.rHand.x - (triEntity.x + 8));
+    assert.ok(Math.min(lDist, rDist) <= 5, 'Hands must stay locked on carried triangle during movement');
   }
 
-  // Refresh page -> respawns fresh docked warning banner and clears detached/carried flags
+  // Throw triangle hard rightward into wall -> standalone triangle must bounce and NEVER break
+  rawInput.keysHeld.clear();
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+  rawInput.keysHeld.add('KeyD');
+  for (let i = 0; i < 12; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+  }
+  rawInput.keysHeld.clear();
+  for (let i = 0; i < 65; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+  assert.equal(triEntity.status, 'thrown', 'Standalone triangle is unbreakable and must remain thrown');
+  assert.equal(triEntity.pieces.length, 0, 'Standalone triangle must never fracture into pieces');
+
+  // Refresh browser -> spawns a fresh docked warning banner while keeping existing world triangle intact!
   browserRefresh(sim.world);
   for (let i = 0; i < 5; i++) {
     stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
   }
   assert.equal(sim.world.browser.warningBanner.status, 'docked');
   assert.equal(sim.world.browser.warningBanner.triangleDetached, false);
-  assert.equal(sim.world.browser.warningBanner.carriedPart, 'banner');
-  assert.equal(sim.player.hasWarningBanner, false);
+  assert.equal(sim.world.warningEntities.length, 1, 'Existing thrown triangle entity must persist across browser refresh');
+  assert.equal(sim.world.warningEntities[0].id, triEntity.id);
 });
 
-test('Thrown warning banner knocks Cursor in throw direction and shatters into falling pieces on wall impact', () => {
+test('Warning box plays pull/lean-back -> smooth lift, knocks Cursor, and fractures into real pieces without random particles', () => {
   const sim = createSimulationState(1420, 780);
   openAmazingStore(sim.world);
 
   const warnR = sim.world.browser.warningBoxRect;
-  positionStickmanOnY(sim.player, warnR.x + warnR.width * 0.58, warnR.y);
+  const startStandX = warnR.x + warnR.width * 0.58;
+  positionStickmanOnY(sim.player, startStandX, warnR.y);
   sim.player.facing = 1;
   sim.player.grounded = true;
   sim.player.groundY = warnR.y;
   sim.player.insideWindowId = 'browser';
 
-  // Hold G past hold threshold + pull/strain to pick up full banner
+  // Hold G past hold threshold -> verify stationary pelvis + upper-body pull/lean-back strain before lifting overhead
   const rawInput = createRawInputSnapshot();
   rawInput.keysHeld.add('KeyG');
   rawInput.keysJustPressed.add('KeyG');
-  for (let i = 0; i < 32; i++) {
+  let sawPullAnimation = false;
+  let sawStationaryLeanBack = false;
+  let maxPelvisShiftDuringPull = 0;
+  let sawSmoothLift = false;
+  for (let i = 0; i < 40; i++) {
     stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
     rawInput.keysJustPressed.clear();
+    const reach = sim.player.warningPickupReach;
+    if (reach?.active && !reach.picked) {
+      sawPullAnimation = true;
+      const pullDir = reach.targetX >= sim.player.points.pelvis.x ? 1 : -1;
+      const torsoLeanDir = sim.player.points.head.x - sim.player.points.pelvis.x;
+      const pelvisShift = Math.abs(sim.player.points.pelvis.x - startStandX);
+      if (pelvisShift > maxPelvisShiftDuringPull) {
+        maxPelvisShiftDuringPull = pelvisShift;
+      }
+      if (torsoLeanDir * pullDir < -1.5 && pelvisShift < 1.5) {
+        sawStationaryLeanBack = true;
+      }
+    }
+    if (reach?.active && reach.picked && sim.world.warningEntities.length === 1) {
+      const ent = sim.world.warningEntities[0];
+      if (ent.y < warnR.y + warnR.height * 0.5 - 2 && ent.y > sim.player.points.head.y) {
+        sawSmoothLift = true;
+      }
+    }
   }
+  assert.equal(sawPullAnimation, true, 'Holding grab on warning box must enter pull/strain phase');
+  assert.equal(sawStationaryLeanBack, true, 'Character must stay stationary and lean upper body back while pulling');
+  assert.ok(maxPelvisShiftDuringPull < 1.5, `Pelvis must remain planted during pull (max shift=${maxPelvisShiftDuringPull})`);
+  assert.equal(sawSmoothLift, true, 'Warning box must smoothly lift up from dock toward overhead carry position');
   assert.equal(sim.player.hasWarningBanner, true);
-  assert.equal(sim.world.browser.warningBanner.carriedPart, 'banner');
+  assert.equal(sim.world.warningEntities.length, 1);
+  const carriedB = sim.world.warningEntities[0];
+  assert.equal(carriedB.carriedPart, 'banner');
 
   // Verify both hands locked onto full banner underside while moving right
   rawInput.keysHeld.clear();
@@ -813,25 +871,23 @@ test('Thrown warning banner knocks Cursor in throw direction and shatters into f
   for (let i = 0; i < 12; i++) {
     stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
   }
-  const carriedB = sim.world.browser.warningBanner;
   const gripY = carriedB.y + carriedB.height * 0.5 - 3;
   assert.ok(Math.abs(sim.player.points.lHand.y - gripY) <= 3, 'Left hand locked on banner underside');
   assert.ok(Math.abs(sim.player.points.rHand.y - gripY) <= 3, 'Right hand locked on banner underside');
   rawInput.keysHeld.clear();
 
-  // Place Cursor directly along aimed throw trajectory and throw banner rightward into wall
+  // Place Cursor directly along aimed rightward throw trajectory and throw banner into wall
   const browserR = sim.world.apps.find((a) => a.id === 'browser')!.currentRect;
-  sim.cursor.x = Math.min(browserR.x + browserR.width - 130, carriedB.x + 115);
-  sim.cursor.y = carriedB.y - 26;
+  sim.cursor.x = Math.min(browserR.x + browserR.width - 110, carriedB.x + 160);
+  sim.cursor.y = carriedB.y + 34;
   sim.cursor.vx = 0;
   sim.cursor.vy = 0;
   sim.cursor.stunTimer = 0;
 
-  // Hold KeyG + KeyD + KeyW briefly (0.18s) for aimed rightward-upward throw, then release
+  // Hold KeyG + KeyD briefly (0.20s) for aimed rightward throw, then release
   rawInput.keysHeld.add('KeyG');
   rawInput.keysJustPressed.add('KeyG');
   rawInput.keysHeld.add('KeyD');
-  rawInput.keysHeld.add('KeyW');
   for (let i = 0; i < 12; i++) {
     stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
     rawInput.keysJustPressed.clear();
@@ -840,21 +896,541 @@ test('Thrown warning banner knocks Cursor in throw direction and shatters into f
 
   let cursorKnockedRight = false;
   let shattered = false;
+  let activeParticlesOnShatter = -1;
   for (let i = 0; i < 120; i++) {
     stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
     if (sim.cursor.vx > 200 && sim.cursor.stunTimer > 0) {
       cursorKnockedRight = true;
     }
-    if (sim.world.browser.warningBanner.status === 'broken') {
+    if (!shattered && carriedB.status === 'broken') {
       shattered = true;
+      // Verify real polygon pieces are used and no extra burst was emitted on the shatter tick itself:
+      activeParticlesOnShatter = sim.particles.filter((p) => p.active && p.life <= FIXED_PHYSICS_DT * 1.5).length;
     }
   }
 
   assert.equal(cursorKnockedRight, true, 'Thrown warning banner must knock Cursor in the rightward throw direction');
   assert.equal(shattered, true, 'Hitting a wall while thrown must shatter the warning banner into pieces');
-  assert.ok(sim.world.browser.warningBanner.pieces.length >= 4, 'Broken banner should spawn pieces/remains');
+  assert.equal(activeParticlesOnShatter, 0, 'Shattering warning box must NOT emit random particle bursts');
+  assert.equal(carriedB.pieces.length, 8, 'Broken banner should split into 8 real polygon fragments');
   assert.ok(
-    sim.world.browser.warningBanner.pieces.every((p) => p.grounded),
+    carriedB.pieces.every((p) => Array.isArray(p.poly) && p.poly.length === 4 && (p.bannerWidth ?? 0) > 0),
+    'Every fragment must carry real clipped warning-box polygon geometry'
+  );
+  assert.ok(
+    carriedB.pieces.some((p) => p.kind === 'triangle'),
+    'Attached triangle region must split naturally with the breaking warning box'
+  );
+  assert.ok(
+    carriedB.pieces.every((p) => p.grounded),
     'All shattered warning banner pieces should fall and settle onto ground/window surfaces'
   );
+
+  // Refresh browser after shatter -> fresh docked warning box spawns while broken pieces remain on floor/window
+  browserRefresh(sim.world);
+  assert.equal(sim.world.browser.warningBanner.status, 'docked');
+  assert.equal(sim.world.warningEntities.length, 1);
+  assert.equal(sim.world.warningEntities[0].status, 'broken');
 });
+
+test('Right-edge pull stays planted without center snap, adjusts edge-to-hand cleanly, and re-pickups in world are immediate', () => {
+  const sim = createSimulationState(1420, 780);
+  openAmazingStore(sim.world);
+
+  const warnR = sim.world.browser.warningBoxRect;
+  const edgeStandX = warnR.x + warnR.width - 28;
+  positionStickmanOnY(sim.player, edgeStandX, warnR.y);
+  sim.player.facing = 1;
+  sim.player.grounded = true;
+  sim.player.groundY = warnR.y;
+  sim.player.insideWindowId = 'browser';
+
+  const rawInput = createRawInputSnapshot();
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+
+  let recordedGripLocalX: number | undefined;
+  let sawEdgeOffsetDuringEarlyLift = false;
+  let maxPelvisShift = 0;
+
+  for (let i = 0; i < 42; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+    const reach = sim.player.warningPickupReach;
+    const pelvisShift = Math.abs(sim.player.points.pelvis.x - edgeStandX);
+    if (pelvisShift > maxPelvisShift) {
+      maxPelvisShift = pelvisShift;
+    }
+    if (reach?.active) {
+      if (recordedGripLocalX === undefined && reach.gripLocalX !== undefined) {
+        recordedGripLocalX = reach.gripLocalX;
+      }
+      if (reach.picked && sim.world.warningEntities.length === 1) {
+        const ent = sim.world.warningEntities[0];
+        // Right after detach while lift is early, banner should still sit offset left of the edge hand grip before settling center
+        const progress = reach.elapsed / Math.max(0.01, reach.duration);
+        if (progress < 0.72 && ent.x < sim.player.points.pelvis.x - 10) {
+          sawEdgeOffsetDuringEarlyLift = true;
+        }
+      }
+    }
+  }
+
+  assert.ok(recordedGripLocalX !== undefined && recordedGripLocalX > 35, 'Edge pull must preserve positive right-edge gripLocalX');
+  assert.ok(maxPelvisShift < 2.0, `Character must stay planted at edge without snapping to banner center (shift=${maxPelvisShift})`);
+  assert.equal(sawEdgeOffsetDuringEarlyLift, true, 'Early lift must hold from grabbed edge before adjusting onto carry pose');
+  assert.equal(sim.player.hasWarningBanner, true);
+  assert.equal(sim.player.warningPickupReach, null, 'Lift-adjust sequence must complete smoothly into normal carry');
+
+  const ent = sim.world.warningEntities[0];
+  // Once settled in normal carry, banner should center above the character
+  assert.ok(Math.abs(ent.x - sim.player.points.pelvis.x) <= 6, 'Banner must settle centered overhead after initial adjust');
+
+  // Release KeyG for 1 frame and close browser cleanly while still carrying the box onto desktop
+  rawInput.keysHeld.clear();
+  closeAppFromStickman(sim.world, 'browser');
+  for (let i = 0; i < 65; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+  assert.equal(sim.player.hasWarningBanner, true, 'Carried warning box persists onto desktop after closing browser');
+
+  // Verify smooth, jitter-free aim & throw animation transitions on desktop (aim rightward into wide open desktop)
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+  rawInput.keysHeld.add('KeyD');
+  let prevHeadX = sim.player.points.head.x;
+  let maxHeadStepDelta = 0;
+  for (let i = 0; i < 6; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+    maxHeadStepDelta = Math.max(maxHeadStepDelta, Math.abs(sim.player.points.head.x - prevHeadX));
+    prevHeadX = sim.player.points.head.x;
+  }
+  assert.ok(maxHeadStepDelta < 12, `Aiming carry throw should transition smoothly without jitter (delta=${maxHeadStepDelta})`);
+
+  // Release onto open center desktop floor so thrown box lands cleanly intact
+  rawInput.keysHeld.clear();
+  stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  assert.equal(sim.player.hasWarningBanner, false);
+  assert.ok((sim.player.warningThrowAnimTimer ?? 0) > 0.1, 'Releasing carried warning box triggers smooth follow-through timer');
+
+  // Let thrown world warning box settle on floor
+  for (let i = 0; i < 90; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+  assert.equal(ent.status, 'thrown', 'Thrown warning box onto open desktop should remain intact');
+  assert.equal(ent.grounded, true, 'Thrown world warning box should rest grounded on floor');
+
+  // Walk next to the grounded world warning box and tap KeyG -> must start crouch-to-pick-up animation immediately on press (no dock pull-strain)
+  positionStickmanOnY(sim.player, ent.x - 10, ent.y + ent.height * 0.5);
+  sim.player.grounded = true;
+  sim.player.groundY = ent.y + ent.height * 0.5;
+  const uprightPelvisY = sim.player.groundY - 40.0;
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+  stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  rawInput.keysJustPressed.clear();
+  rawInput.keysHeld.clear();
+
+  const pickupReach = sim.player.warningPickupReach as WarningPickupReachState | null;
+  assert.equal(pickupReach?.active, true, 'Grounded world warning box pickup must begin crouch reach immediately on press');
+  assert.equal(pickupReach?.source, 'world');
+
+  let minCrouchedPelvisDrop = 0;
+  let reachedOverhead = false;
+  for (let i = 0; i < 28; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    const drop = sim.player.points.pelvis.y - uprightPelvisY;
+    if (drop > minCrouchedPelvisDrop) minCrouchedPelvisDrop = drop;
+    if (sim.player.hasWarningBanner && !sim.player.warningPickupReach) {
+      reachedOverhead = true;
+    }
+  }
+
+  assert.ok(minCrouchedPelvisDrop >= 8.0, `Grounded pickup must visibly crouch pelvis down toward box (drop=${minCrouchedPelvisDrop})`);
+  assert.equal(reachedOverhead, true, 'Crouch-to-pick-up must smoothly complete into overhead carry');
+  assert.equal(sim.player.hasWarningBanner, true, 'Player should hold warning box overhead after standing back up');
+  assert.ok(Math.abs(sim.player.points.pelvis.y - uprightPelvisY) <= 2.0, 'Player should stand back upright cleanly after picking up box');
+});
+
+test('Throw priority throws carried warning box, triangle, or secret brush BEFORE throwing the Black Sword', () => {
+  // 1) Carried Warning Box + Black Sword via Grab/Throw (KeyG)
+  {
+    const sim = createSimulationState(1420, 780);
+    openAmazingStore(sim.world);
+    const warnR = sim.world.browser.warningBoxRect;
+    positionStickmanOnY(sim.player, warnR.x + warnR.width * 0.55, warnR.y);
+    sim.player.grounded = true;
+    sim.player.groundY = warnR.y;
+    sim.player.insideWindowId = 'browser';
+    sim.player.hasSword = true;
+
+    const rawInput = createRawInputSnapshot();
+    rawInput.keysHeld.add('KeyG');
+    rawInput.keysJustPressed.add('KeyG');
+    for (let i = 0; i < 42; i++) {
+      stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+      rawInput.keysJustPressed.clear();
+    }
+    assert.equal(sim.player.hasWarningBanner, true, 'Player should pick up warning box even while holding Black Sword');
+    assert.equal(sim.player.hasSword, true, 'Picking up warning box must keep Black Sword');
+
+    // Clear input, then tap KeyG to throw carried warning box first
+    rawInput.keysHeld.clear();
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+
+    rawInput.keysHeld.add('KeyG');
+    rawInput.keysJustPressed.add('KeyG');
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+    rawInput.keysHeld.clear();
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+
+    assert.equal(sim.player.hasWarningBanner, false, 'Carried warning box must be thrown first');
+    assert.equal(sim.player.hasSword, true, 'Black Sword must still remain equipped after throwing warning box');
+    assert.equal(sim.world.warningEntities[0].status, 'thrown');
+    assert.equal(sim.cursor.droppedSwords.length, 0, 'Sword must NOT be thrown while carrying warning box');
+
+    // Now hold & release KeyG (>= 0.20s) -> sword is thrown second
+    rawInput.keysHeld.add('KeyG');
+    rawInput.keysJustPressed.add('KeyG');
+    for (let i = 0; i < 14; i++) {
+      stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+      rawInput.keysJustPressed.clear();
+    }
+    rawInput.keysHeld.clear();
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+
+    assert.equal(sim.player.hasSword, false, 'Subsequent throw throws the Black Sword');
+    assert.equal(sim.cursor.droppedSwords.length, 1);
+  }
+
+  // 2) Carried Triangle + Black Sword via Attack-Throw (allowAttackThrow = true, KeyF >= 0.20s)
+  {
+    const sim = createSimulationState(1420, 780);
+    openAmazingStore(sim.world);
+    const warnR = sim.world.browser.warningBoxRect;
+    positionStickmanOnY(sim.player, warnR.x + 18, warnR.y);
+    sim.player.grounded = true;
+    sim.player.groundY = warnR.y;
+    sim.player.insideWindowId = 'browser';
+    sim.player.hasSword = true;
+
+    const rawInput = createRawInputSnapshot();
+    rawInput.keysHeld.add('KeyG');
+    rawInput.keysJustPressed.add('KeyG');
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+    rawInput.keysHeld.clear();
+    assert.equal(sim.player.hasWarningBanner, true);
+    assert.equal(sim.player.hasSword, true);
+
+    // Hold & release Attack (KeyF) >= 0.20s with allowAttackThrow = true -> throws carried triangle FIRST, keeps sword!
+    rawInput.keysHeld.add('KeyF');
+    rawInput.keysJustPressed.add('KeyF');
+    for (let i = 0; i < 14; i++) {
+      stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+      rawInput.keysJustPressed.clear();
+    }
+    rawInput.keysHeld.clear();
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+
+    assert.equal(sim.player.hasWarningBanner, false, 'Attack-throw must throw carried triangle first');
+    assert.equal(sim.player.hasSword, true, 'Black Sword must stay kept after throwing triangle via Attack-throw');
+    assert.equal(sim.cursor.droppedSwords.length, 0);
+  }
+
+  // 3) Carried Secret Brush + Black Sword via Grab/Throw (KeyG)
+  {
+    const sim = createSimulationState(1420, 780);
+    openAmazingStore(sim.world);
+    const brush = sim.world.browser.secretBrush;
+    const newLine = sim.world.browser.contentTextLines.find((l) => l.isNewHeader)!;
+    const dockCx = brush.dockRect.x + brush.dockRect.width * 0.5;
+    positionStickmanOnY(sim.player, dockCx - 22, newLine.lineY - 6);
+    sim.player.grounded = false;
+    sim.player.standingSurface = null;
+    sim.player.insideWindowId = 'browser';
+    sim.player.hasSword = true;
+
+    const rawInput = createRawInputSnapshot();
+    for (let i = 0; i < 15; i++) {
+      stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    }
+
+    rawInput.keysHeld.add('KeyG');
+    rawInput.keysJustPressed.add('KeyG');
+    for (let i = 0; i < 16; i++) {
+      stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+      rawInput.keysJustPressed.clear();
+    }
+    rawInput.keysHeld.clear();
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    assert.equal(sim.player.hasBrush, true, 'Player should pick up secret brush while having Black Sword');
+    assert.equal(sim.player.hasSword, true);
+
+    // Throw via KeyG -> throws brush first, keeps sword
+    rawInput.keysHeld.add('KeyG');
+    rawInput.keysJustPressed.add('KeyG');
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+    rawInput.keysHeld.clear();
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+
+    assert.equal(sim.player.hasBrush, false, 'Carried secret brush must be thrown first');
+    assert.equal(sim.player.hasSword, true, 'Black Sword must remain after throwing secret brush');
+    assert.equal(sim.cursor.droppedSwords.length, 0);
+  }
+});
+
+test('Shattered warning pieces stay strictly above taskbar across rotation and react physically to players walking into them', () => {
+  const sim = createSimulationState(1420, 780);
+  const floorY = sim.world.height - sim.world.taskbarHeight;
+  openAmazingStore(sim.world);
+  const warnR = sim.world.browser.warningBoxRect;
+  positionStickmanOnY(sim.player, warnR.x + warnR.width * 0.55, warnR.y);
+  sim.player.grounded = true;
+  sim.player.groundY = warnR.y;
+  sim.player.insideWindowId = 'browser';
+
+  const rawInput = createRawInputSnapshot();
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+  for (let i = 0; i < 42; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+  }
+  assert.equal(sim.player.hasWarningBanner, true);
+  rawInput.keysHeld.clear();
+  closeAppFromStickman(sim.world, 'browser');
+  stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+
+  // Move right near the desktop right wall so the thrown warning box shatters low near the taskbar
+  positionStickmanOnY(sim.player, sim.world.width - 140, floorY);
+  sim.player.grounded = true;
+  sim.player.groundY = floorY;
+  sim.player.insideWindowId = null;
+  sim.player.facing = 1;
+  stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+  stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  rawInput.keysJustPressed.clear();
+  rawInput.keysHeld.clear();
+
+  let maxBottomOverlap = -Infinity;
+  for (let i = 0; i < 120; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    const broken = sim.world.warningEntities[0];
+    if (broken?.status === 'broken') {
+      for (const piece of broken.pieces) {
+        const ext = getRotatedPieceExtents(piece);
+        maxBottomOverlap = Math.max(maxBottomOverlap, piece.y + ext.maxDy - floorY);
+      }
+    }
+  }
+
+  const broken = sim.world.warningEntities[0];
+  assert.equal(broken.status, 'broken', 'Warning box must shatter on wall impact');
+  assert.ok(maxBottomOverlap <= 0.5, `Shattered piece corners must NEVER cross into taskbar (overlap=${maxBottomOverlap})`);
+
+  // Pick a settled desktop piece and walk right through it -> piece must get physically nudged/pushed
+  const targetPiece = broken.pieces.find((p) => p.grounded && !p.insideWindowId)!;
+  assert.ok(targetPiece, 'Expected at least one grounded desktop piece');
+  const initialPieceX = targetPiece.x;
+  positionStickmanOnY(sim.player, targetPiece.x - 42, floorY);
+  sim.player.grounded = true;
+  sim.player.groundY = floorY;
+  sim.player.facing = 1;
+  sim.player.insideWindowId = null;
+
+  rawInput.keysHeld.add('KeyD');
+  let sawPieceImpulse = false;
+  for (let i = 0; i < 30; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    if (Math.abs(targetPiece.vx) > 40 || Math.abs(targetPiece.rotVel) > 0.5) {
+      sawPieceImpulse = true;
+    }
+    const ext = getRotatedPieceExtents(targetPiece);
+    assert.ok(targetPiece.y + ext.maxDy <= floorY + 0.5, 'Pushed piece must stay strictly above taskbar');
+  }
+  rawInput.keysHeld.clear();
+
+  assert.equal(sawPieceImpulse, true, 'Walking into broken piece must impart physical velocity and spin');
+  assert.ok(Math.abs(targetPiece.x - initialPieceX) > 4, 'Walking into broken piece must physically move it');
+});
+
+test('Frameless dismiss label uses crouch interact animation and cleanly dismisses intact docked & world warning boxes', () => {
+  // 1) Docked Amazing Store warning box dismiss via crouch interact (KeyE)
+  {
+    const sim = createSimulationState(1420, 780);
+    openAmazingStore(sim.world);
+    const warnR = sim.world.browser.warningBoxRect;
+    const localD = getWarningDismissLocalRect(warnR.width, warnR.height);
+    const dismissCenterX = warnR.x + warnR.width * 0.5 + localD.x + localD.width * 0.5;
+    const standY = warnR.y + warnR.height;
+    positionStickmanOnY(sim.player, dismissCenterX - 6, standY);
+    sim.player.grounded = true;
+    sim.player.groundY = standY;
+    sim.player.insideWindowId = 'browser';
+
+    const hl = getHighlightedInteractTarget(sim.world, sim.player);
+    assert.equal(hl?.kind, 'warningDismiss', 'Standing next to bottom-right dismiss text must highlight warningDismiss');
+    assert.equal(hl?.warningDismissSource, 'dock');
+
+    const prePelvisY = sim.player.points.pelvis.y;
+    const rawInput = createRawInputSnapshot();
+    rawInput.keysHeld.add('KeyE');
+    rawInput.keysJustPressed.add('KeyE');
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+    rawInput.keysHeld.clear();
+
+    assert.equal(sim.player.interactReach?.targetKind, 'warningDismiss');
+    assert.equal(sim.player.interactReach?.limb, 'hand', 'Dismissing must use hand crouch reach');
+
+    let maxDrop = 0;
+    for (let i = 0; i < 24; i++) {
+      stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+      maxDrop = Math.max(maxDrop, sim.player.points.pelvis.y - prePelvisY);
+    }
+    assert.ok(maxDrop >= 3.0, `Interacting with dismiss must crouch smoothly (drop=${maxDrop})`);
+    assert.equal(sim.world.browser.warningBanner.status, 'detached', 'Docked warning box should dismiss cleanly');
+  }
+
+  // 2) Loose grounded world warning box dismiss via crouch interact
+  {
+    const sim = createSimulationState(1420, 780);
+    const floorY = sim.world.height - sim.world.taskbarHeight;
+    sim.world.warningEntities.push({
+      id: 99,
+      status: 'thrown',
+      carrierId: null,
+      carriedPart: 'banner',
+      triangleDetached: false,
+      x: 560,
+      y: floorY - 30,
+      width: 260,
+      height: 60,
+      vx: 0,
+      vy: 0,
+      angle: 0,
+      grounded: true,
+      flightTime: 1.0,
+      insideWindowId: null,
+      justPickedThisPress: false,
+      grabHoldTime: 0,
+      grabHoldSource: null,
+      grabHoldPart: null,
+      throwArmed: false,
+      throwHoldTime: 0,
+      throwDirX: 1,
+      throwDirY: 0,
+      cursorHitCooldown: 0,
+      version: 1,
+      pieces: [],
+    });
+    const dismissR = getWarningBannerDismissWorldRect(sim.world.warningEntities[0]);
+    positionStickmanOnY(sim.player, dismissR.x + dismissR.width * 0.5 - 6, floorY);
+    sim.player.grounded = true;
+    sim.player.groundY = floorY;
+    sim.player.insideWindowId = null;
+
+    const rawInput = createRawInputSnapshot();
+    rawInput.keysHeld.add('KeyE');
+    rawInput.keysJustPressed.add('KeyE');
+    for (let i = 0; i < 24; i++) {
+      stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+      rawInput.keysJustPressed.clear();
+      rawInput.keysHeld.clear();
+    }
+    assert.equal(sim.world.warningEntities.length, 0, 'Grounded world warning box must dismiss cleanly');
+  }
+});
+
+test('Pressing dismiss after shatter removes ONLY the specific fragment containing dismiss via crouch animation', () => {
+  const sim = createSimulationState(1420, 780);
+  const floorY = sim.world.height - sim.world.taskbarHeight;
+  openAmazingStore(sim.world);
+  const warnR = sim.world.browser.warningBoxRect;
+  positionStickmanOnY(sim.player, warnR.x + warnR.width * 0.55, warnR.y);
+  sim.player.grounded = true;
+  sim.player.groundY = warnR.y;
+  sim.player.insideWindowId = 'browser';
+
+  const rawInput = createRawInputSnapshot();
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+  for (let i = 0; i < 42; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+  }
+  rawInput.keysHeld.clear();
+  closeAppFromStickman(sim.world, 'browser');
+  stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+
+  positionStickmanOnY(sim.player, sim.world.width - 140, floorY);
+  sim.player.grounded = true;
+  sim.player.groundY = floorY;
+  sim.player.insideWindowId = null;
+  sim.player.facing = 1;
+  stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+
+  rawInput.keysHeld.add('KeyG');
+  rawInput.keysJustPressed.add('KeyG');
+  stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  rawInput.keysJustPressed.clear();
+  rawInput.keysHeld.clear();
+
+  for (let i = 0; i < 120; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+
+  const broken = sim.world.warningEntities[0];
+  assert.equal(broken.status, 'broken');
+  assert.equal(broken.pieces.length, 8);
+  const dismissPieces = broken.pieces.filter((p) => p.hasDismissLabel);
+  assert.equal(dismissPieces.length, 1, 'Exactly 1 shattered fragment must carry the dismiss label');
+  const dismissPiece = dismissPieces[0];
+  const dismissWorldR = getWarningPieceDismissWorldRect(dismissPiece)!;
+  assert.ok(dismissWorldR, 'Dismiss piece must yield a valid world-space hit rect');
+
+  // Verify a non-dismiss fragment does NOT expose warningDismiss target
+  const otherPiece = broken.pieces.find((p) => !p.hasDismissLabel && Math.abs(p.x - dismissPiece.x) > 55);
+  if (otherPiece) {
+    positionStickmanOnY(sim.player, otherPiece.x, floorY);
+    sim.player.grounded = true;
+    sim.player.groundY = floorY;
+    const otherHl = getHighlightedInteractTarget(sim.world, sim.player);
+    assert.notEqual(otherHl?.kind, 'warningDismiss', 'Non-dismiss fragments must NOT trigger warningDismiss');
+  }
+
+  // Stand right next to the dismiss-bearing fragment and press Interact (KeyE)
+  positionStickmanOnY(sim.player, dismissWorldR.x + dismissWorldR.width * 0.5 - 6, floorY);
+  sim.player.grounded = true;
+  sim.player.groundY = floorY;
+  sim.player.insideWindowId = dismissPiece.insideWindowId;
+
+  const hl = getHighlightedInteractTarget(sim.world, sim.player);
+  assert.equal(hl?.kind, 'warningDismiss');
+  assert.equal(hl?.warningDismissSource, 'piece');
+
+  const prePelvisY = sim.player.points.pelvis.y;
+  rawInput.keysHeld.add('KeyE');
+  rawInput.keysJustPressed.add('KeyE');
+  let maxDrop = 0;
+  for (let i = 0; i < 24; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    rawInput.keysJustPressed.clear();
+    rawInput.keysHeld.clear();
+    maxDrop = Math.max(maxDrop, sim.player.points.pelvis.y - prePelvisY);
+  }
+
+  assert.ok(maxDrop >= 3.0, `Dismissing broken fragment must crouch smoothly (drop=${maxDrop})`);
+  assert.equal(broken.pieces.length, 7, 'Pressing dismiss on broken warning must remove ONLY the dismiss fragment (8 -> 7 pieces)');
+  assert.equal(broken.pieces.some((p) => p.hasDismissLabel), false, 'Dismiss fragment must be gone while remaining 7 stay on ground');
+});
+
+
+

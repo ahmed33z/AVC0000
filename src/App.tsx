@@ -729,6 +729,7 @@ export default function App() {
         });
         renderDownloadedFile(ctx, sim.world, sim.elapsed);
         renderWindowsLayered(ctx, sim.world, focusActor, (appId) => {
+          renderWarningBanner(ctx, sim.world, (w) => w.insideWindowId === appId, 'broken', focusActor);
           if (sim.partner.insideWindowId === appId && !sim.partner.eliminated) {
             renderStickman(ctx, sim.partner, sim.elapsed);
           }
@@ -741,11 +742,12 @@ export default function App() {
           renderDrawnCreatures(ctx, sim.creatures, (c) => c.insideWindowId === appId);
           renderDroppedSwords(ctx, sim.cursor, focusActor, (sw) => sw.insideWindowId === appId);
           renderSecretBrush(ctx, sim.world, (b) => b.insideWindowId === appId);
-          renderWarningBanner(ctx, sim.world, (w) => w.insideWindowId === appId);
+          renderWarningBanner(ctx, sim.world, (w) => w.insideWindowId === appId, 'intact', focusActor);
         }, sim.elapsed);
         renderDrawnCreatures(ctx, sim.creatures, (c) => !c.insideWindowId);
         renderSecretBrush(ctx, sim.world, (b) => !b.insideWindowId);
         renderVirusEntity(ctx, sim.world, sim.elapsed);
+        renderWarningBanner(ctx, sim.world, (w) => !w.insideWindowId, 'broken', focusActor);
         renderStartMenu(ctx, sim.world, focusActor);
         renderTaskbar(ctx, sim.world, focusActor);
         if (!sim.partner.insideWindowId && !sim.partner.trappedInBin && !sim.partner.eliminated) {
@@ -757,7 +759,7 @@ export default function App() {
         if (!sim.player.insideWindowId && !sim.player.trappedInBin && !sim.player.eliminated) {
           renderStickman(ctx, sim.player, sim.elapsed);
         }
-        renderWarningBanner(ctx, sim.world, (w) => !w.insideWindowId);
+        renderWarningBanner(ctx, sim.world, (w) => !w.insideWindowId, 'intact', focusActor);
         renderSelectionCages(ctx, sim.world, sim.elapsed);
         renderContextMenu(ctx, sim.world);
         renderCursorEnemy(
