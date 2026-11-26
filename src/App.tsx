@@ -39,6 +39,7 @@ import {
   renderDownloadedFile,
   renderDrawnCreatures,
   renderDroppedSwords,
+  renderNotepadLetters,
   renderParticles,
   renderRecycleBin,
   renderSecretBrush,
@@ -443,10 +444,14 @@ export default function App() {
             if (handleBrowserPointClick(world, pt.x, pt.y)) {
               soundEngine.play('startToggle');
             }
+          } else {
+            world.browser.searchFocused = false;
           }
           return;
         }
       }
+
+      world.browser.searchFocused = false;
 
       // Check desktop/world warning box or shattered dismiss label clicks
       if (dismissWorldWarningAtPoint(world, pt.x, pt.y)) {
@@ -591,6 +596,12 @@ export default function App() {
           bState.searchQuery = bState.searchQuery.slice(0, -1);
           return;
         }
+        if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          bState.searchQuery = (bState.searchQuery + e.key).slice(0, 48);
+          bState.searchFeedback = '';
+          return;
+        }
       }
 
       if (e.code === 'Escape' || e.code === 'KeyP') {
@@ -604,25 +615,6 @@ export default function App() {
       if (e.code === 'KeyR' && !e.repeat && phaseRef.current === 'playing') {
         handleRestart();
         return;
-      }
-
-      if (
-        phaseRef.current === 'playing' &&
-        rt.sim.world.browser.searchFocused &&
-        !e.repeat &&
-        e.key.length === 1 &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey
-      ) {
-        const isBound = Object.values(gameSettingsRef.current.controls).some((codes) =>
-          codes.includes(e.code)
-        );
-        if (!isBound) {
-          e.preventDefault();
-          rt.sim.world.browser.searchQuery = (rt.sim.world.browser.searchQuery + e.key).slice(0, 48);
-          return;
-        }
       }
 
       // Live in-game character control switching (Tab or 1 / 2 / 3)
@@ -789,10 +781,12 @@ export default function App() {
           renderDrawnCreatures(ctx, sim.creatures, (c) => c.insideWindowId === appId);
           renderDroppedSwords(ctx, sim.cursor, focusActor, (sw) => sw.insideWindowId === appId);
           renderSecretBrush(ctx, sim.world, (b) => b.insideWindowId === appId);
+          renderNotepadLetters(ctx, sim.world, (l) => l.insideWindowId === appId);
           renderWarningBanner(ctx, sim.world, (w) => w.insideWindowId === appId, 'intact', focusActor);
         }, sim.elapsed);
         renderDrawnCreatures(ctx, sim.creatures, (c) => !c.insideWindowId);
         renderSecretBrush(ctx, sim.world, (b) => !b.insideWindowId);
+        renderNotepadLetters(ctx, sim.world, (l) => !l.insideWindowId);
         renderVirusEntity(ctx, sim.world, sim.elapsed);
         renderWarningBanner(ctx, sim.world, (w) => !w.insideWindowId, 'broken', focusActor);
         renderStartMenu(ctx, sim.world, focusActor);

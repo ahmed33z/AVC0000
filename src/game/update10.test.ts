@@ -414,8 +414,16 @@ test('Authentic Browser window supports interactive tabs, Back/Forward history, 
   assert.equal(bState.tabs.length, 2);
   assert.equal(getActiveBrowserTab(world).pageKind, 'newtab');
 
-  // 2. Click Go button in New Tab viewport -> navigates to search & pushes history
+  // 2. Click go button with empty query -> no autofill; set query to Freedom & click go -> navigates & pushes history
   const goBtn = bState.searchSubmitRect;
+  assert.equal(
+    handleBrowserPointClick(world, goBtn.x + goBtn.width * 0.5, goBtn.y + goBtn.height * 0.5),
+    true
+  );
+  assert.equal(bState.searchQuery, '');
+  assert.equal(getActiveBrowserTab(world).pageKind, 'newtab');
+
+  bState.searchQuery = 'Freedom';
   assert.equal(
     handleBrowserPointClick(world, goBtn.x + goBtn.width * 0.5, goBtn.y + goBtn.height * 0.5),
     true

@@ -1,4 +1,4 @@
-import { getBrowserLoadProgress } from './browserContent';
+import { getBrowserLoadProgress, getBrowserSearchResults } from './browserContent';
 import {
   getActiveBrowserTab,
   getAppsInZOrder,
@@ -6,12 +6,14 @@ import {
   HighlightedInteractTarget,
   WINDOW_TITLEBAR_HEIGHT,
 } from './desktopState';
+import { NOTEPAD_LINE_HEIGHT } from './notepadLetters';
 import {
   AppId,
   BrowserPageKind,
   CursorEnemyState,
   DesktopWorld,
   DrawnCreatureState,
+  NotepadLetterEntity,
   Particle,
   Rect,
   SecretBrushState,
@@ -479,7 +481,8 @@ function renderWindowBody(
   rect: Rect,
   world: DesktopWorld,
   activeHighlight: ActiveVisualHighlight | null,
-  time = 0
+  time = 0,
+  player?: Stickman
 ): void {
   const bodyY = rect.y + WINDOW_TITLEBAR_HEIGHT;
   const bodyH = Math.max(0, rect.height - WINDOW_TITLEBAR_HEIGHT);
@@ -964,6 +967,7 @@ function renderWindowBody(
         const sr = bState.searchBarRect;
         const goR = bState.searchSubmitRect;
         const isSearchHL = isBrowserHL && activeHighlight?.kind === 'browserSearch';
+        const isGoHL = isBrowserHL && activeHighlight?.kind === 'browserSearchSubmit';
 
         if (loadProgress >= 0.16 && sr.width > 30 && sr.y + sr.height < rect.y + rect.height - 6) {
           ctx.save();
@@ -994,20 +998,37 @@ function renderWindowBody(
           ctx.clip();
           const hasText = bState.searchQuery.trim().length > 0;
           ctx.fillStyle = hasText ? '#0F172A' : '#94A3B8';
-          ctx.font = hasText ? '500 11px system-ui, sans-serif' : '500 10.5px system-ui, sans-serif';
+          ctx.font = hasText ? '600 11.5px "JetBrains Mono", monospace' : '500 10.5px system-ui, sans-serif';
           ctx.textAlign = 'left';
-          const textShown = hasText ? bState.searchQuery : 'Search or enter address';
+          const textShown = hasText ? bState.searchQuery : 'Search or place letters';
           ctx.fillText(textShown, sr.x + 26, sr.y + 18);
           ctx.restore();
 
+          if (isSearchHL && player?.hasLetter && sr.width > 120) {
+            ctx.save();
+            roundedRectPath(ctx, sr.x + sr.width - 54, sr.y + 5, 48, 18, 5);
+            ctx.fillStyle = '#E0F2FE';
+            ctx.fill();
+            ctx.fillStyle = '#0369A1';
+            ctx.font = '700 8.5px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('Place [E]', sr.x + sr.width - 30, sr.y + 17);
+            ctx.restore();
+          }
+
           if (goR.width > 20) {
             roundedRectPath(ctx, goR.x, goR.y, goR.width, goR.height, 8);
-            ctx.fillStyle = isSearchHL || bState.searchFocused ? '#0284C7' : '#0F172A';
+            ctx.fillStyle = isGoHL ? '#0284C7' : bState.searchQuery.trim() ? '#0F172A' : '#334155';
             ctx.fill();
+            if (isGoHL) {
+              ctx.strokeStyle = '#7DD3FC';
+              ctx.lineWidth = 1.8;
+              ctx.stroke();
+            }
             ctx.fillStyle = '#FFFFFF';
-            ctx.font = '600 10.5px system-ui, sans-serif';
+            ctx.font = '600 11px system-ui, sans-serif';
             ctx.textAlign = 'center';
-            ctx.fillText('Go', goR.x + goR.width * 0.5, goR.y + 18);
+            ctx.fillText('go', goR.x + goR.width * 0.5, goR.y + 17.5);
           }
 
           if (bState.searchFeedback && viewH > 95) {
@@ -1678,33 +1699,64 @@ function renderWindowBody(
           ctx.restore();
         }
       } else {
-        // Search results page (progressive reveal)
-        if (loadProgress >= 0.2) {
-          const heroH = Math.min(72, Math.max(38, viewH - 58));
+        // Search Results page (inline search bar + go button + Back to Home + tailored result cards)
+        const sr = bState.searchBarRect;
+        const goR = bState.searchSubmitRect;
+        const isSearchHL = isBrowserHL && activeHighlight?.kind === 'browserSearch';
+        const isGoHL = isBrowserHL && activeHighlight?.kind === 'browserSearchSubmit';
+        const searchData = getBrowserSearchResults(bState.searchQuery);
+
+        if (loadProgress >= 0.14 && sr.width > 30) {
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, (loadProgress - 0.14) / 0.16);
+          roundedRectPath(ctx, sr.x, sr.y, sr.width, sr.height, 7);
           ctx.fillStyle = '#FFFFFF';
-          roundedRectPath(ctx, padX, viewY + 10, contentW, heroH, 8);
           ctx.fill();
-          ctx.strokeStyle = '#E2E8F0';
-          ctx.lineWidth = 1;
+          ctx.strokeStyle = bState.searchFocused || isSearchHL ? '#0284C7' : '#CBD5E1';
+          ctx.lineWidth = bState.searchFocused || isSearchHL ? 2 : 1.1;
           ctx.stroke();
 
-          ctx.fillStyle = activeTab.accent;
-          ctx.fillRect(padX + 10, viewY + 18, 4, Math.min(34, heroH - 16));
-
-          ctx.fillStyle = '#0F172A';
-          ctx.font = '700 13px system-ui, sans-serif';
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(sr.x + 8, sr.y, Math.max(18, sr.width - 14), sr.height);
+          ctx.clip();
+          const hasText = bState.searchQuery.trim().length > 0;
+          ctx.fillStyle = hasText ? '#0F172A' : '#94A3B8';
+          ctx.font = hasText ? '600 11px "JetBrains Mono", monospace' : '500 10px system-ui, sans-serif';
           ctx.textAlign = 'left';
-          ctx.fillText(activeTab.title, padX + 22, viewY + 31);
+          ctx.fillText(hasText ? bState.searchQuery : 'Search or place letters', sr.x + 10, sr.y + 17);
+          ctx.restore();
 
-          ctx.fillStyle = '#64748B';
-          ctx.font = '500 10px "JetBrains Mono", monospace';
-          ctx.fillText(activeTab.url, padX + 22, viewY + 49);
-        }
+          if (isSearchHL && player?.hasLetter && sr.width > 110) {
+            ctx.save();
+            roundedRectPath(ctx, sr.x + sr.width - 52, sr.y + 4, 46, 18, 5);
+            ctx.fillStyle = '#E0F2FE';
+            ctx.fill();
+            ctx.fillStyle = '#0369A1';
+            ctx.font = '700 8.5px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('Place [E]', sr.x + sr.width - 29, sr.y + 16);
+            ctx.restore();
+          }
 
-        // Interactive Page Action Buttons
-        if (loadProgress >= 0.45) {
+          if (goR.width > 20) {
+            roundedRectPath(ctx, goR.x, goR.y, goR.width, goR.height, 7);
+            ctx.fillStyle = isGoHL ? '#0284C7' : '#0F172A';
+            ctx.fill();
+            if (isGoHL) {
+              ctx.strokeStyle = '#7DD3FC';
+              ctx.lineWidth = 1.8;
+              ctx.stroke();
+            }
+            ctx.fillStyle = '#FFFFFF';
+            ctx.font = '600 10.5px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('go', goR.x + goR.width * 0.5, goR.y + 17);
+          }
+
           for (const pa of bState.pageActionRects) {
-            if (pa.rect.y + pa.rect.height > rect.y + rect.height - 8) continue;
+            if (pa.id !== 'openHome') continue;
+            if (pa.rect.y + pa.rect.height > rect.y + rect.height - 4) continue;
             const isActHL =
               isBrowserHL &&
               activeHighlight?.kind === 'browserPageAction' &&
@@ -1714,14 +1766,109 @@ function renderWindowBody(
             ctx.fill();
             if (isActHL) {
               ctx.strokeStyle = '#7DD3FC';
-              ctx.lineWidth = 1.8;
+              ctx.lineWidth = 1.6;
               ctx.stroke();
             }
             ctx.fillStyle = isActHL ? '#FFFFFF' : '#1E293B';
-            ctx.font = '600 10px system-ui, sans-serif';
+            ctx.font = '600 9.5px system-ui, sans-serif';
             ctx.textAlign = 'center';
-            ctx.fillText(pa.label, pa.rect.x + pa.rect.width * 0.5, pa.rect.y + 15.5);
+            ctx.fillText(pa.label, pa.rect.x + pa.rect.width * 0.5, pa.rect.y + 16.5);
           }
+          ctx.restore();
+        }
+
+        if (loadProgress >= 0.22 && viewH > 64) {
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, (loadProgress - 0.22) / 0.16);
+          ctx.beginPath();
+          ctx.rect(padX, viewY + 30, contentW, 22);
+          ctx.clip();
+          ctx.fillStyle = '#0F172A';
+          ctx.font = '700 11.5px system-ui, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(searchData.headline, padX + 2, viewY + 44);
+
+          if (contentW >= 320) {
+            ctx.fillStyle = '#64748B';
+            ctx.font = '500 9.5px "JetBrains Mono", monospace';
+            ctx.textAlign = 'right';
+            ctx.fillText(searchData.summary, padX + contentW - 2, viewY + 44);
+          }
+          ctx.restore();
+        }
+
+        if (loadProgress >= 0.34) {
+          const listTop = viewY + 54;
+          const cardGap = 6;
+          const availListH = Math.max(0, viewY + viewH - listTop - 4);
+          const maxCards = viewH >= 245 ? 3 : 2;
+          const cardH = Math.min(
+            54,
+            Math.max(42, Math.floor((availListH - cardGap * (maxCards - 1)) / maxCards))
+          );
+
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, (loadProgress - 0.34) / 0.18);
+          for (let i = 0; i < Math.min(maxCards, searchData.results.length); i++) {
+            const item = searchData.results[i];
+            const cardY = listTop + i * (cardH + cardGap);
+            if (cardY + cardH > viewY + viewH - 2) break;
+
+            const isStoreHL =
+              item.targetPageKind === 'content' &&
+              isBrowserHL &&
+              activeHighlight?.kind === 'browserPageAction' &&
+              activeHighlight.browserActionId === 'openStore';
+
+            roundedRectPath(ctx, padX, cardY, contentW, cardH, 7);
+            ctx.fillStyle = isStoreHL ? '#F0F9FF' : '#FFFFFF';
+            ctx.fill();
+            ctx.strokeStyle = isStoreHL ? '#0284C7' : '#CBD5E1';
+            ctx.lineWidth = isStoreHL ? 1.8 : 1;
+            ctx.stroke();
+
+            ctx.fillStyle = item.accent;
+            ctx.fillRect(padX + 6, cardY + 7, 3.5, Math.max(16, cardH - 14));
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(padX + 14, cardY + 2, Math.max(40, contentW - 88), cardH - 4);
+            ctx.clip();
+            ctx.textAlign = 'left';
+            ctx.fillStyle = '#0F172A';
+            ctx.font = '700 11px system-ui, sans-serif';
+            ctx.fillText(item.title, padX + 15, cardY + 16);
+
+            ctx.fillStyle = '#0369A1';
+            ctx.font = '500 8.5px "JetBrains Mono", monospace';
+            ctx.fillText(item.domain, padX + 15, cardY + 28);
+
+            if (cardH >= 46) {
+              ctx.fillStyle = '#475569';
+              ctx.font = '400 9.2px system-ui, sans-serif';
+              ctx.fillText(item.snippet, padX + 15, cardY + 41);
+            }
+            ctx.restore();
+
+            if (item.badge && contentW >= 220) {
+              const badgeW = item.targetPageKind === 'content' ? 68 : 56;
+              const badgeX = padX + contentW - badgeW - 8;
+              const badgeY = cardY + 8;
+              roundedRectPath(ctx, badgeX, badgeY, badgeW, 18, 5);
+              ctx.fillStyle =
+                item.targetPageKind === 'content'
+                  ? isStoreHL
+                    ? '#0284C7'
+                    : '#0F172A'
+                  : '#F1F5F9';
+              ctx.fill();
+              ctx.fillStyle = item.targetPageKind === 'content' ? '#FFFFFF' : '#334155';
+              ctx.font = '600 8.5px system-ui, sans-serif';
+              ctx.textAlign = 'center';
+              ctx.fillText(item.badge, badgeX + badgeW * 0.5, badgeY + 12);
+            }
+          }
+          ctx.restore();
         }
       }
 
@@ -1884,24 +2031,54 @@ function renderWindowBody(
       }
     }
   } else {
-    // Notepad
+    // Notepad with normal readable sentences & individually grab-able letters
     ctx.fillStyle = '#FFFDF8';
     ctx.fillRect(rect.x, bodyY, rect.width, bodyH);
+
     ctx.strokeStyle = '#E2E8F0';
     ctx.lineWidth = 1;
-    for (let ly = bodyY + 28; ly < rect.y + rect.height; ly += 24) {
+    for (let ly = bodyY + 34; ly < rect.y + rect.height - 4; ly += NOTEPAD_LINE_HEIGHT) {
       ctx.beginPath();
       ctx.moveTo(rect.x + 12, ly);
       ctx.lineTo(rect.x + rect.width - 12, ly);
       ctx.stroke();
     }
-    ctx.fillStyle = '#1E293B';
-    ctx.font = '500 13px system-ui, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.fillText('مفكرة سطح المكتب', rect.x + rect.width - 16, bodyY + 23);
-    ctx.fillText('— مسودة المشهد الأول', rect.x + rect.width - 16, bodyY + 47);
-    ctx.fillStyle = '#0284C7';
-    ctx.fillText('— رسم الحركات الفيزيائية', rect.x + rect.width - 16, bodyY + 71);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(rect.x + 2, bodyY + 1, Math.max(0, rect.width - 4), Math.max(0, bodyH - 2));
+    ctx.clip();
+
+    const hoveredId = world.notepad?.hoveredLetterId ?? null;
+    for (const letter of world.notepad?.letters ?? []) {
+      const dr = letter.dockRect;
+      if (dr.width <= 0 || dr.y > rect.y + rect.height - 2 || dr.y + dr.height < bodyY) {
+        continue;
+      }
+      if (letter.status === 'docked') {
+        const isHovered = hoveredId === letter.id;
+        if (isHovered) {
+          roundedRectPath(ctx, dr.x - 1, dr.y, dr.width + 2, dr.height, 4);
+          ctx.fillStyle = '#E0F2FE';
+          ctx.fill();
+          ctx.strokeStyle = '#0284C7';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+        ctx.fillStyle = isHovered ? '#0369A1' : '#0F172A';
+        ctx.font = '600 13.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(letter.char, dr.x + dr.width * 0.5, letter.dockBaselineY);
+      } else {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(dr.x + 1.5, letter.dockBaselineY + 2);
+        ctx.lineTo(dr.x + dr.width - 1.5, letter.dockBaselineY + 2);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
 
   ctx.restore();
@@ -1933,7 +2110,7 @@ export function renderWindowsLayered(
     ctx.fillStyle = '#F8FAFC';
     ctx.fill();
 
-    renderWindowBody(ctx, app.id, r, world, activeHighlight, time);
+    renderWindowBody(ctx, app.id, r, world, activeHighlight, time, player);
 
     // Subtle inner-floor walkable sill highlight
     ctx.fillStyle = app.id === 'terminal' ? 'rgba(52, 211, 153, 0.28)' : 'rgba(148, 163, 184, 0.45)';
@@ -3204,7 +3381,9 @@ export function renderStickman(
       stickman.hasWarningBanner ||
         stickman.warningPickupReach?.active ||
         stickman.hasBrush ||
-        stickman.brushPickupReach?.active
+        stickman.brushPickupReach?.active ||
+        stickman.hasLetter ||
+        stickman.letterPickupReach?.active
     );
 
     if (carryingOtherItem) {
@@ -3405,6 +3584,52 @@ export function renderStickman(
       brushAngle += stickman.backflipAngle;
     }
     drawPaintbrushVector(ctx, brushHand.x, brushHand.y, brushAngle, 1.12, false);
+  }
+
+  // Notepad Letter Tile held by stickman
+  if (stickman.hasLetter && stickman.carriedLetterChar) {
+    const letterTurnF = stickman.turnVisualFacing ?? stickman.facing;
+    const letterHand =
+      stickman.letterThrowAiming || stickman.backflipActive
+        ? stickman.facing === 1
+          ? p.rHand
+          : p.lHand
+        : letterTurnF >= 0
+          ? p.rHand
+          : p.lHand;
+    const tileAngle =
+      stickman.backflipActive && stickman.backflipAngle != null ? stickman.backflipAngle : 0;
+    drawLetterTile(ctx, letterHand.x, letterHand.y - 5, stickman.carriedLetterChar, tileAngle, false);
+
+    if (stickman.letterThrowAiming) {
+      const ax = stickman.letterThrowAimX ?? stickman.facing;
+      const ay = stickman.letterThrowAimY ?? -0.22;
+      const mag = Math.hypot(ax, ay) || 1;
+      const nx = ax / mag;
+      const ny = ay / mag;
+      const startX = letterHand.x + nx * 12;
+      const startY = letterHand.y - 5 + ny * 12;
+      const endX = startX + nx * 28;
+      const endY = startY + ny * 28;
+      ctx.save();
+      ctx.strokeStyle = '#0284C7';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.lineTo(endX, endY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const ang = Math.atan2(ny, nx);
+      ctx.fillStyle = '#0284C7';
+      ctx.beginPath();
+      ctx.moveTo(endX + Math.cos(ang) * 5, endY + Math.sin(ang) * 5);
+      ctx.lineTo(endX + Math.cos(ang + 2.4) * 5.5, endY + Math.sin(ang + 2.4) * 5.5);
+      ctx.lineTo(endX + Math.cos(ang - 2.4) * 5.5, endY + Math.sin(ang - 2.4) * 5.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
   // Head (completely outline-free: hollow ring for Player, solid head for Partner)
@@ -3701,6 +3926,53 @@ export function renderSecretBrush(
   }
   drawPaintbrushVector(ctx, brush.x, brush.y, brush.angle, Math.max(1.05, brush.scale || 1.12), false);
   ctx.restore();
+}
+
+function drawLetterTile(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  char: string,
+  angle = 0,
+  highlighted = false
+): void {
+  const w = 16;
+  const h = 18;
+  ctx.save();
+  ctx.translate(x, y);
+  if (Math.abs(angle) > 0.001) {
+    ctx.rotate(angle);
+  }
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+  roundedRectPath(ctx, -w * 0.5 + 1, -h * 0.5 + 2, w, h, 4);
+  ctx.fill();
+
+  roundedRectPath(ctx, -w * 0.5, -h * 0.5, w, h, 4);
+  ctx.fillStyle = highlighted ? '#E0F2FE' : '#FFFDF8';
+  ctx.fill();
+  ctx.strokeStyle = highlighted ? '#0284C7' : '#334155';
+  ctx.lineWidth = highlighted ? 1.8 : 1.4;
+  ctx.stroke();
+
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '700 12.5px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(char, 0, 4.5);
+  ctx.restore();
+}
+
+export function renderNotepadLetters(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld,
+  filter?: (letter: NotepadLetterEntity) => boolean
+): void {
+  const letters = world.notepad?.letters;
+  if (!letters || letters.length === 0) return;
+  for (const letter of letters) {
+    if (letter.status !== 'thrown') continue;
+    if (filter && !filter(letter)) continue;
+    drawLetterTile(ctx, letter.x, letter.y, letter.char, letter.angle, false);
+  }
 }
 
 function drawWarningBannerGraphic(

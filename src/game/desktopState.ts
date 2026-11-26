@@ -4,6 +4,7 @@ import {
   createDefaultSecretBrushState,
   createDefaultWarningBannerState,
   getBrowserLoadProgress,
+  getBrowserSearchResults,
   getWarningBannerDismissWorldRect,
   getWarningDismissLocalRect,
   getWarningPieceDismissWorldRect,
@@ -13,6 +14,11 @@ import {
   spawnWarningPiecesSquareDissolve,
   stepSquareDissolveParticles,
 } from './dissolveEffect';
+import {
+  createDefaultNotepadState,
+  layoutNotepadLetters,
+  tryPlaceCarriedLetterInSearchBar,
+} from './notepadLetters';
 import {
   AppId,
   BrowserPageEntry,
@@ -119,6 +125,7 @@ export function createDefaultBrowserState(): BrowserWindowState {
     sandboxGridEnabled: false,
     quickLinkRects: [],
     pageActionRects: [],
+    pendingFreshReset: false,
   };
 }
 
@@ -382,6 +389,7 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
     },
     selectionCages: [],
     browser: createDefaultBrowserState(),
+    notepad: createDefaultNotepadState(),
     warningEntities: [],
     nextWarningEntityId: 1,
     dissolveSquares: [],
@@ -585,6 +593,7 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
     updateAppCurrentRect(app, width, height);
   }
   updateBrowserLayoutRects(world);
+  layoutNotepadLetters(world);
 }
 
 const CONTEXT_MENU_DEFINITIONS: Array<{
@@ -1159,6 +1168,7 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
   }
 
   updateBrowserLayoutRects(world);
+  layoutNotepadLetters(world);
   layoutSystemTray(world);
 
   // Start menu smooth rise + automatic hide after a few seconds
@@ -1307,6 +1317,71 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
   }
 }
 
+export function resetBrowserToFreshSessionInPlace(world: DesktopWorld): void {
+  const bState = world.browser;
+  const freshTab = createBrowserTab(1, 'newtab');
+  bState.tabs = [freshTab];
+  bState.activeTabId = freshTab.id;
+  bState.nextTabId = 2;
+  bState.refreshTimer = 0;
+  bState.refreshDuration = 1.45;
+  bState.downloadAnimTime = 0;
+  bState.downloadItemLabel = 'patch_pack.exe';
+  bState.activeToolbarPopup = null;
+  bState.adPressTimer = 0;
+  bState.adDownloadActive = false;
+  bState.adDownloadProgress = 0;
+  bState.adDownloadComplete = false;
+  bState.downloadNoticeText = '';
+  bState.downloadNoticeTimer = 0;
+  bState.downloadSource = null;
+  bState.antivirusProtected = false;
+  bState.brushPackDownloaded = false;
+  bState.searchQuery = '';
+  bState.searchFocused = false;
+  bState.searchFeedback = '';
+  bState.searchPresetIndex = 0;
+  bState.selectedShortcutIndex = null;
+  bState.sandboxNotes = [];
+  bState.sandboxGridEnabled = false;
+  bState.scrollbar.scrollOffset = 0;
+  bState.scrollbar.maxScroll = 0;
+  bState.scrollbar.heldButton = null;
+  bState.scrollbar.holdSource = null;
+  bState.scrollbar.holdElapsed = 0;
+  bState.scrollbar.draggingThumb = false;
+  bState.warningBanner = createDefaultWarningBannerState((bState.warningBanner?.version ?? 1) + 1);
+  if (bState.secretBrush.status !== 'carried') {
+    bState.secretBrush.status = 'docked';
+    bState.secretBrush.carrierId = null;
+    bState.secretBrush.vx = 0;
+    bState.secretBrush.vy = 0;
+    bState.secretBrush.angle = 0;
+    bState.secretBrush.grounded = false;
+    bState.secretBrush.flightTime = 0;
+    bState.secretBrush.landPauseTimer = 0;
+    bState.secretBrush.dissolveTimer = 0;
+    bState.secretBrush.dissolveParticleAcc = 0;
+    bState.secretBrush.insideWindowId = 'browser';
+    bState.secretBrush.justPickedThisPress = false;
+    bState.secretBrush.throwArmed = false;
+    bState.secretBrush.throwHoldTime = 0;
+  }
+  bState.pendingFreshReset = false;
+
+  const browserApp = world.apps.find((a) => a.id === 'browser');
+  if (browserApp) {
+    browserApp.isMaximized = false;
+    browserApp.maximizeProgress = 0;
+    browserApp.pushOffsetX = 0;
+    browserApp.pushVx = 0;
+    browserApp.dragOffsetY = 0;
+    browserApp.dragVy = 0;
+    updateAppCurrentRect(browserApp, world.width, world.height);
+  }
+  updateBrowserLayoutRects(world);
+}
+
 export function openAppFromStickman(world: DesktopWorld, appId: AppId): boolean {
   const app = world.apps.find((a) => a.id === appId);
   if (!app) return false;
@@ -1319,6 +1394,9 @@ export function openAppFromStickman(world: DesktopWorld, appId: AppId): boolean 
     app.status === 'closing' ||
     app.status === 'minimizing'
   ) {
+    if (appId === 'browser' && world.browser.pendingFreshReset) {
+      resetBrowserToFreshSessionInPlace(world);
+    }
     app.status = 'opening';
     app.interactionPulse = 1;
     app.pushVx = 0;
@@ -1353,6 +1431,9 @@ export function closeAppFromStickman(world: DesktopWorld, appId: AppId): boolean
     app.xHitFlash = 1;
     app.pushVx = 0;
     world.closedCount += 1;
+    if (appId === 'browser') {
+      world.browser.pendingFreshReset = true;
+    }
     return true;
   }
   return false;
@@ -1674,8 +1755,7 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
       };
     }
   } else {
-    bState.searchBarRect = { ...offRect };
-    bState.searchSubmitRect = { ...offRect };
+    // Search Results view keeps inline search bar + go button + Back to Home + tailored result action cards
     bState.adBannerRect = { ...offRect };
     bState.warningBoxRect = { ...offRect };
     bState.newHeaderRect = { ...offRect };
@@ -1686,24 +1766,80 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.secretBrush.dockRect = { ...offRect };
     bState.quickLinkRects = [];
 
-    if (viewH >= 96) {
+    const barH = 26;
+    const barY = viewY + 2;
+    const submitW = 42;
+    const showTopHomeBtn = viewW >= 240;
+    const homeBtnW = showTopHomeBtn ? Math.min(92, Math.max(76, viewW * 0.2)) : 0;
+    const rightReserve = showTopHomeBtn ? homeBtnW + 8 : 0;
+    const totalSearchW = Math.max(100, viewW - rightReserve);
+
+    bState.searchBarRect = {
+      x: viewX,
+      y: barY,
+      width: Math.max(58, totalSearchW - submitW - 4),
+      height: barH,
+    };
+    bState.searchSubmitRect = {
+      x: viewX + totalSearchW - submitW,
+      y: barY,
+      width: submitW,
+      height: barH,
+    };
+
+    const actions: Array<{ id: string; label: string; rect: Rect }> = [];
+    if (showTopHomeBtn) {
+      actions.push({
+        id: 'openHome',
+        label: 'Back to Home',
+        rect: {
+          x: viewX + viewW - homeBtnW,
+          y: barY,
+          width: homeBtnW,
+          height: barH,
+        },
+      });
+    } else if (viewH >= 96) {
       const btnH = 24;
       const btnW = Math.min(130, Math.max(86, viewW * 0.34));
-      bState.pageActionRects = [
-        {
-          id: 'openHome',
-          label: 'Back to Home',
-          rect: {
-            x: viewX + 10,
-            y: viewY + Math.min(viewH - 34, 92),
-            width: btnW,
-            height: btnH,
-          },
+      actions.push({
+        id: 'openHome',
+        label: 'Back to Home',
+        rect: {
+          x: viewX + 10,
+          y: viewY + Math.min(viewH - 34, 92),
+          width: btnW,
+          height: btnH,
         },
-      ];
-    } else {
-      bState.pageActionRects = [];
+      });
     }
+
+    const searchData = getBrowserSearchResults(bState.searchQuery);
+    const listTop = viewY + 54;
+    const cardGap = 6;
+    const availListH = Math.max(0, viewY + viewH - listTop - 4);
+    const maxCards = viewH >= 245 ? 3 : 2;
+    const cardH = Math.min(54, Math.max(42, Math.floor((availListH - cardGap * (maxCards - 1)) / maxCards)));
+    for (let i = 0; i < Math.min(maxCards, searchData.results.length); i++) {
+      const item = searchData.results[i];
+      if (item.targetPageKind === 'content') {
+        const cardY = listTop + i * (cardH + cardGap);
+        if (cardY + cardH <= viewY + viewH - 2) {
+          actions.push({
+            id: 'openStore',
+            label: item.badge || 'Open Store',
+            rect: {
+              x: viewX,
+              y: cardY,
+              width: viewW,
+              height: cardH,
+            },
+          });
+        }
+      }
+    }
+
+    bState.pageActionRects = actions;
   }
 }
 
@@ -1914,7 +2050,13 @@ export function submitBrowserSearch(world: DesktopWorld, customQuery?: string): 
   if (customQuery !== undefined) {
     bState.searchQuery = customQuery;
   }
-  const cleanQuery = bState.searchQuery.trim() || 'stickos';
+  const cleanQuery = bState.searchQuery.trim();
+  if (!cleanQuery) {
+    bState.searchQuery = '';
+    bState.searchFocused = true;
+    bState.searchFeedback = 'Place letters or type a word to search';
+    return null;
+  }
   bState.searchQuery = cleanQuery;
   bState.searchFocused = false;
   const target = resolveBrowserSearchTarget(cleanQuery);
@@ -1944,7 +2086,7 @@ export function submitBrowserSearch(world: DesktopWorld, customQuery?: string): 
   tab.title = entry.title;
   tab.url = entry.url;
   tab.accent = entry.accent;
-  bState.searchFeedback = `Search: "${cleanQuery}"`;
+  bState.searchFeedback = '';
   bState.refreshDuration = 1.25;
   bState.refreshTimer = 1.25;
   updateBrowserLayoutRects(world);
@@ -1956,17 +2098,24 @@ export function interactBrowserSearchBar(world: DesktopWorld): boolean {
   if (!bState.searchFocused) {
     bState.searchFocused = true;
     bState.searchFeedback = bState.searchQuery.trim()
-      ? 'Press Go or Interact to search'
-      : 'Type query or press Go to search';
+      ? 'Press go to view search results'
+      : 'Type or place letters to search';
     return true;
   }
-  submitBrowserSearch(world);
+  if (bState.searchQuery.trim()) {
+    submitBrowserSearch(world);
+  } else {
+    bState.searchFeedback = 'Type or place letters to search';
+  }
   return true;
 }
 
 export function activateBrowserPageAction(world: DesktopWorld, actionId: string): boolean {
   if (actionId === 'openHome') {
     return navigateBrowserPage(world, 'newtab');
+  }
+  if (actionId === 'openStore') {
+    return navigateBrowserPage(world, 'content');
   }
   return false;
 }
@@ -2417,8 +2566,14 @@ export function getHighlightedInteractTarget(
       if (isVisibleAt(bState.homeButtonRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.homeButtonRect, bPad))) {
         winCandidates.push(makeCandidate({ kind: 'browserHome', rect: bState.homeButtonRect, appId: 'browser' }, 1));
       }
-      if (isVisibleAt(bState.searchSubmitRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchSubmitRect, bPad))) {
-        winCandidates.push(makeCandidate({ kind: 'browserSearch', rect: bState.searchSubmitRect, appId: 'browser' }, 2));
+      if (
+        stickman.hasLetter &&
+        isVisibleAt(bState.searchBarRect) &&
+        probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchBarRect, 24))
+      ) {
+        winCandidates.push(makeCandidate({ kind: 'browserSearch', rect: bState.searchBarRect, appId: 'browser' }, 0));
+      } else if (isVisibleAt(bState.searchSubmitRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchSubmitRect, bPad))) {
+        winCandidates.push(makeCandidate({ kind: 'browserSearchSubmit', rect: bState.searchSubmitRect, appId: 'browser' }, 1));
       } else if (isVisibleAt(bState.searchBarRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchBarRect, bPad))) {
         winCandidates.push(makeCandidate({ kind: 'browserSearch', rect: bState.searchBarRect, appId: 'browser' }, 2));
       }
@@ -2692,7 +2847,7 @@ export function triggerStickmanInteractions(
     if (!target) {
       return feedback;
     }
-    return executeInteractTarget(world, target);
+    return executeInteractTarget(world, target, stickman);
   }
 
   // Body-impact trigger on window titlebar buttons
@@ -2854,7 +3009,8 @@ export function tryStartStickmanInteract(world: DesktopWorld, stickman: Stickman
 
 export function executeInteractTarget(
   world: DesktopWorld,
-  reach: InteractReachState
+  reach: InteractReachState,
+  actor?: Stickman
 ): StickmanWorldFeedback {
   const feedback: StickmanWorldFeedback = {
     openedAppId: null,
@@ -2917,9 +3073,17 @@ export function executeInteractTarget(
   } else if (reach.targetKind === 'browserHome') {
     bringWindowToFront(world, 'browser');
     feedback.browserInteracted = navigateBrowserPage(world, 'newtab');
+  } else if (reach.targetKind === 'browserSearchSubmit') {
+    bringWindowToFront(world, 'browser');
+    submitBrowserSearch(world);
+    feedback.browserInteracted = true;
   } else if (reach.targetKind === 'browserSearch') {
     bringWindowToFront(world, 'browser');
-    feedback.browserInteracted = interactBrowserSearchBar(world);
+    if (actor && actor.hasLetter && tryPlaceCarriedLetterInSearchBar(world, actor)) {
+      feedback.browserInteracted = true;
+    } else {
+      feedback.browserInteracted = interactBrowserSearchBar(world);
+    }
   } else if (reach.targetKind === 'browserQuickLink') {
     bringWindowToFront(world, 'browser');
     if (!world.systemMetrics.wifiConnected) {

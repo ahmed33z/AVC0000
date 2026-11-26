@@ -88,7 +88,7 @@ test('Clean Home browser page starts with single New Tab, centered search bar, <
     );
   }
 
-  // Click centered search bar -> focuses, click Go -> navigates cleanly to Search page
+  // Click centered search bar -> focuses without auto-typing any preset text
   assert.equal(
     handleBrowserPointClick(
       world,
@@ -98,7 +98,22 @@ test('Clean Home browser page starts with single New Tab, centered search bar, <
     true
   );
   assert.equal(bState.searchFocused, true);
+  assert.equal(bState.searchQuery, '', 'Clicking search bar must not auto-type text');
 
+  // Clicking go while empty stays on newtab without auto-typing
+  assert.equal(
+    handleBrowserPointClick(
+      world,
+      bState.searchSubmitRect.x + bState.searchSubmitRect.width * 0.5,
+      bState.searchSubmitRect.y + bState.searchSubmitRect.height * 0.5
+    ),
+    true
+  );
+  assert.equal(bState.searchQuery, '');
+  assert.equal(getActiveBrowserTab(world).pageKind, 'newtab');
+
+  // Placing/entering a query (e.g., Freedom) and clicking go navigates cleanly to Search Results page
+  bState.searchQuery = 'Freedom';
   assert.equal(
     handleBrowserPointClick(
       world,

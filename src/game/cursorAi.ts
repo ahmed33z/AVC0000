@@ -3564,8 +3564,10 @@ export function stepCursorAndCreatures(
     const blockedByCarriedItem = Boolean(
       swordUser.hasWarningBanner ||
         swordUser.hasBrush ||
+        swordUser.hasLetter ||
         swordUser.warningPickupReach?.active ||
         swordUser.brushPickupReach?.active ||
+        swordUser.letterPickupReach?.active ||
         world.browser.warningBanner.grabHoldSource != null ||
         world.warningEntities.some((w) => w.grabHoldSource != null)
     );
@@ -3573,8 +3575,10 @@ export function stepCursorAndCreatures(
       !swordUser.hasSword &&
       !swordUser.hasBrush &&
       !swordUser.hasWarningBanner &&
+      !swordUser.hasLetter &&
       !swordUser.brushPickupReach?.active &&
-      !swordUser.warningPickupReach?.active
+      !swordUser.warningPickupReach?.active &&
+      !swordUser.letterPickupReach?.active
     ) {
       swordUser.swordThrowAiming = false;
       if (!swordUser.swordPickupReach || !swordUser.swordPickupReach.active) {

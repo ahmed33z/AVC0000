@@ -48,8 +48,10 @@ export function resolveStickmanActionState(
     | 'swordThrowAiming'
     | 'brushThrowAiming'
     | 'warningThrowAiming'
+    | 'letterThrowAiming'
     | 'swordThrowAnimTimer'
     | 'warningThrowAnimTimer'
+    | 'letterThrowAnimTimer'
     | 'hangState'
     | 'hangPullUpTimer'
     | 'attackTimer'
@@ -65,10 +67,21 @@ export function resolveStickmanActionState(
   vy: number
 ): CharacterActionState {
   if (stickman.hurtTimer > 0) return 'hurt';
-  if (stickman.swordThrowAiming || stickman.brushThrowAiming || stickman.warningThrowAiming) {
+  if (
+    stickman.swordThrowAiming ||
+    stickman.brushThrowAiming ||
+    stickman.warningThrowAiming ||
+    stickman.letterThrowAiming
+  ) {
     return 'aim_throw';
   }
-  if (stickman.swordThrowAnimTimer > 0 || (stickman.warningThrowAnimTimer ?? 0) > 0) return 'throw';
+  if (
+    stickman.swordThrowAnimTimer > 0 ||
+    (stickman.warningThrowAnimTimer ?? 0) > 0 ||
+    (stickman.letterThrowAnimTimer ?? 0) > 0
+  ) {
+    return 'throw';
+  }
   if (stickman.hangState?.active || stickman.hangPullUpTimer > 0) return 'hang';
   if (stickman.attackTimer > 0 || stickman.swordSwingTimer > 0 || stickman.hangKickTimer > 0) {
     return 'attack';

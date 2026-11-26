@@ -32,6 +32,7 @@ import {
   RawInputSnapshot,
   resolvePlayerInputIntent,
 } from './inputController';
+import { stepNotepadLetterPhysics } from './notepadLetters';
 import {
   clampStickmanToViewport,
   createStickman,
@@ -265,8 +266,10 @@ export function stepFixedSimulationTick(
   const activeHasCarriedItem = Boolean(
     activeStickman.hasWarningBanner ||
       activeStickman.hasBrush ||
+      activeStickman.hasLetter ||
       activeStickman.warningPickupReach?.active ||
       activeStickman.brushPickupReach?.active ||
+      activeStickman.letterPickupReach?.active ||
       sim.world.browser.warningBanner.grabHoldSource != null ||
       sim.world.warningEntities.some((w) => w.grabHoldSource != null)
   );
@@ -383,12 +386,42 @@ export function stepFixedSimulationTick(
     sim.creatures
   );
 
+  const notepadApp = sim.world.apps.find((a) => a.id === 'notepad');
+  const isNotepadDockUnoccluded = Boolean(
+    notepadApp &&
+      (notepadApp.status === 'open' || notepadApp.status === 'opening') &&
+      notepadApp.currentRect.width > 20 &&
+      !isPointOccludedByFrontWindow(
+        sim.world,
+        'notepad',
+        notepadApp.currentRect.x + notepadApp.currentRect.width * 0.5,
+        notepadApp.currentRect.y + notepadApp.currentRect.height * 0.5
+      )
+  );
+  const letterEvents = stepNotepadLetterPhysics(
+    sim.world,
+    [sim.player, sim.redPlayer, sim.partner],
+    activeStickman,
+    {
+      pressed: resolved.intent.pickThrowPressed,
+      rawHeld: resolved.pickThrowHeld,
+      aimX: resolved.intent.throwAimX ?? activeStickman.facing,
+      aimY: resolved.intent.throwAimY ?? 0,
+      attackThrowHeld: resolved.attackCarryThrowHeld,
+      attackThrowReleased: resolved.attackCarryThrowReleased,
+    },
+    isNotepadDockUnoccluded,
+    dt
+  );
+
   // If a grab/pull started mid-hold on this frame, ensure sword throw charge never triggers
   if (
     activeStickman.hasWarningBanner ||
     activeStickman.hasBrush ||
+    activeStickman.hasLetter ||
     activeStickman.warningPickupReach?.active ||
     activeStickman.brushPickupReach?.active ||
+    activeStickman.letterPickupReach?.active ||
     sim.world.browser.warningBanner.grabHoldSource != null ||
     sim.world.warningEntities.some((w) => w.grabHoldSource != null)
   ) {
@@ -574,6 +607,18 @@ export function stepFixedSimulationTick(
     sim.hitstop = Math.max(sim.hitstop, 0.036);
     sim.trauma = Math.min(1, sim.trauma + 0.26);
   }
+  if (letterEvents.pickedUpLetter || letterEvents.caughtLetter) {
+    sounds.push('swordPickup');
+    spawnBurst(sim, letterEvents.impactX, letterEvents.impactY, 5, '#38BDF8', 100, 'spark');
+  }
+  if (letterEvents.threwLetter) {
+    sounds.push('swordSwing');
+    spawnBurst(sim, letterEvents.impactX, letterEvents.impactY, 4, '#93C5FD', 110, 'spark');
+  }
+  if (letterEvents.placedLetter) {
+    sounds.push('startToggle');
+    spawnBurst(sim, letterEvents.impactX, letterEvents.impactY, 7, '#10B981', 120, 'spark');
+  }
 
   const emitStickmanFeedback = (
     st: Stickman,
@@ -636,7 +681,7 @@ export function stepFixedSimulationTick(
     const reach = st.interactReach;
     if (reach && reach.active && !reach.triggered && reach.elapsed >= reach.duration * 0.42) {
       reach.triggered = true;
-      interactRes = executeInteractTarget(sim.world, reach);
+      interactRes = executeInteractTarget(sim.world, reach, st);
       break;
     }
   }

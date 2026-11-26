@@ -145,6 +145,7 @@ export type InteractTargetKind =
   | 'browserRefresh'
   | 'browserHome'
   | 'browserSearch'
+  | 'browserSearchSubmit'
   | 'browserQuickLink'
   | 'browserPageAction'
   | 'browserAd'
@@ -186,6 +187,18 @@ export interface SwordPickupReachState {
 export interface BrushPickupReachState {
   active: boolean;
   source: 'dock' | 'world';
+  side: 'left' | 'right';
+  targetX: number;
+  targetY: number;
+  elapsed: number;
+  duration: number;
+  picked: boolean;
+}
+
+export interface LetterPickupReachState {
+  active: boolean;
+  source: 'dock' | 'world';
+  letterId: number;
   side: 'left' | 'right';
   targetX: number;
   targetY: number;
@@ -274,6 +287,7 @@ export interface Stickman {
   swordPickupReach: SwordPickupReachState | null;
   brushPickupReach?: BrushPickupReachState | null;
   warningPickupReach?: WarningPickupReachState | null;
+  letterPickupReach?: LetterPickupReachState | null;
   pushingSide: -1 | 0 | 1;
   pushTargetEdgeX: number;
   dashTimer: number;
@@ -303,6 +317,13 @@ export interface Stickman {
   warningThrowAimX?: number;
   warningThrowAimY?: number;
   warningThrowAnimTimer?: number;
+  hasLetter?: boolean;
+  carriedLetterId?: number | null;
+  carriedLetterChar?: string | null;
+  letterThrowAiming?: boolean;
+  letterThrowAimX?: number;
+  letterThrowAimY?: number;
+  letterThrowAnimTimer?: number;
   coopBoostCooldown: number;
   coopBoostFlash: number;
   launchGraceTimer: number;
@@ -723,6 +744,40 @@ export interface BrowserWindowState {
   sandboxGridEnabled: boolean;
   quickLinkRects: Array<{ pageKind: BrowserPageKind; slotIndex?: number; label?: string; rect: Rect }>;
   pageActionRects: Array<{ id: string; label: string; rect: Rect }>;
+  pendingFreshReset?: boolean;
+}
+
+export type NotepadLetterStatus = 'docked' | 'carried' | 'thrown' | 'placed';
+
+export interface NotepadLetterEntity {
+  id: number;
+  char: string;
+  sentenceIndex: number;
+  charIndex: number;
+  status: NotepadLetterStatus;
+  carrierId: 'player' | 'red' | 'partner' | null;
+  lastThrowerId: 'player' | 'red' | 'partner' | null;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  grounded: boolean;
+  flightTime: number;
+  insideWindowId: AppId | null;
+  dockRect: Rect;
+  dockBaselineY: number;
+  justPickedThisPress: boolean;
+  throwArmed: boolean;
+  throwHoldTime: number;
+  placedAnimTimer?: number;
+}
+
+export interface NotepadState {
+  sentences: string[];
+  letters: NotepadLetterEntity[];
+  lineRects: Rect[];
+  hoveredLetterId: number | null;
 }
 
 export interface DesktopWorld {
@@ -739,6 +794,7 @@ export interface DesktopWorld {
   virus: VirusEntityState;
   selectionCages: SelectionCageState[];
   browser: BrowserWindowState;
+  notepad: NotepadState;
   warningEntities: WarningBannerState[];
   nextWarningEntityId: number;
   dissolveSquares: SquareDissolveParticle[];
