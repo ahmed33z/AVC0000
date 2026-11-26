@@ -342,6 +342,9 @@ export interface Stickman {
   backflipAngVel?: number;
   backflipAngularMomentum?: number;
   backflipTuck?: number;
+  backflipStartGroundY?: number;
+  backflipRecoveringEarly?: boolean;
+  backflipRecoverTarget?: number;
   backflipLandTimer?: number;
   backflipGraceTimer?: number;
   backflipPreTurnFacing?: 1 | -1;

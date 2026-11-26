@@ -413,18 +413,19 @@ test('jumping opposite to facing executes a Fancy Pants backflip arc, and wall-j
   assert.equal(player.backflipActive, true);
   assert.equal(player.facing, 1);
 
+  const headStartY = player.points.head.y;
   let sawInvertedHead = false;
-  let maxArcHeight = 0;
+  let maxHeadArcHeight = 0;
   for (let i = 0; i < 85; i++) {
     stepStickmanPhysics(player, world, { ...emptyInput(), jumpHeld: i < 45 }, 1 / 60);
-    maxArcHeight = Math.max(maxArcHeight, floorY - player.points.pelvis.y);
+    maxHeadArcHeight = Math.max(maxHeadArcHeight, headStartY - player.points.head.y);
     if (player.points.head.y > player.points.pelvis.y + 8) {
       sawInvertedHead = true;
     }
   }
   assert.ok(
-    maxArcHeight > 95 && maxArcHeight < 140,
-    `Backflip should achieve clean half-height parabolic arc, got ${maxArcHeight.toFixed(1)}`
+    maxHeadArcHeight > 65 && maxHeadArcHeight < 105,
+    `Head-pivot backflip should achieve clean half-height parabolic arc, got ${maxHeadArcHeight.toFixed(1)}`
   );
   assert.equal(sawInvertedHead, true, 'Backflip should invert head below pelvis during mid-flip');
   assert.ok(player.points.pelvis.x < 560, `Backflip should travel backward horizontally, got x=${player.points.pelvis.x.toFixed(1)}`);

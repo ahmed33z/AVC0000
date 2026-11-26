@@ -499,8 +499,12 @@ export function stepNotepadLetterPhysics(
       }
 
       const visualFacing = carrier.turnVisualFacing ?? carrier.facing;
-      const hand =
-        carrier.letterThrowAiming || carrier.backflipActive
+      const isSwingingSword = carrier.hasSword && carrier.swordSwingTimer > 0;
+      const hand = isSwingingSword
+        ? carrier.facing === 1
+          ? carrier.points.lHand
+          : carrier.points.rHand
+        : carrier.letterThrowAiming || carrier.backflipActive
           ? carrier.facing === 1
             ? carrier.points.rHand
             : carrier.points.lHand

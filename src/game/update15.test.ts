@@ -497,3 +497,88 @@ test('Throwing a letter extends the throwing arm and hand directly along the let
   const dotUp = (dy2 / len2) * -1;
   assert.ok(dotUp > 0.85, `Expected throwing hand to point straight upward on upward throw, got dot=${dotUp.toFixed(3)}`);
 });
+
+test('Holding both Sword and Letter strikes with Sword on tap and throws Letter first on hold while keeping Sword', () => {
+  for (const allowAttackThrow of [true, false]) {
+    const sim = createSimulationState(1440, 900);
+    const world = sim.world;
+    openAppFromStickman(world, 'notepad');
+    for (let i = 0; i < 30; i++) stepSim(sim, 1 / 60);
+
+    const letter = world.notepad.letters.find((l) => l.char === 'F' && l.status === 'docked')!;
+    assert.ok(letter);
+
+    // Equip both Sword AND Notepad Letter simultaneously
+    sim.player.hasSword = true;
+    sim.player.facing = 1;
+    sim.player.insideWindowId = null;
+    moveStickmanToPoint(sim.player, 620, world.height - 44);
+
+    letter.status = 'carried';
+    letter.carrierId = sim.player.id;
+    sim.player.hasLetter = true;
+    sim.player.carriedLetterId = letter.id;
+    sim.player.carriedLetterChar = letter.char;
+
+    // 1. Tap-and-release Attack (KeyF for 2 frames < 0.20s): strikes with SWORD, keeps BOTH items
+    const tapRaw = createRawInputSnapshot();
+    tapRaw.keysJustPressed.add('KeyF');
+    tapRaw.keysHeld.add('KeyF');
+    stepSimulationFrame(sim, 1 / 60, 'playing', 'orange', tapRaw, DEFAULT_CONTROL_BINDINGS, allowAttackThrow, false, false);
+    tapRaw.keysJustPressed.clear();
+    stepSimulationFrame(sim, 1 / 60, 'playing', 'orange', tapRaw, DEFAULT_CONTROL_BINDINGS, allowAttackThrow, false, false);
+    tapRaw.keysHeld.delete('KeyF');
+    stepSimulationFrame(sim, 1 / 60, 'playing', 'orange', tapRaw, DEFAULT_CONTROL_BINDINGS, allowAttackThrow, false, false);
+
+    assert.ok(sim.player.swordSwingTimer > 0, `allowAttackThrow=${allowAttackThrow}: quick Attack tap must swing Sword`);
+    assert.equal(sim.player.hasSword, true, 'Quick Attack tap must keep Sword');
+    assert.equal(sim.player.hasLetter, true, 'Quick Attack tap must keep carried Letter');
+    assert.equal(letter.status, 'carried');
+
+    // During sword swing facing RIGHT, carried letter tracks off-hand (lHand) rather than sword hand (rHand)
+    assert.ok(
+      Math.hypot(letter.x - sim.player.points.lHand.x, letter.y - sim.player.points.lHand.y) < 3.5,
+      'Carried letter must shift to off-hand during sword strike'
+    );
+
+    // Let sword swing cooldown clear
+    for (let i = 0; i < 35; i++) stepSim(sim, 1 / 60);
+
+    // 2. Hold-to-throw Attack (KeyF held 0.24s then released): throws LETTER first while keeping SWORD (when allowAttackThrow=true),
+    //    or throws LETTER via KeyG when allowAttackThrow=false
+    if (allowAttackThrow) {
+      const holdAtkRaw = createRawInputSnapshot();
+      holdAtkRaw.keysJustPressed.add('KeyF');
+      holdAtkRaw.keysHeld.add('KeyF');
+      for (let i = 0; i < 16; i++) {
+        stepSimulationFrame(sim, 1 / 60, 'playing', 'orange', holdAtkRaw, DEFAULT_CONTROL_BINDINGS, true, false, false);
+        holdAtkRaw.keysJustPressed.clear();
+      }
+      assert.equal(sim.player.letterThrowAiming, true, 'Holding KeyF with both items must charge Letter aim');
+      assert.equal(sim.player.swordThrowAiming, false, 'Holding KeyF with both items must NOT charge Sword aim yet');
+      holdAtkRaw.keysHeld.delete('KeyF');
+      stepSimulationFrame(sim, 1 / 60, 'playing', 'orange', holdAtkRaw, DEFAULT_CONTROL_BINDINGS, true, false, false);
+
+      assert.equal(sim.player.hasLetter, false, 'Releasing held KeyF must throw Letter first');
+      assert.equal(letter.status, 'thrown');
+      assert.equal(sim.player.hasSword, true, 'Throwing Letter first must keep Sword equipped in hand');
+    } else {
+      const grabThrowRaw = createRawInputSnapshot();
+      grabThrowRaw.keysJustPressed.add('KeyG');
+      grabThrowRaw.keysHeld.add('KeyG');
+      for (let i = 0; i < 16; i++) {
+        stepSimulationFrame(sim, 1 / 60, 'playing', 'orange', grabThrowRaw, DEFAULT_CONTROL_BINDINGS, false, false, false);
+        grabThrowRaw.keysJustPressed.clear();
+      }
+      assert.equal(sim.player.letterThrowAiming, true, 'Holding KeyG with both items must charge Letter aim');
+      assert.equal(sim.player.swordThrowAiming, false);
+      grabThrowRaw.keysHeld.delete('KeyG');
+      stepSimulationFrame(sim, 1 / 60, 'playing', 'orange', grabThrowRaw, DEFAULT_CONTROL_BINDINGS, false, false, false);
+
+      assert.equal(sim.player.hasLetter, false, 'KeyG release must throw Letter first');
+      assert.equal(letter.status, 'thrown');
+      assert.equal(sim.player.hasSword, true, 'Throwing Letter via KeyG must keep Sword equipped');
+    }
+  }
+});
+

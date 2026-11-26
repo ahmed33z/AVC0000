@@ -3382,8 +3382,8 @@ export function renderStickman(
         stickman.warningPickupReach?.active ||
         stickman.hasBrush ||
         stickman.brushPickupReach?.active ||
-        stickman.hasLetter ||
-        stickman.letterPickupReach?.active
+        ((stickman.hasLetter || stickman.letterPickupReach?.active) &&
+          stickman.swordSwingTimer <= 0)
     );
 
     if (carryingOtherItem) {
@@ -3589,8 +3589,12 @@ export function renderStickman(
   // Notepad Letter Tile held by stickman
   if (stickman.hasLetter && stickman.carriedLetterChar) {
     const letterTurnF = stickman.turnVisualFacing ?? stickman.facing;
-    const letterHand =
-      stickman.letterThrowAiming || stickman.backflipActive
+    const isSwingingSwordWithLetter = stickman.hasSword && stickman.swordSwingTimer > 0;
+    const letterHand = isSwingingSwordWithLetter
+      ? stickman.facing === 1
+        ? p.lHand
+        : p.rHand
+      : stickman.letterThrowAiming || stickman.backflipActive
         ? stickman.facing === 1
           ? p.rHand
           : p.lHand

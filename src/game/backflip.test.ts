@@ -243,14 +243,14 @@ test('short-tap backflip and elevated-window backflip complete cleanly inside st
   }
 });
 
-test('backflip-only height is roughly half of normal jump lift while maintaining smooth physically grounded rotation', () => {
+test('backflip-only head height is roughly half of normal jump lift while maintaining smooth physically grounded rotation around head', () => {
   const dt = 1 / 60;
   const world = createDesktopWorld(1440, 900);
   const floorY = world.height - TASKBAR_HEIGHT;
 
-  // Normal forward jump
+  // Normal forward jump (head lift)
   const jumper = createStickman('player', 700, floorY);
-  const normalStartY = jumper.points.pelvis.y;
+  const normalStartY = jumper.points.head.y;
   let normalMinY = normalStartY;
   for (let f = 0; f < 90; f++) {
     stepStickmanPhysics(
@@ -259,14 +259,15 @@ test('backflip-only height is roughly half of normal jump lift while maintaining
       { ...emptyInput(), jumpPressed: f === 0, jumpHeld: f < 45 },
       dt
     );
-    normalMinY = Math.min(normalMinY, jumper.points.pelvis.y);
+    normalMinY = Math.min(normalMinY, jumper.points.head.y);
   }
   const normalLift = normalStartY - normalMinY;
 
-  // Backflip jump
+  // Head-pivot backflip jump
   const flipper = createStickman('player', 700, floorY);
-  const flipStartY = flipper.points.pelvis.y;
+  const flipStartY = flipper.points.head.y;
   let flipMinY = flipStartY;
+  let flipMinPelvisY = flipper.points.pelvis.y;
   let flipFrames = 0;
   let maxTuckOmega = 0;
   let extendOmega = Infinity;
@@ -277,7 +278,8 @@ test('backflip-only height is roughly half of normal jump lift while maintaining
       { ...emptyInput(), left: f === 0, jumpPressed: f === 0, jumpHeld: f < 45 },
       dt
     );
-    flipMinY = Math.min(flipMinY, flipper.points.pelvis.y);
+    flipMinY = Math.min(flipMinY, flipper.points.head.y);
+    flipMinPelvisY = Math.min(flipMinPelvisY, flipper.points.pelvis.y);
     if (!flipper.grounded) flipFrames++;
     if (flipper.backflipActive) {
       const om = Math.abs(flipper.backflipAngVel ?? 0);
@@ -291,8 +293,12 @@ test('backflip-only height is roughly half of normal jump lift while maintaining
   const flipLift = flipStartY - flipMinY;
 
   assert.ok(
-    flipLift >= normalLift * 0.40 && flipLift <= normalLift * 0.58,
-    `Backflip vertical lift (${flipLift.toFixed(1)}) should be ~half of normal jump lift (${normalLift.toFixed(1)})`
+    flipLift >= normalLift * 0.42 && flipLift <= normalLift * 0.62,
+    `Backflip head vertical lift (${flipLift.toFixed(1)}) should be ~half of normal jump lift (${normalLift.toFixed(1)})`
+  );
+  assert.ok(
+    flipMinPelvisY < flipMinY - 12,
+    `Head-pivot backflip should swing pelvis clearly above head at inversion (pelvisMin=${flipMinPelvisY.toFixed(1)}, headMin=${flipMinY.toFixed(1)})`
   );
   assert.ok(
     flipFrames >= 36,
@@ -304,3 +310,67 @@ test('backflip-only height is roughly half of normal jump lift while maintaining
   );
 });
 
+test('backflipping onto a higher platform adapts early to land cleanly upright on feet without forcing a 360 whip spin', () => {
+  const dt = 1 / 60;
+  for (const stepHeight of [64, 74]) {
+    const world = createDesktopWorld(1440, 900);
+    const floorY = world.height - TASKBAR_HEIGHT;
+    openAppFromStickman(world, 'notepad');
+    for (let i = 0; i < 35; i++) stepDesktopWorld(world, dt);
+
+    const np = world.apps.find((a) => a.id === 'notepad')!;
+    const platY = floorY - stepHeight;
+    np.currentRect.y = platY;
+    np.currentRect.height = 180;
+
+    const player = createStickman('player', np.currentRect.x + np.currentRect.width + 45, floorY);
+    player.facing = 1;
+
+    let sawEarlyRecovery = false;
+    let maxAbsAngle = 0;
+    let maxOmega = 0;
+    let landedFrame = -1;
+
+    for (let f = 0; f < 80; f++) {
+      stepStickmanPhysics(
+        player,
+        world,
+        {
+          ...emptyInput(),
+          left: f === 0,
+          jumpPressed: f === 0,
+          jumpHeld: f < 30,
+        },
+        dt
+      );
+      assertAllPointsWithinBounds(`elev stepH=${stepHeight} f=${f}`, player, world.width, world.height);
+
+      if (player.backflipRecoveringEarly) {
+        sawEarlyRecovery = true;
+      }
+      maxAbsAngle = Math.max(maxAbsAngle, Math.abs(player.backflipAngle ?? 0));
+      maxOmega = Math.max(maxOmega, Math.abs(player.backflipAngVel ?? 0));
+
+      if (player.grounded && f > 4) {
+        landedFrame = f;
+        break;
+      }
+    }
+
+    assert.ok(landedFrame > 0, `Should land on elevated platform (stepH=${stepHeight})`);
+    assert.equal(player.groundY, platY, `Should land cleanly on higher platform surface (${platY})`);
+    assert.equal(sawEarlyRecovery, true, `Should engage adaptive early balance recovery (stepH=${stepHeight})`);
+    assert.ok(
+      maxAbsAngle < Math.PI * 1.1,
+      `Should balance upright early instead of forcing full 360 spin (maxAngle=${maxAbsAngle.toFixed(2)})`
+    );
+    assert.ok(maxOmega <= 16, `Recovery angular velocity must stay controlled, got ${maxOmega.toFixed(2)}`);
+    assert.ok((player.backflipLandTimer ?? 0) > 0, 'Should trigger smooth backflip landing absorption');
+
+    const p = player.points;
+    assert.ok(
+      p.lFoot.y > p.pelvis.y + 20 && p.rFoot.y > p.pelvis.y + 20 && p.pelvis.y > p.head.y + 20,
+      'Stickman must land cleanly upright feet-first on elevated platform'
+    );
+  }
+});
