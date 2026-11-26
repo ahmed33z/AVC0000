@@ -383,3 +383,117 @@ test('Browser Close (X) resets next open to first-time state, whereas Minimize k
   assert.equal(world.browser.scrollbar.scrollOffset, 0);
   assert.ok(world.browser.refreshTimer > 0);
 });
+
+test('Throwing a letter extends the throwing arm and hand directly along the letter throw trajectory (even after throwing sword elsewhere)', () => {
+  const sim = createSimulationState(1440, 900);
+  const world = sim.world;
+  openAppFromStickman(world, 'notepad');
+  for (let i = 0; i < 30; i++) {
+    stepSim(sim, 1 / 60);
+  }
+
+  // Case 1: Suppose swordThrowAimX/Y previously pointed RIGHT (+1, 0), while player throws a letter LEFT-UP (-0.85, -0.52)
+  sim.player.swordThrowAimX = 1;
+  sim.player.swordThrowAimY = 0;
+  sim.player.swordThrowAnimTimer = 0;
+
+  const letterA = world.notepad.letters.find((l) => l.char === 'F')!;
+  letterA.status = 'carried';
+  letterA.carrierId = sim.player.id;
+  sim.player.hasLetter = true;
+  sim.player.carriedLetterId = letterA.id;
+  sim.player.carriedLetterChar = letterA.char;
+  sim.player.facing = -1;
+  sim.player.insideWindowId = null;
+  moveStickmanToPoint(sim.player, 620, 620);
+
+  const actors = [sim.player, sim.redPlayer, sim.partner];
+  stepNotepadLetterPhysics(
+    world,
+    actors,
+    sim.player,
+    { pressed: true, rawHeld: true, aimX: -0.85, aimY: -0.52 },
+    true,
+    1 / 60
+  );
+  const evLeftUp = stepNotepadLetterPhysics(
+    world,
+    actors,
+    sim.player,
+    { pressed: false, rawHeld: false, aimX: -0.85, aimY: -0.52 },
+    true,
+    1 / 60
+  );
+  assert.equal(evLeftUp.threwLetter, true);
+  assert.ok((sim.player.letterThrowAnimTimer ?? 0) > 0.2);
+
+  // Advance a few physics frames so follow-through IK drives lHand along (-0.85, -0.52)
+  for (let i = 0; i < 4; i++) {
+    stepSim(sim, 1 / 60);
+  }
+
+  const neck1 = sim.player.points.neck;
+  const lHand = sim.player.points.lHand;
+  const dx1 = lHand.x - neck1.x;
+  const dy1 = lHand.y - neck1.y;
+  const len1 = Math.hypot(dx1, dy1);
+  assert.ok(len1 > 16, `Expected throwing arm to extend outward, got len=${len1.toFixed(2)}`);
+  const dirMag1 = Math.hypot(-0.85, -0.52);
+  const dot1 = (dx1 / len1) * (-0.85 / dirMag1) + (dy1 / len1) * (-0.52 / dirMag1);
+  assert.ok(dot1 > 0.85, `Expected left arm to align with left-up throw direction, got dot=${dot1.toFixed(3)}`);
+
+  // Case 2: Aim and throw straight UP (0, -1) -> throwing hand must extend straight upward above neck
+  const letterB = world.notepad.letters.find((l) => l.char === 'o')!;
+  letterB.status = 'carried';
+  letterB.carrierId = sim.player.id;
+  sim.player.hasLetter = true;
+  sim.player.carriedLetterId = letterB.id;
+  sim.player.carriedLetterChar = letterB.char;
+  sim.player.facing = 1;
+  sim.player.swordThrowAimX = 1;
+  sim.player.swordThrowAimY = 0;
+
+  // Hold throw with Up aim until letterThrowAiming engages, then release
+  stepNotepadLetterPhysics(
+    world,
+    actors,
+    sim.player,
+    { pressed: true, rawHeld: true, aimX: 0, aimY: -1 },
+    true,
+    1 / 60
+  );
+  for (let i = 0; i < 12; i++) {
+    stepNotepadLetterPhysics(
+      world,
+      actors,
+      sim.player,
+      { pressed: false, rawHeld: true, aimX: 0, aimY: -1 },
+      true,
+      1 / 60
+    );
+  }
+  assert.equal(sim.player.letterThrowAiming, true);
+
+  const evUp = stepNotepadLetterPhysics(
+    world,
+    actors,
+    sim.player,
+    { pressed: false, rawHeld: false, aimX: 0, aimY: -1 },
+    true,
+    1 / 60
+  );
+  assert.equal(evUp.threwLetter, true);
+
+  for (let i = 0; i < 4; i++) {
+    stepSim(sim, 1 / 60);
+  }
+
+  const neck2 = sim.player.points.neck;
+  const rHand = sim.player.points.rHand;
+  const dx2 = rHand.x - neck2.x;
+  const dy2 = rHand.y - neck2.y;
+  const len2 = Math.hypot(dx2, dy2);
+  assert.ok(len2 > 16, `Expected upward throw arm extension, got len=${len2.toFixed(2)}`);
+  const dotUp = (dy2 / len2) * -1;
+  assert.ok(dotUp > 0.85, `Expected throwing hand to point straight upward on upward throw, got dot=${dotUp.toFixed(3)}`);
+});

@@ -2893,7 +2893,9 @@ export function stepStickmanPhysics(
     stickman.wallClingSide !== 0 ||
     stickman.dashTimer > 0 ||
     stickman.attackTimer > 0 ||
-    stickman.swordSwingTimer > 0;
+    stickman.swordSwingTimer > 0 ||
+    stickman.letterThrowAiming ||
+    (stickman.letterThrowAnimTimer ?? 0) > 0;
   if (instantSnapTurn) {
     stickman.turnVisualFacing = stickman.facing;
     stickman.turnAnimTimer = 0;
@@ -3539,8 +3541,14 @@ export function stepStickmanPhysics(
 
       const curPx = pts.pelvis.x;
       const isClingSwinging = stickman.hasSword && stickman.swordSwingTimer > 0 && stickman.hurtTimer <= 0;
-      const isClingAiming = stickman.hasSword && stickman.swordThrowAiming && stickman.hurtTimer <= 0;
-      const isClingThrowFollow = stickman.swordThrowAnimTimer > 0 && stickman.hurtTimer <= 0;
+      const isClingAiming =
+        stickman.hurtTimer <= 0 &&
+        ((stickman.hasSword && stickman.swordThrowAiming) ||
+          (stickman.hasLetter && stickman.letterThrowAiming));
+      const isClingThrowFollow =
+        stickman.hurtTimer <= 0 &&
+        (stickman.swordThrowAnimTimer > 0 ||
+          ((stickman.letterThrowAnimTimer ?? 0) > 0 && !stickman.hasLetter));
 
       let slashChestShift = 0;
       let slashNeckShift = 0;
@@ -3661,11 +3669,17 @@ export function stepStickmanPhysics(
         springTo(frontElbow, slashArm.x, slashArm.y, 0.42);
         springTo(frontHand, slashArm.endX, slashArm.endY, 0.50);
       } else if (isClingAiming) {
+        const isLetterAim = Boolean(stickman.hasLetter && stickman.letterThrowAiming);
+        const rawAx = isLetterAim ? (stickman.letterThrowAimX ?? out) : stickman.swordThrowAimX;
+        const rawAy = isLetterAim ? (stickman.letterThrowAimY ?? -0.22) : stickman.swordThrowAimY;
+        const mag = Math.hypot(rawAx, rawAy) || 1;
+        const nx = rawAx / mag;
+        const ny = rawAy / mag;
         const aimArm = computeTwoBoneJoint(
           pts.neck.x,
           pts.neck.y,
-          pts.neck.x + stickman.swordThrowAimX * 16,
-          pts.neck.y + stickman.swordThrowAimY * 14 - 4,
+          isLetterAim ? pts.neck.x - nx * 8 + out * 4 : pts.neck.x + nx * 16,
+          isLetterAim ? pts.neck.y - ny * 6 - 7 : pts.neck.y + ny * 14 - 4,
           13.5,
           13.5,
           -out,
@@ -3674,18 +3688,24 @@ export function stepStickmanPhysics(
         springTo(frontElbow, aimArm.x, aimArm.y, 0.34);
         springTo(frontHand, aimArm.endX, aimArm.endY, 0.38);
       } else if (isClingThrowFollow) {
+        const isLetterFollow = Boolean((stickman.letterThrowAnimTimer ?? 0) > 0 && !stickman.hasLetter && stickman.swordThrowAnimTimer <= 0);
+        const rawAx = isLetterFollow ? (stickman.letterThrowAimX ?? out) : stickman.swordThrowAimX;
+        const rawAy = isLetterFollow ? (stickman.letterThrowAimY ?? -0.22) : stickman.swordThrowAimY;
+        const mag = Math.hypot(rawAx, rawAy) || 1;
+        const nx = rawAx / mag;
+        const ny = rawAy / mag;
         const followArm = computeTwoBoneJoint(
           pts.neck.x,
           pts.neck.y,
-          pts.neck.x + stickman.swordThrowAimX * 24,
-          pts.neck.y + stickman.swordThrowAimY * 22 + 2,
+          pts.neck.x + nx * (isLetterFollow ? 25.5 : 24),
+          pts.neck.y + ny * (isLetterFollow ? 25.5 : 22) + (isLetterFollow ? 0 : 2),
           13.5,
           13.5,
           -out,
-          0.3
+          isLetterFollow ? 0.14 : 0.3
         );
-        springTo(frontElbow, followArm.x, followArm.y, 0.38);
-        springTo(frontHand, followArm.endX, followArm.endY, 0.44);
+        springTo(frontElbow, followArm.x, followArm.y, isLetterFollow ? 0.50 : 0.38);
+        springTo(frontHand, followArm.endX, followArm.endY, isLetterFollow ? 0.65 : 0.44);
       } else {
         // Free front arm swings upward during hitch momentum, then balances outward
         springTo(frontElbow, curPx + out * 14, clingPy - 18 - hitchRatio * 10 + clingRelease * 5, 0.26);
@@ -3743,7 +3763,7 @@ export function stepStickmanPhysics(
       const isThrowFollowThrough =
         (stickman.swordThrowAnimTimer > 0 ||
           (stickman.warningThrowAnimTimer ?? 0) > 0 ||
-          (stickman.letterThrowAnimTimer ?? 0) > 0) &&
+          ((stickman.letterThrowAnimTimer ?? 0) > 0 && !stickman.hasLetter)) &&
         stickman.hurtTimer <= 0;
 
       const isBackflipLanding =
@@ -3824,6 +3844,16 @@ export function stepStickmanPhysics(
         if ((stickman.warningThrowAnimTimer ?? 0) > 0 && !stickman.hasWarningBanner) {
           const tp = clamp((stickman.warningThrowAnimTimer ?? 0) / 0.22, 0, 1);
           spineAngle = f * 0.26 * Math.sin(tp * Math.PI * 0.85);
+        } else if ((stickman.letterThrowAnimTimer ?? 0) > 0 && !stickman.hasLetter && stickman.swordThrowAnimTimer <= 0) {
+          const lp = clamp((stickman.letterThrowAnimTimer ?? 0) / 0.24, 0, 1);
+          const rawAx = stickman.letterThrowAimX ?? f;
+          const rawAy = stickman.letterThrowAimY ?? -0.22;
+          const aMag = Math.hypot(rawAx, rawAy) || 1;
+          const nx = rawAx / aMag;
+          const ny = rawAy / aMag;
+          const horizBias = clamp(Math.abs(nx), 0.2, 1);
+          const upTilt = ny < -0.5 ? (ny + 0.5) * 0.35 : 0;
+          spineAngle = f * (0.28 * horizBias + upTilt) * Math.sin(lp * Math.PI * 0.82);
         } else {
           const tp = clamp(stickman.swordThrowAnimTimer / 0.18, 0, 1);
           spineAngle = f * 0.34 * tp;
@@ -4178,20 +4208,25 @@ export function stepStickmanPhysics(
               ? stickman.brushThrowAimX ?? f
               : stickman.swordThrowAimX;
           const aimDy = stickman.hasLetter
-            ? stickman.letterThrowAimY ?? 0
+            ? stickman.letterThrowAimY ?? -0.22
             : stickman.hasBrush
               ? stickman.brushThrowAimY ?? 0
               : stickman.swordThrowAimY;
-          const throwArm = computeTwoBoneJoint(neckX, neckY, neckX - f * 11, neckY - 12, 13.5, 13.5, -f, 0.3);
+          const aMag = Math.hypot(aimDx, aimDy) || 1;
+          const nx = aimDx / aMag;
+          const ny = aimDy / aMag;
+          const windTargetX = stickman.hasLetter ? neckX - nx * 8 - f * 5 : neckX - f * 11;
+          const windTargetY = stickman.hasLetter ? neckY - ny * 6 - 8 : neckY - 12;
+          const throwArm = computeTwoBoneJoint(neckX, neckY, windTargetX, windTargetY, 13.5, 13.5, -f, 0.3);
           const guideArm = computeTwoBoneJoint(
             neckX,
             neckY,
-            neckX + aimDx * 18,
-            neckY + aimDy * 16 + 2,
+            neckX + nx * 18,
+            neckY + ny * 17 + (stickman.hasLetter ? 0 : 2),
             13.5,
             13.5,
             -f,
-            0.4
+            stickman.hasLetter ? 0.25 : 0.4
           );
           springTo(swordElbow, throwArm.x, throwArm.y, 0.3);
           springTo(swordHand, throwArm.endX, throwArm.endY, 0.34);
@@ -4230,6 +4265,59 @@ export function stepStickmanPhysics(
             springTo(pts.rFoot, frontLeg.endX, frontLeg.endY, 0.28);
             springTo(pts.lKnee, backLeg.x, backLeg.y, 0.28);
             springTo(pts.lFoot, backLeg.endX, backLeg.endY, 0.28);
+          }
+        } else if ((stickman.letterThrowAnimTimer ?? 0) > 0 && !stickman.hasLetter && stickman.swordThrowAnimTimer <= 0) {
+          const rawAx = stickman.letterThrowAimX ?? f;
+          const rawAy = stickman.letterThrowAimY ?? -0.22;
+          const aMag = Math.hypot(rawAx, rawAy) || 1;
+          const nx = rawAx / aMag;
+          const ny = rawAy / aMag;
+          const throwDirSign: 1 | -1 = Math.abs(nx) > 0.12 ? (nx >= 0 ? 1 : -1) : f;
+          const throwHand = throwDirSign === 1 ? pts.rHand : pts.lHand;
+          const throwElbow = throwDirSign === 1 ? pts.rElbow : pts.lElbow;
+          const offHand = throwDirSign === 1 ? pts.lHand : pts.rHand;
+          const offElbow = throwDirSign === 1 ? pts.lElbow : pts.rElbow;
+
+          const rem = clamp((stickman.letterThrowAnimTimer ?? 0) / 0.24, 0, 1);
+          const p = 1 - rem;
+          const ext = p < 0.22 ? 0.65 + 0.35 * (p / 0.22) : p < 0.78 ? 1.0 : 1.0 - 0.28 * ((p - 0.78) / 0.22);
+          const reachDist = 26.2 * ext;
+          const targetX = neckX + nx * reachDist;
+          const targetY = neckY + ny * reachDist;
+          const elbowBendBias = ny < -0.45 ? 0.08 : 0.16;
+
+          const throwArm = computeTwoBoneJoint(
+            neckX,
+            neckY,
+            targetX,
+            targetY,
+            13.5,
+            13.5,
+            -throwDirSign,
+            elbowBendBias
+          );
+          const offArm = computeTwoBoneJoint(
+            neckX,
+            neckY,
+            neckX - throwDirSign * 13,
+            neckY + 9,
+            13.5,
+            13.5,
+            throwDirSign,
+            0.35
+          );
+          springTo(throwElbow, throwArm.x, throwArm.y, 0.54);
+          springTo(throwHand, throwArm.endX, throwArm.endY, 0.72);
+          springTo(offElbow, offArm.x, offArm.y, 0.28);
+          springTo(offHand, offArm.endX, offArm.endY, 0.30);
+
+          if (stickman.grounded) {
+            const frontLeg = computeTwoBoneJoint(px, py, px + throwDirSign * 9, py + 35, 18, 18, throwDirSign, 0);
+            const backLeg = computeTwoBoneJoint(px, py, px - throwDirSign * 9, py + 35, 18, 18, throwDirSign, 0);
+            springTo(pts.rKnee, throwDirSign === 1 ? frontLeg.x : backLeg.x, throwDirSign === 1 ? frontLeg.y : backLeg.y, 0.24);
+            springTo(pts.rFoot, throwDirSign === 1 ? frontLeg.endX : backLeg.endX, throwDirSign === 1 ? frontLeg.endY : backLeg.endY, 0.24);
+            springTo(pts.lKnee, throwDirSign === 1 ? backLeg.x : frontLeg.x, throwDirSign === 1 ? backLeg.y : frontLeg.y, 0.24);
+            springTo(pts.lFoot, throwDirSign === 1 ? backLeg.endX : frontLeg.endX, throwDirSign === 1 ? backLeg.endY : frontLeg.endY, 0.24);
           }
         } else {
           const throwHand = f === 1 ? pts.rHand : pts.lHand;
@@ -4467,6 +4555,12 @@ export function stepStickmanPhysics(
           springTo(pts.rElbow, rArmCarry.x, rArmCarry.y, 0.34);
           springTo(pts.lHand, lArmCarry.endX, lArmCarry.endY, 0.38);
           springTo(pts.rHand, rArmCarry.endX, rArmCarry.endY, 0.38);
+        } else if (stickman.hasLetter) {
+          const carryHand = f === 1 ? pts.rHand : pts.lHand;
+          const carryElbow = f === 1 ? pts.rElbow : pts.lElbow;
+          const letterArm = computeTwoBoneJoint(neckX, neckY, neckX + f * 12, neckY + 9, 13.5, 13.5, -f, 0.45);
+          springTo(carryElbow, letterArm.x, letterArm.y, 0.28);
+          springTo(carryHand, letterArm.endX, letterArm.endY, 0.32);
         } else if (stickman.hangDropAnimTimer > 0) {
           // Expressive release-from-hang arm raise & relaxed tucked knees while dropping
           const releaseArm = computeTwoBoneJoint(neckX, neckY, neckX + f * 10, neckY - 12, 13.5, 13.5, -f, 0.3);
@@ -4522,6 +4616,14 @@ export function stepStickmanPhysics(
           rHandX = pts.head.x + 13 + vf * 3;
           lHandY = pts.head.y - 10;
           rHandY = pts.head.y - 10;
+        } else if (stickman.hasLetter) {
+          if (vf >= 0) {
+            rHandX = neckX + vf * 11;
+            rHandY = neckY + 11;
+          } else {
+            lHandX = neckX + vf * 11;
+            lHandY = neckY + 11;
+          }
         } else if (stickman.hasSword) {
           if (vf >= 0) {
             rHandX = neckX - 8 * vf;
@@ -4622,16 +4724,24 @@ export function stepStickmanPhysics(
         const idleNeckY = py - 28 + breath * 0.3 + turnPivot * 1.4;
         const lHandTargetX = stickman.hasWarningBanner
           ? pts.head.x - 13 + vf * 3
-          : px - vf * (2.6 + Math.max(0, -strideSin * 1.4));
+          : stickman.hasLetter && vf < 0
+            ? px + vf * 11
+            : px - vf * (2.6 + Math.max(0, -strideSin * 1.4));
         const rHandTargetX = stickman.hasWarningBanner
           ? pts.head.x + 13 + vf * 3
-          : px + vf * (5.2 + Math.max(0, strideSin * 2.2));
+          : stickman.hasLetter && vf >= 0
+            ? px + vf * 11
+            : px + vf * (5.2 + Math.max(0, strideSin * 2.2));
         const lHandTargetY = stickman.hasWarningBanner
           ? pts.head.y - 10 + breath * 0.2
-          : py - 1.5 - Math.abs(strideSin) * 1.4 + breath * 0.5;
+          : stickman.hasLetter && vf < 0
+            ? py - 15 + breath * 0.3
+            : py - 1.5 - Math.abs(strideSin) * 1.4 + breath * 0.5;
         const rHandTargetY = stickman.hasWarningBanner
           ? pts.head.y - 10 + breath * 0.2
-          : py - 1.8 - Math.abs(strideSin) * 1.6 + breath * 0.5;
+          : stickman.hasLetter && vf >= 0
+            ? py - 15 + breath * 0.3
+            : py - 1.8 - Math.abs(strideSin) * 1.6 + breath * 0.5;
         const lArm = computeTwoBoneJoint(
           idleNeckX,
           idleNeckY,

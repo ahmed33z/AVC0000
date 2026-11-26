@@ -498,7 +498,15 @@ export function stepNotepadLetterPhysics(
         continue;
       }
 
-      const hand = carrier.facing === 1 ? carrier.points.rHand : carrier.points.lHand;
+      const visualFacing = carrier.turnVisualFacing ?? carrier.facing;
+      const hand =
+        carrier.letterThrowAiming || carrier.backflipActive
+          ? carrier.facing === 1
+            ? carrier.points.rHand
+            : carrier.points.lHand
+          : visualFacing >= 0
+            ? carrier.points.rHand
+            : carrier.points.lHand;
       letter.x = hand.x;
       letter.y = hand.y - 3;
       letter.insideWindowId = carrier.insideWindowId;
@@ -551,16 +559,40 @@ export function stepNotepadLetterPhysics(
             const mag = Math.hypot(ax, ay) || 1;
             dirX = ax / mag;
             dirY = ay / mag;
+          } else if (Math.hypot(ctrl.aimX, ctrl.aimY) > 0.1) {
+            const mag = Math.hypot(ctrl.aimX, ctrl.aimY) || 1;
+            dirX = ctrl.aimX / mag;
+            dirY = ctrl.aimY / mag;
           } else {
             const mag = Math.hypot(dirX, dirY) || 1;
             dirX /= mag;
             dirY /= mag;
           }
 
+          if (Math.abs(dirX) > 0.15 && carrier.wallClingSide === 0) {
+            carrier.facing = dirX > 0 ? 1 : -1;
+          }
+          carrier.turnVisualFacing = carrier.facing;
+          carrier.turnAnimTimer = 0;
+
           const speed = aimed ? 640 : 540;
-          const spawnHand = carrier.facing === 1 ? carrier.points.rHand : carrier.points.lHand;
-          letter.x = spawnHand.x + dirX * 10;
-          letter.y = spawnHand.y + dirY * 10;
+          const neck = carrier.points.neck;
+          const throwDirSign: 1 | -1 = Math.abs(dirX) > 0.12 ? (dirX >= 0 ? 1 : -1) : carrier.facing;
+          const throwHand = throwDirSign === 1 ? carrier.points.rHand : carrier.points.lHand;
+          const throwElbow = throwDirSign === 1 ? carrier.points.rElbow : carrier.points.lElbow;
+
+          // Whip elbow & hand immediately toward the release trajectory on the launch tick
+          throwElbow.x = neck.x + dirX * 10.5;
+          throwElbow.y = neck.y + dirY * 10.5;
+          throwElbow.prevX = throwElbow.x;
+          throwElbow.prevY = throwElbow.y;
+          throwHand.x = neck.x + dirX * 21.5;
+          throwHand.y = neck.y + dirY * 21.5;
+          throwHand.prevX = throwHand.x;
+          throwHand.prevY = throwHand.y;
+
+          letter.x = throwHand.x + dirX * 4;
+          letter.y = throwHand.y + dirY * 4;
           letter.vx = dirX * speed;
           letter.vy = dirY * speed;
           letter.angle = 0;
@@ -578,7 +610,7 @@ export function stepNotepadLetterPhysics(
           carrier.letterThrowAiming = false;
           carrier.letterThrowAimX = dirX;
           carrier.letterThrowAimY = dirY;
-          carrier.letterThrowAnimTimer = 0.18;
+          carrier.letterThrowAnimTimer = 0.24;
           clampLetterToViewport(letter, world.width, world.height, world.taskbarHeight, true);
           events.threwLetter = true;
           events.impactX = letter.x;
