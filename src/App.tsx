@@ -10,6 +10,7 @@ import {
   bringWindowToFront,
   closeAppFromStickman,
   closeContextMenu,
+  dismissWorldWarningAtPoint,
   endBrowserScrollbarPress,
   getAppsInZOrder,
   handleBrowserPointClick,
@@ -17,11 +18,13 @@ import {
   layoutDesktopWorld,
   minimizeAppFromStickman,
   moveBrowserScrollbarDrag,
+  openAppFromStickman,
   openContextMenu,
   pointInRect,
   scrollBrowserBy,
   submitBrowserSearch,
   toggleMaximizeAppFromStickman,
+  triggerStartMenuByCursor,
   updateContextMenuHover,
 } from './game/desktopState';
 import {
@@ -40,6 +43,7 @@ import {
   renderRecycleBin,
   renderSecretBrush,
   renderSelectionCages,
+  renderSquareDissolveParticles,
   renderStartMenu,
   renderStickman,
   renderTaskbar,
@@ -393,6 +397,20 @@ export default function App() {
         return;
       }
 
+      // Check open Start Menu items before desktop background/windows
+      if (world.startMenu.isOpen && world.startMenu.animProgress > 0.5) {
+        for (const item of world.startMenu.itemRects) {
+          if (pointInRect(pt.x, pt.y, item.rect, 2)) {
+            if (openAppFromStickman(world, item.id)) {
+              soundEngine.play('windowOpen');
+            } else {
+              soundEngine.play('startToggle');
+            }
+            return;
+          }
+        }
+      }
+
       // Check open windows in topmost-first Z-order (occluded background windows cannot be clicked through)
       const appsTopToBottom = getAppsInZOrder(world, true);
       for (const app of appsTopToBottom) {
@@ -428,6 +446,35 @@ export default function App() {
           }
           return;
         }
+      }
+
+      // Check desktop/world warning box or shattered dismiss label clicks
+      if (dismissWorldWarningAtPoint(world, pt.x, pt.y)) {
+        soundEngine.play('startToggle');
+        return;
+      }
+
+      // Check taskbar Start button
+      if (pointInRect(pt.x, pt.y, world.startMenu.buttonRect, 2)) {
+        triggerStartMenuByCursor(world, false);
+        soundEngine.play('startToggle');
+        return;
+      }
+
+      // Check taskbar app buttons (restore/reopen or bring to front / minimize)
+      for (const app of world.apps) {
+        if (!pointInRect(pt.x, pt.y, app.taskbarRect, 2)) continue;
+        const topOpenId = world.windowOrder[world.windowOrder.length - 1];
+        if (app.status === 'open' && topOpenId === app.id) {
+          if (minimizeAppFromStickman(world, app.id)) {
+            soundEngine.play('startToggle');
+          }
+        } else if (openAppFromStickman(world, app.id)) {
+          soundEngine.play('windowOpen');
+        } else {
+          soundEngine.play('startToggle');
+        }
+        return;
       }
 
       // Toggle taskbar Wi-Fi connection icon for online/offline testing
@@ -769,6 +816,7 @@ export default function App() {
           gameSettingsRef.current.mechanics.cursorEnabled
         );
         renderParticles(ctx, sim.particles);
+        renderSquareDissolveParticles(ctx, sim.world.dissolveSquares, sim.world.dissolveSprites);
         ctx.restore();
       }
 

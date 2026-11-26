@@ -758,7 +758,7 @@ test('Warning banner ignores quick tap, directly grabs unbreakable triangle, and
   assert.equal(sim.world.browser.warningBanner.status, 'docked');
   assert.equal(sim.world.browser.warningBanner.grabHoldTime, 0);
 
-  // Move to the far-left warning triangle zone and press KeyG -> grabs triangle cleanly right away (no pull delay)
+  // Move to the far-left warning triangle zone and press KeyG -> starts quick hand-reach grab onto triangle
   positionStickmanOnY(sim.player, warnR.x + 18, warnR.y);
   sim.player.grounded = true;
   sim.player.groundY = warnR.y;
@@ -766,9 +766,16 @@ test('Warning banner ignores quick tap, directly grabs unbreakable triangle, and
   rawInput.keysJustPressed.add('KeyG');
   stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
   rawInput.keysJustPressed.clear();
+  rawInput.keysHeld.clear();
 
-  assert.equal(sim.player.warningPickupReach, null, 'Triangle grab should happen directly without pull/strain animation');
-  assert.equal(sim.player.hasWarningBanner, true, 'Triangle should be carried immediately on grab');
+  const triReach = sim.player.warningPickupReach as WarningPickupReachState | null;
+  assert.equal(triReach?.active, true, 'Triangle pickup must start quick hand-reach animation');
+  assert.equal(triReach?.part, 'triangle');
+  for (let i = 0; i < 16; i++) {
+    stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+  }
+
+  assert.equal(sim.player.hasWarningBanner, true, 'Triangle should be carried after quick hand-reach');
   assert.equal(sim.world.browser.warningBanner.triangleDetached, true);
   assert.equal(sim.world.warningEntities.length, 1);
   const triEntity = sim.world.warningEntities[0];
@@ -786,7 +793,7 @@ test('Warning banner ignores quick tap, directly grabs unbreakable triangle, and
     assert.ok(Math.min(lDist, rDist) <= 5, 'Hands must stay locked on carried triangle during movement');
   }
 
-  // Throw triangle hard rightward into wall -> standalone triangle must bounce and NEVER break
+  // Throw triangle hard rightward into outer right wall -> unbreakable triangle sticks firmly to wall and NEVER breaks
   rawInput.keysHeld.clear();
   rawInput.keysHeld.add('KeyG');
   rawInput.keysJustPressed.add('KeyG');
@@ -800,6 +807,7 @@ test('Warning banner ignores quick tap, directly grabs unbreakable triangle, and
     stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
   }
   assert.equal(triEntity.status, 'thrown', 'Standalone triangle is unbreakable and must remain thrown');
+  assert.equal(triEntity.stuckToWall, 'right', 'Thrown triangle hitting right screen edge must stick firmly to the wall');
   assert.equal(triEntity.pieces.length, 0, 'Standalone triangle must never fracture into pieces');
 
   // Refresh browser -> spawns a fresh docked warning banner while keeping existing world triangle intact!
@@ -1122,6 +1130,9 @@ test('Throw priority throws carried warning box, triangle, or secret brush BEFOR
     stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
     rawInput.keysJustPressed.clear();
     rawInput.keysHeld.clear();
+    for (let i = 0; i < 16; i++) {
+      stepSimulationFrame(sim, FIXED_PHYSICS_DT, 'playing', 'orange', rawInput, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    }
     assert.equal(sim.player.hasWarningBanner, true);
     assert.equal(sim.player.hasSword, true);
 
@@ -1428,8 +1439,8 @@ test('Pressing dismiss after shatter removes ONLY the specific fragment containi
   }
 
   assert.ok(maxDrop >= 3.0, `Dismissing broken fragment must crouch smoothly (drop=${maxDrop})`);
-  assert.equal(broken.pieces.length, 7, 'Pressing dismiss on broken warning must remove ONLY the dismiss fragment (8 -> 7 pieces)');
-  assert.equal(broken.pieces.some((p) => p.hasDismissLabel), false, 'Dismiss fragment must be gone while remaining 7 stay on ground');
+  assert.equal(sim.world.warningEntities.length, 0, 'Pressing dismiss on broken warning must clear all shattered fragments of that warning instance');
+  assert.ok(sim.world.dissolveSquares.length > 0, 'Dismissing broken warning must emit square dissolve particles');
 });
 
 

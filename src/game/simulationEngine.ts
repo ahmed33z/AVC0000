@@ -379,7 +379,8 @@ export function stepFixedSimulationTick(
     },
     isWarningDockUnoccluded,
     dt,
-    sim.cursor
+    sim.cursor,
+    sim.creatures
   );
 
   // If a grab/pull started mid-hold on this frame, ensure sword throw charge never triggers
@@ -552,13 +553,6 @@ export function stepFixedSimulationTick(
   if (brushEvents.returnedToBrowser) {
     sounds.push('startToggle');
     spawnBurst(sim, brushEvents.impactX, brushEvents.impactY, 6, '#10B981', 120, 'spark');
-  }
-  if (brushEvents.emitDissolveTrail) {
-    spawnBurst(sim, brushEvents.dissolveSparkX, brushEvents.dissolveSparkY, 3, '#CBD5E1', 75, 'dust');
-  }
-  if (brushEvents.emitDissolveBurst) {
-    spawnBurst(sim, brushEvents.dissolveSparkX, brushEvents.dissolveSparkY, 12, '#94A3B8', 140, 'spark');
-    spawnBurst(sim, brushEvents.dissolveSparkX, brushEvents.dissolveSparkY, 6, '#F59E0B', 110, 'dust');
   }
   if (warningEvents.pickedUpBanner) {
     sounds.push('swordPickup');

@@ -288,6 +288,18 @@ export function resolvePlayerInputIntent(
     attackAnyThrowAllowed &&
     charge.attackHoldTime >= HOLD_THROW_THRESHOLD;
 
+  const attackQuickTapReleased =
+    charge.prevAttackHeld &&
+    !attackHeld &&
+    attackAnyThrowAllowed &&
+    charge.attackHoldTime < HOLD_THROW_THRESHOLD;
+
+  const attackSingleFrameTap = unifiedAttackDash && !attackHeld;
+
+  const attackTapStrike = attackAnyThrowAllowed
+    ? attackQuickTapReleased || attackSingleFrameTap
+    : unifiedAttackDash;
+
   if (attackAnyThrowAllowed && attackHeld) {
     charge.attackHoldTime += dt;
   }
@@ -339,7 +351,7 @@ export function resolvePlayerInputIntent(
       !isChargingAttackThrow &&
       (isControlActionActive(held, controls, 'jump') || th.jump || Boolean(gp?.jumpHeld)),
     dashPressed: false,
-    attackPressed: unifiedAttackDash,
+    attackPressed: attackTapStrike,
     attackHeld: allowAttackThrow && attackHeld && (attackSwordThrowAllowed || attackCarryThrowAllowed),
     attackThrowReleased: swordAttackThrowReleased,
     throwAimX: aimX,
@@ -377,7 +389,7 @@ export function resolvePlayerInputIntent(
     attackThrowInput:
       isStickmanSwordUser && allowAttackThrow
         ? {
-            pressed: unifiedAttackDash,
+            pressed: attackTapStrike,
             held: attackSwordThrowAllowed && attackHeld,
             released: swordAttackThrowReleased,
             aimX,

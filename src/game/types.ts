@@ -209,6 +209,7 @@ export interface WarningPickupReachState {
   startBoxX?: number;
   startBoxY?: number;
   gripLocalX?: number;
+  extractFromBanner?: boolean;
 }
 
 export interface Stickman {
@@ -310,6 +311,22 @@ export interface Stickman {
   highFallTimer: number;
   highFallDuration: number;
   fallPeakY: number;
+  backflipActive?: boolean;
+  backflipFacing?: 1 | -1;
+  backflipDir?: 1 | -1;
+  backflipElapsed?: number;
+  backflipDuration?: number;
+  backflipProgress?: number;
+  backflipAngle?: number;
+  backflipAngVel?: number;
+  backflipAngularMomentum?: number;
+  backflipTuck?: number;
+  backflipLandTimer?: number;
+  backflipGraceTimer?: number;
+  backflipPreTurnFacing?: 1 | -1;
+  turnVisualFacing?: number;
+  turnAnimTimer?: number;
+  turnAnimDuration?: number;
   cursorGrabbed: boolean;
   hp: number;
   maxHp: number;
@@ -486,6 +503,7 @@ export interface VirusEntityState {
   glitchTimer: number;
   hitFlash: number;
   spawnAnimTimer: number;
+  pinnedByTriangleId?: number | null;
 }
 
 export type BrowserPageKind = 'newtab' | 'search' | 'content';
@@ -649,6 +667,12 @@ export interface WarningBannerState {
   pullVisualX?: number;
   pullVisualY?: number;
   pullVisualAngle?: number;
+  stuckToWall?: 'left' | 'right' | 'top' | 'bottom' | null;
+  deliberatelyThrown?: boolean;
+  pinnedEnemy?: {
+    kind: 'creature' | 'virus';
+    creatureId?: number;
+  } | null;
 }
 
 export interface BrowserWindowState {
@@ -717,6 +741,8 @@ export interface DesktopWorld {
   browser: BrowserWindowState;
   warningEntities: WarningBannerState[];
   nextWarningEntityId: number;
+  dissolveSquares: SquareDissolveParticle[];
+  dissolveSprites?: SquareDissolveSpriteSpec[];
   openCount: number;
   closedCount: number;
 }
@@ -757,6 +783,56 @@ export interface Particle {
   maxLife: number;
   color: string;
   kind: 'dust' | 'spark' | 'ring';
+}
+
+export interface SquareDissolvePieceSpec {
+  slotX: number;
+  slotY: number;
+  slotW: number;
+  slotH: number;
+  kind: 'shard' | 'triangle' | 'textChunk';
+  size: number;
+  poly?: Array<{ x: number; y: number }>;
+  localBoxOffsetX?: number;
+  localBoxOffsetY?: number;
+  bannerWidth?: number;
+  bannerHeight?: number;
+  triangleDetached?: boolean;
+  hasDismissLabel?: boolean;
+}
+
+export interface SquareDissolveSpriteSpec {
+  id: number;
+  kind: 'warningBanner' | 'warningPieces' | 'brush';
+  canvasWidth: number;
+  canvasHeight: number;
+  width: number;
+  height: number;
+  triangleDetached?: boolean;
+  scale?: number;
+  pieces?: SquareDissolvePieceSpec[];
+}
+
+export interface SquareDissolveParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  angle: number;
+  rotVel: number;
+  alpha: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  delay: number;
+  spriteId?: number;
+  sx?: number;
+  sy?: number;
+  sw?: number;
+  sh?: number;
+  drawSize?: number;
+  keepVisibleWhileDelayed?: boolean;
 }
 
 export interface HudSnapshot {
@@ -926,4 +1002,5 @@ export interface DrawnCreatureState {
   dropThroughAppId?: AppId | null;
   dropThroughKind?: WindowSurfaceKind | null;
   dropThroughTimer?: number;
+  pinnedByTriangleId?: number | null;
 }

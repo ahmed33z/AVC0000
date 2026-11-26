@@ -9,6 +9,11 @@ import {
   getWarningPieceDismissWorldRect,
 } from './browserContent';
 import {
+  spawnWarningBannerSquareDissolve,
+  spawnWarningPiecesSquareDissolve,
+  stepSquareDissolveParticles,
+} from './dissolveEffect';
+import {
   AppId,
   BrowserPageEntry,
   BrowserPageKind,
@@ -379,6 +384,7 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
     browser: createDefaultBrowserState(),
     warningEntities: [],
     nextWarningEntityId: 1,
+    dissolveSquares: [],
   };
 
   layoutDesktopWorld(world, width, height);
@@ -1197,62 +1203,81 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
     if (virus.hitFlash > 0) virus.hitFlash = Math.max(0, virus.hitFlash - dt * 5);
     if (virus.spawnAnimTimer > 0) virus.spawnAnimTimer = Math.max(0, virus.spawnAnimTimer - dt);
 
-    const floorY = world.height - world.taskbarHeight;
-    const virusMarginX = Math.min(26, Math.max(10, world.width * 0.1));
-    const virusMinY = Math.min(56, floorY);
-    const virusGravity = 1480;
-    virus.vy = Math.min(1150, virus.vy + virusGravity * dt);
-    const rawVirusX = virus.x + virus.vx * dt;
-    if (rawVirusX < virusMarginX) {
-      virus.x = virusMarginX;
-      if (virus.vx < 0) virus.vx = 0;
-    } else if (rawVirusX > world.width - virusMarginX) {
-      virus.x = world.width - virusMarginX;
-      if (virus.vx > 0) virus.vx = 0;
+    const isPinnedByTriangle =
+      virus.pinnedByTriangleId != null &&
+      (world.warningEntities ?? []).some(
+        (w) =>
+          w.id === virus.pinnedByTriangleId &&
+          w.status === 'thrown' &&
+          w.carriedPart === 'triangle' &&
+          w.pinnedEnemy?.kind === 'virus'
+      );
+
+    if (isPinnedByTriangle) {
+      virus.vx = 0;
+      virus.vy = 0;
+      virus.grounded = false;
     } else {
-      virus.x = rawVirusX;
-    }
-    let nextY = virus.y + virus.vy * dt;
-    if (nextY < virusMinY) {
-      nextY = virusMinY;
-      if (virus.vy < 0) virus.vy = 0;
-    }
+      virus.pinnedByTriangleId = null;
+      const floorY = world.height - world.taskbarHeight;
+      const virusMarginX = Math.min(26, Math.max(10, world.width * 0.1));
+      const virusMinY = Math.min(56, floorY);
+      const virusGravity = 1480;
+      virus.vy = Math.min(1150, virus.vy + virusGravity * dt);
+      const rawVirusX = virus.x + virus.vx * dt;
+      if (rawVirusX < virusMarginX) {
+        virus.x = virusMarginX;
+        if (virus.vx < 0) virus.vx = 0;
+      } else if (rawVirusX > world.width - virusMarginX) {
+        virus.x = world.width - virusMarginX;
+        if (virus.vx > 0) virus.vx = 0;
+      } else {
+        virus.x = rawVirusX;
+      }
+      let nextY = virus.y + virus.vy * dt;
+      if (nextY < virusMinY) {
+        nextY = virusMinY;
+        if (virus.vy < 0) virus.vy = 0;
+      }
 
-    let landed = false;
-    let landingY = floorY;
+      let landed = false;
+      let landingY = floorY;
 
-    if (virus.vy >= 0) {
-      for (const app of getAppsInZOrder(world, true)) {
-        if (!isAppVisiblyOpen(app)) continue;
-        const r = app.currentRect;
-        if (virus.x >= r.x + 8 && virus.x <= r.x + r.width - 8) {
-          if (virus.prevY <= r.y + 8 && nextY >= r.y) {
-            if (!isPointOccludedByFrontWindow(world, app.id, virus.x, r.y)) {
-              landingY = r.y;
-              landed = true;
-              break;
+      if (virus.vy >= 0) {
+        for (const app of getAppsInZOrder(world, true)) {
+          if (!isAppVisiblyOpen(app)) continue;
+          const r = app.currentRect;
+          if (virus.x >= r.x + 8 && virus.x <= r.x + r.width - 8) {
+            if (virus.prevY <= r.y + 8 && nextY >= r.y) {
+              if (!isPointOccludedByFrontWindow(world, app.id, virus.x, r.y)) {
+                landingY = r.y;
+                landed = true;
+                break;
+              }
             }
           }
         }
       }
-    }
 
-    if (!landed && nextY >= floorY) {
-      landingY = floorY;
-      landed = true;
-    }
+      if (!landed && nextY >= floorY) {
+        landingY = floorY;
+        landed = true;
+      }
 
-    if (landed) {
-      virus.y = clamp(landingY, virusMinY, floorY);
-      virus.vy = 0;
-      virus.vx *= Math.pow(0.0005, dt);
-      if (Math.abs(virus.vx) < 4) virus.vx = 0;
-      virus.grounded = true;
-    } else {
-      virus.y = clamp(nextY, virusMinY, floorY);
-      virus.grounded = false;
+      if (landed) {
+        virus.y = clamp(landingY, virusMinY, floorY);
+        virus.vy = 0;
+        virus.vx *= Math.pow(0.0005, dt);
+        if (Math.abs(virus.vx) < 4) virus.vx = 0;
+        virus.grounded = true;
+      } else {
+        virus.y = clamp(nextY, virusMinY, floorY);
+        virus.grounded = false;
+      }
     }
   }
+
+  stepSquareDissolveParticles(world, dt);
 
   // Context Menu timers & flash decay
   const cm = world.contextMenu;
@@ -1299,9 +1324,7 @@ export function openAppFromStickman(world: DesktopWorld, appId: AppId): boolean 
     app.pushVx = 0;
     world.startMenu.isOpen = false;
     if (appId === 'browser') {
-      world.browser.refreshDuration = 1.25;
-      world.browser.refreshTimer = 1.25;
-      world.browser.activeToolbarPopup = null;
+      browserRefresh(world);
     }
     return true;
   }
@@ -1810,9 +1833,20 @@ export function browserGoForward(world: DesktopWorld): boolean {
 }
 
 export function browserRefresh(world: DesktopWorld): void {
+  world.browser.searchFocused = false;
   world.browser.activeToolbarPopup = null;
+  world.browser.scrollbar.heldButton = null;
+  world.browser.scrollbar.holdSource = null;
+  world.browser.scrollbar.draggingThumb = false;
   world.browser.refreshDuration = 1.45;
   world.browser.refreshTimer = 1.45;
+  if (
+    world.browser.secretBrush.status === 'dissolved' ||
+    world.browser.secretBrush.status === 'dissolving'
+  ) {
+    world.browser.secretBrush.status = 'docked';
+    world.browser.secretBrush.dissolveTimer = 0;
+  }
   respawnWarningBannerOnRefresh(world);
 }
 
@@ -2147,6 +2181,15 @@ export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: num
       height: localDismiss.height,
     };
     if (pointInRect(wx, wy, dismissR, 4)) {
+      spawnWarningBannerSquareDissolve(
+        world,
+        warnR.x + warnR.width * 0.5,
+        warnR.y + warnR.height * 0.5,
+        warnR.width,
+        warnR.height,
+        0,
+        bState.warningBanner.triangleDetached
+      );
       bState.warningBanner.status = 'detached';
       bState.warningBanner.grabHoldTime = 0;
       bState.warningBanner.grabHoldSource = null;
@@ -2911,6 +2954,18 @@ export function executeInteractTarget(
     feedback.browserInteracted = activateBrowserPageAction(world, reach.browserActionId);
   } else if (reach.targetKind === 'warningDismiss') {
     if (reach.warningDismissSource === 'dock') {
+      const warnR = world.browser.warningBoxRect;
+      if (warnR.width > 12 && warnR.height > 10) {
+        spawnWarningBannerSquareDissolve(
+          world,
+          warnR.x + warnR.width * 0.5,
+          warnR.y + warnR.height * 0.5,
+          warnR.width,
+          warnR.height,
+          0,
+          world.browser.warningBanner.triangleDetached
+        );
+      }
       world.browser.warningBanner.status = 'detached';
       world.browser.warningBanner.grabHoldTime = 0;
       world.browser.warningBanner.grabHoldSource = null;
@@ -2921,6 +2976,16 @@ export function executeInteractTarget(
         (w) => w.id === reach.warningDismissEntityId && w.status !== 'broken' && w.status !== 'carried'
       );
       if (idx >= 0) {
+        const banner = world.warningEntities[idx];
+        spawnWarningBannerSquareDissolve(
+          world,
+          banner.x,
+          banner.y,
+          banner.width,
+          banner.height,
+          banner.angle,
+          banner.triangleDetached
+        );
         world.warningEntities.splice(idx, 1);
       }
     } else if (reach.warningDismissSource === 'piece' && reach.warningDismissEntityId != null) {
@@ -2929,20 +2994,46 @@ export function executeInteractTarget(
       );
       if (bannerIdx >= 0) {
         const banner = world.warningEntities[bannerIdx];
-        const pIdx =
-          reach.warningDismissPieceIndex != null &&
-          banner.pieces[reach.warningDismissPieceIndex]?.hasDismissLabel
-            ? reach.warningDismissPieceIndex
-            : banner.pieces.findIndex((p) => p.hasDismissLabel);
-        if (pIdx >= 0) {
-          banner.pieces.splice(pIdx, 1);
-          if (banner.pieces.length === 0) {
-            world.warningEntities.splice(bannerIdx, 1);
-          }
-        }
+        spawnWarningPiecesSquareDissolve(world, banner);
+        // Remove all shattered fragments belonging to this warning instance, leaving other instances untouched
+        world.warningEntities.splice(bannerIdx, 1);
       }
     }
   }
 
   return feedback;
+}
+
+export function dismissWorldWarningAtPoint(world: DesktopWorld, wx: number, wy: number): boolean {
+  const entities = world.warningEntities ?? [];
+  for (let i = entities.length - 1; i >= 0; i--) {
+    const banner = entities[i];
+    if (banner.status === 'thrown' && banner.carriedPart === 'banner') {
+      const dismissR = getWarningBannerDismissWorldRect(banner);
+      if (pointInRect(wx, wy, dismissR, 4)) {
+        spawnWarningBannerSquareDissolve(
+          world,
+          banner.x,
+          banner.y,
+          banner.width,
+          banner.height,
+          banner.angle,
+          banner.triangleDetached
+        );
+        entities.splice(i, 1);
+        return true;
+      }
+    } else if (banner.status === 'broken') {
+      for (const piece of banner.pieces) {
+        if (!piece.hasDismissLabel) continue;
+        const dismissR = getWarningPieceDismissWorldRect(piece);
+        if (dismissR && pointInRect(wx, wy, dismissR, 5)) {
+          spawnWarningPiecesSquareDissolve(world, banner);
+          entities.splice(i, 1);
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }

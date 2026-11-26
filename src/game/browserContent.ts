@@ -1,3 +1,4 @@
+import { spawnBrushSquareDissolve } from './dissolveEffect';
 import {
   BrowserProductBox,
   BrowserScrollbarState,
@@ -5,6 +6,7 @@ import {
   BrowserWindowState,
   CursorEnemyState,
   DesktopWorld,
+  DrawnCreatureState,
   Rect,
   SecretBrushState,
   Stickman,
@@ -117,6 +119,9 @@ export function createDefaultWarningBannerState(version = 1, id = 0): WarningBan
     cursorHitCooldown: 0,
     version,
     pieces: [],
+    stuckToWall: null,
+    deliberatelyThrown: false,
+    pinnedEnemy: null,
   };
 }
 
@@ -891,24 +896,34 @@ export function stepSecretBrushPhysics(
       return events;
     }
 
-    // Re-pickable even mid-return
+    // Re-pickable even mid-return via arm-reach grab
+    const beingReachedMidReturn = actors.some(
+      (a) =>
+        a.brushPickupReach?.active &&
+        !a.brushPickupReach.picked &&
+        a.brushPickupReach.source === 'world'
+    );
     if (
       ctrl.pressed &&
       !activeStickman.hasBrush &&
       !activeStickman.hasWarningBanner &&
+      !activeStickman.brushPickupReach?.active &&
+      !activeStickman.warningPickupReach?.active &&
       activeStickman.hurtTimer <= 0 &&
       !activeStickman.cursorGrabbed &&
       minStickmanDistToPoint(activeStickman, brush.x, brush.y) <= 68
     ) {
-      activeStickman.hasBrush = true;
-      brush.status = 'carried';
-      brush.carrierId = activeStickman.id;
-      brush.justPickedThisPress = true;
-      brush.throwArmed = false;
-      brush.throwHoldTime = 0;
-      events.pickedUpBrush = true;
-      events.impactX = brush.x;
-      events.impactY = brush.y;
+      activeStickman.facing = brush.x >= activeStickman.points.pelvis.x ? 1 : -1;
+      activeStickman.brushPickupReach = {
+        active: true,
+        source: 'world',
+        side: brush.x >= activeStickman.points.pelvis.x ? 'right' : 'left',
+        targetX: brush.x,
+        targetY: brush.y,
+        elapsed: 0,
+        duration: 0.16,
+        picked: false,
+      };
       return events;
     }
 
@@ -929,38 +944,25 @@ export function stepSecretBrushPhysics(
       return events;
     }
 
-    const flySpeed = 760;
+    const flySpeed = beingReachedMidReturn ? 120 : 760;
     brush.vx = (dx / dist) * flySpeed;
     brush.vy = (dy / dist) * flySpeed;
     brush.x += brush.vx * dt;
     brush.y += brush.vy * dt;
-    brush.angle += 10 * dt;
+    brush.angle += (beingReachedMidReturn ? 2.5 : 10) * dt;
     brush.insideWindowId = 'browser';
     clampBrushToViewport(brush, world.width, world.height, world.taskbarHeight);
     return events;
   }
 
-  // Dissolving into particles when Browser is closed after landing on ground
+  // Dissolving via true self-slicing squares drifting at consistent wind angle
   if (brush.status === 'dissolving') {
     brush.dissolveTimer += dt;
-    // Lift slightly off the ground while fading and dissolving
     brush.y -= 26 * dt;
-    brush.angle += 1.5 * dt;
     clampBrushToViewport(brush, world.width, world.height, world.taskbarHeight);
-
-    brush.dissolveParticleAcc += dt;
-    if (brush.dissolveParticleAcc >= 0.08) {
-      brush.dissolveParticleAcc = 0;
-      events.emitDissolveTrail = true;
-      events.dissolveSparkX = brush.x;
-      events.dissolveSparkY = brush.y;
-    }
 
     if (brush.dissolveTimer >= brush.dissolveDuration) {
       brush.status = 'dissolved';
-      events.emitDissolveBurst = true;
-      events.dissolveSparkX = brush.x;
-      events.dissolveSparkY = brush.y;
     }
     return events;
   }
@@ -969,41 +971,29 @@ export function stepSecretBrushPhysics(
   if (brush.status === 'thrown') {
     brush.flightTime += dt;
 
-    // Allow catching/picking up off the floor (arm reach) or mid-air
+    // Allow catching/picking up off the floor OR mid-air with arm-reach animation
     if (
       brush.flightTime >= 0.14 &&
       ctrl.pressed &&
       !activeStickman.hasBrush &&
       !activeStickman.hasWarningBanner &&
       !activeStickman.brushPickupReach?.active &&
+      !activeStickman.warningPickupReach?.active &&
       activeStickman.hurtTimer <= 0 &&
       !activeStickman.cursorGrabbed &&
       minStickmanDistToPoint(activeStickman, brush.x, brush.y) <= 68
     ) {
-      if (brush.grounded) {
-        activeStickman.facing = brush.x >= activeStickman.points.pelvis.x ? 1 : -1;
-        activeStickman.brushPickupReach = {
-          active: true,
-          source: 'world',
-          side: brush.x >= activeStickman.points.pelvis.x ? 'right' : 'left',
-          targetX: brush.x,
-          targetY: brush.y,
-          elapsed: 0,
-          duration: 0.22,
-          picked: false,
-        };
-      } else {
-        activeStickman.hasBrush = true;
-        brush.status = 'carried';
-        brush.carrierId = activeStickman.id;
-        brush.justPickedThisPress = true;
-        brush.throwArmed = false;
-        brush.throwHoldTime = 0;
-        brush.grounded = false;
-        events.pickedUpBrush = true;
-        events.impactX = brush.x;
-        events.impactY = brush.y;
-      }
+      activeStickman.facing = brush.x >= activeStickman.points.pelvis.x ? 1 : -1;
+      activeStickman.brushPickupReach = {
+        active: true,
+        source: 'world',
+        side: brush.x >= activeStickman.points.pelvis.x ? 'right' : 'left',
+        targetX: brush.x,
+        targetY: brush.y,
+        elapsed: 0,
+        duration: brush.grounded ? 0.22 : 0.16,
+        picked: false,
+      };
       return events;
     }
 
@@ -1041,10 +1031,12 @@ export function stepSecretBrushPhysics(
           brush.status = 'dissolving';
           brush.grounded = false;
           brush.dissolveTimer = 0;
+          brush.dissolveDuration = 0.64;
           brush.dissolveParticleAcc = 0;
-          events.emitDissolveBurst = true;
-          events.dissolveSparkX = brush.x;
-          events.dissolveSparkY = brush.y;
+          spawnBrushSquareDissolve(world, {
+            ...brush,
+            scale: Math.max(1.05, brush.scale || 1.12),
+          });
         }
       }
     }
@@ -1073,12 +1065,14 @@ export function clampWarningBannerToViewport(
   taskbarHeight: number
 ): void {
   if (worldWidth <= 0 || worldHeight <= 0) return;
-  const halfW = Math.min(worldWidth * 0.45, Math.max(24, banner.width * 0.5));
+  const isTri = banner.carriedPart === 'triangle';
+  const halfW = Math.min(worldWidth * 0.45, Math.max(isTri ? 14 : 24, banner.width * 0.5));
   const halfH = Math.min(worldHeight * 0.45, Math.max(14, banner.height * 0.5));
   const floorY = worldHeight - taskbarHeight;
-  const minX = halfW + 8;
-  const maxX = Math.max(minX, worldWidth - halfW - 8);
-  const minY = halfH + 8;
+  const pad = banner.stuckToWall ? 4 : 8;
+  const minX = halfW + pad;
+  const maxX = Math.max(minX, worldWidth - halfW - pad);
+  const minY = halfH + pad;
   const maxY = Math.max(minY, floorY - halfH);
 
   if (banner.x < minX) {
@@ -1111,6 +1105,8 @@ export const WARNING_PULL_DURATION_SEC = 0.46;
 export const WARNING_LIFT_START_RATIO = 0.56;
 export const WARNING_WORLD_PICKUP_DURATION_SEC = 0.34;
 export const WARNING_WORLD_PICKUP_GRAB_RATIO = 0.44;
+export const WARNING_TRIANGLE_PICKUP_DURATION_SEC = 0.22;
+export const WARNING_TRIANGLE_PICKUP_GRAB_RATIO = 0.45;
 
 export function getWarningDismissLocalRect(width: number, height: number): Rect {
   const isLarge = width >= 210 && height >= 48;
@@ -1252,14 +1248,20 @@ function lockHandsToCarriedWarningBanner(
     gripSpread = 8 + (normalSpread - 8) * adjustCenter;
   }
 
-  const gripY = banner.y + banner.height * 0.5 - (isTriangle ? 4 : 3);
-  const minGripX = banner.x - banner.width * 0.5 + 4;
-  const maxGripX = banner.x + banner.width * 0.5 - 4;
-  const gripLx = clamp(gripCenterX - gripSpread, minGripX, maxGripX);
-  const gripRx = clamp(gripCenterX + gripSpread, minGripX, maxGripX);
+  const localGripY = banner.height * 0.5 - (isTriangle ? 4 : 3);
+  const cosA = Math.cos(banner.angle || 0);
+  const sinA = Math.sin(banner.angle || 0);
+  const toWorld = (lx: number, ly: number) => ({
+    x: banner.x + lx * cosA - ly * sinA,
+    y: banner.y + lx * sinA + ly * cosA,
+  });
+  const lOffX = clamp(gripCenterX - banner.x - gripSpread, -banner.width * 0.5 + 4, banner.width * 0.5 - 4);
+  const rOffX = clamp(gripCenterX - banner.x + gripSpread, -banner.width * 0.5 + 4, banner.width * 0.5 - 4);
+  const gripL = toWorld(lOffX, localGripY);
+  const gripR = toWorld(rOffX, localGripY);
 
-  solveCarriedElbowAndLockHand(pts.neck, pts.lElbow, pts.lHand, gripLx, gripY, -1);
-  solveCarriedElbowAndLockHand(pts.neck, pts.rElbow, pts.rHand, gripRx, gripY, 1);
+  solveCarriedElbowAndLockHand(pts.neck, pts.lElbow, pts.lHand, gripL.x, gripL.y, -1);
+  solveCarriedElbowAndLockHand(pts.neck, pts.rElbow, pts.rHand, gripR.x, gripR.y, 1);
 }
 
 function getWarningTriangleTarget(rect: Rect): { x: number; y: number; zoneRightX: number } {
@@ -1336,7 +1338,7 @@ function spawnWarningBreakPieces(
   const hw = W * 0.5;
   const hh = H * 0.5;
   const reboundSign = wallNormalX !== 0 ? wallNormalX : impactVx >= 0 ? -1 : 1;
-  const baseSpeed = Math.max(105, Math.min(265, Math.abs(impactVx) * 0.42));
+  const baseSpeed = Math.max(70, Math.min(165, Math.abs(impactVx) * 0.28));
 
   // Partition the exact warning box [-hw, hw] x [-hh, hh] into 8 real non-overlapping polygonal chunks.
   // Cut 1 passes right through the white triangle region so an attached triangle splits naturally with the box.
@@ -1446,10 +1448,10 @@ function spawnWarningBreakPieces(
       y: worldY,
       vx:
         reboundSign * (baseSpeed * (0.45 + ((i * 29) % 7) * 0.08)) +
-        normX * 72,
-      vy: -135 + normY * 55 - (isTop ? 55 : 0),
+        normX * 48,
+      vy: -95 + normY * 26 - (isTop ? 26 : 0),
       angle: banner.angle,
-      rotVel: (isTop ? -1 : 1) * (3.6 + (i % 4) * 1.4) + reboundSign * 1.5,
+      rotVel: (isTop ? -1 : 1) * (1.85 + (i % 4) * 0.65) + reboundSign * 0.72,
       size: Math.max(pieceHalfW * 2, pieceHalfH * 2),
       halfW: pieceHalfW,
       halfH: pieceHalfH,
@@ -1507,7 +1509,7 @@ function stepWarningPiecesPhysics(
     const preSupport = resolveSupportSurface(piece.x, piece.y, ext.maxDy);
 
     if (!piece.grounded) {
-      piece.vy += 1160 * dt;
+      piece.vy += 760 * dt;
       piece.x += piece.vx * dt;
       piece.y += piece.vy * dt;
       piece.angle += piece.rotVel * dt;
@@ -1529,9 +1531,9 @@ function stepWarningPiecesPhysics(
 
       if (piece.vy >= 0 && piece.y >= postSupport.surfaceY - 0.5) {
         piece.y = postSupport.surfaceY;
-        if (piece.vy > 195) {
-          piece.vy = -piece.vy * 0.22;
-          piece.vx *= 0.55;
+        if (piece.vy > 280) {
+          piece.vy = -piece.vy * 0.14;
+          piece.vx *= 0.62;
           piece.rotVel *= 0.45;
         } else {
           piece.vy = 0;
@@ -1673,6 +1675,9 @@ function createWorldWarningEntity(
     cursorHitCooldown: 0,
     version: world.browser.warningBanner.version,
     pieces: [],
+    stuckToWall: null,
+    deliberatelyThrown: false,
+    pinnedEnemy: null,
   };
   world.warningEntities.push(entity);
   // Keep total world warning entities bounded by trimming oldest broken fragments first
@@ -1692,6 +1697,98 @@ function createWorldWarningEntity(
   return entity;
 }
 
+function releasePinnedEnemyFromTriangle(
+  world: DesktopWorld,
+  creatures: DrawnCreatureState[] | undefined,
+  banner: WarningBannerState
+): void {
+  const pinned = banner.pinnedEnemy;
+  if (!pinned) return;
+  if (pinned.kind === 'creature' && creatures) {
+    const c = creatures.find((item) => item.id === pinned.creatureId);
+    if (c && c.pinnedByTriangleId === banner.id) {
+      c.pinnedByTriangleId = null;
+      c.grounded = false;
+      c.standingSurface = null;
+      c.attackCooldown = Math.max(c.attackCooldown, 0.75);
+      c.hitFlash = Math.max(c.hitFlash, 0.55);
+      for (const pt of c.points) {
+        pt.prevX = pt.x;
+        pt.prevY = pt.y;
+      }
+    }
+  } else if (pinned.kind === 'virus') {
+    if (world.virus.active && world.virus.pinnedByTriangleId === banner.id) {
+      world.virus.pinnedByTriangleId = null;
+      world.virus.grounded = false;
+      world.virus.vx = 0;
+      world.virus.vy = 0;
+      world.virus.glitchTimer = Math.max(world.virus.glitchTimer, 0.65);
+    }
+  }
+  banner.pinnedEnemy = null;
+}
+
+function syncPinnedEnemyToTriangle(
+  world: DesktopWorld,
+  creatures: DrawnCreatureState[] | undefined,
+  banner: WarningBannerState
+): void {
+  const pinned = banner.pinnedEnemy;
+  if (!pinned) return;
+
+  const floorY = world.height - world.taskbarHeight;
+  let anchorX = banner.x;
+  let anchorY = banner.y;
+  if (banner.stuckToWall === 'left') anchorX = banner.x + 12;
+  else if (banner.stuckToWall === 'right') anchorX = banner.x - 12;
+  else if (banner.stuckToWall === 'top') anchorY = banner.y + 18;
+  else if (banner.stuckToWall === 'bottom') anchorY = banner.y - 18;
+
+  if (pinned.kind === 'creature') {
+    const c = creatures?.find((item) => item.id === pinned.creatureId && item.status === 'active');
+    if (!c) {
+      banner.pinnedEnemy = null;
+      return;
+    }
+    c.pinnedByTriangleId = banner.id;
+    c.grounded = false;
+    c.standingSurface = null;
+    c.insideWindowId = null;
+    c.ledgeClimbTimer = 0;
+
+    const tx = clamp(anchorX, 22, Math.max(22, world.width - 22));
+    const ty = clamp(anchorY, 44, Math.max(44, floorY - 36));
+    const core = c.points[0];
+    if (core) {
+      const dx = tx - core.x;
+      const dy = ty - core.y;
+      for (const pt of c.points) {
+        pt.x += dx;
+        pt.y += dy;
+        pt.prevX = pt.x;
+        pt.prevY = pt.y;
+      }
+    }
+  } else if (pinned.kind === 'virus') {
+    if (!world.virus.active) {
+      banner.pinnedEnemy = null;
+      return;
+    }
+    world.virus.pinnedByTriangleId = banner.id;
+    world.virus.grounded = false;
+    world.virus.vx = 0;
+    world.virus.vy = 0;
+    world.virus.insideWindowId = null;
+    const vx = clamp(anchorX, 22, Math.max(22, world.width - 22));
+    const vyBottom = clamp(anchorY + 26, 46, Math.max(46, floorY - 4));
+    world.virus.x = vx;
+    world.virus.y = vyBottom;
+    world.virus.prevX = vx;
+    world.virus.prevY = vyBottom;
+  }
+}
+
 export function stepWarningBannerPhysics(
   world: DesktopWorld,
   actors: Stickman[],
@@ -1699,7 +1796,8 @@ export function stepWarningBannerPhysics(
   ctrl: BrushControlInput,
   isDockVisibleAndUnoccluded: boolean,
   dt: number,
-  cursor?: CursorEnemyState
+  cursor?: CursorEnemyState,
+  creatures?: DrawnCreatureState[]
 ): WarningBannerStepEvents {
   const events: WarningBannerStepEvents = {
     pickedUpBanner: false,
@@ -1777,129 +1875,242 @@ export function stepWarningBannerPhysics(
     }
   }
 
-  // Complete ongoing pull-and-lift animation for Warning Box
+  // Complete ongoing arm-reach / pull-and-lift animation for Warning Box or Triangle
   if (
     !activeStickman.hasWarningBanner &&
     activeStickman.warningPickupReach &&
     activeStickman.warningPickupReach.active
   ) {
     const reach = activeStickman.warningPickupReach;
-    const targetWorldBanner =
-      reach.source === 'world'
-        ? world.warningEntities.find(
-            (e) =>
-              e.id === reach.targetEntityId &&
-              e.status === 'thrown' &&
-              e.carriedPart === 'banner'
-          )
-        : undefined;
-    const dockAvailable =
-      reach.source === 'dock' &&
-      onContentPage &&
-      dock.status === 'docked' &&
-      reach.bannerVersion === dock.version;
-    const canFinish =
-      !activeStickman.hasBrush &&
-      activeStickman.hurtTimer <= 0 &&
-      !activeStickman.cursorGrabbed &&
-      !activeStickman.eliminated &&
-      !activeStickman.trappedInBin &&
-      (dockAvailable || Boolean(targetWorldBanner));
+    if (reach.part === 'triangle') {
+      const canBase =
+        !activeStickman.hasBrush &&
+        activeStickman.hurtTimer <= 0 &&
+        !activeStickman.cursorGrabbed &&
+        !activeStickman.eliminated &&
+        !activeStickman.trappedInBin;
 
-    if (!canFinish) {
-      activeStickman.warningPickupReach = null;
-    } else {
-      if (reach.source === 'dock') {
-        const maxEdgeOff = Math.max(0, dockW * 0.5 - 14);
-        const gripOff = clamp(reach.gripLocalX ?? 0, -maxEdgeOff, maxEdgeOff);
-        reach.targetX = dockCx + gripOff;
-        reach.targetY = dockCy;
-      } else if (targetWorldBanner) {
-        reach.targetX = clamp(
-          activeStickman.points.pelvis.x,
-          targetWorldBanner.x - targetWorldBanner.width * 0.35,
-          targetWorldBanner.x + targetWorldBanner.width * 0.35
-        );
-        reach.targetY = targetWorldBanner.y;
-      }
+      if (reach.extractFromBanner) {
+        const srcWorldBanner =
+          reach.source === 'world'
+            ? world.warningEntities.find(
+                (e) =>
+                  e.id === reach.targetEntityId &&
+                  e.status === 'thrown' &&
+                  e.carriedPart === 'banner' &&
+                  !e.triangleDetached
+              )
+            : undefined;
+        const dockTriAvailable =
+          reach.source === 'dock' &&
+          onContentPage &&
+          dock.status === 'docked' &&
+          !dock.triangleDetached &&
+          reach.bannerVersion === dock.version;
+        if (!canBase || (!dockTriAvailable && !srcWorldBanner)) {
+          activeStickman.warningPickupReach = null;
+        } else {
+          const srcRect: Rect = dockTriAvailable
+            ? warnR
+            : {
+                x: srcWorldBanner!.x - srcWorldBanner!.width * 0.5,
+                y: srcWorldBanner!.y - srcWorldBanner!.height * 0.5,
+                width: srcWorldBanner!.width,
+                height: srcWorldBanner!.height,
+              };
+          const triT = getWarningTriangleTarget(srcRect);
+          reach.targetX = triT.x;
+          reach.targetY = triT.y;
 
-      const grabRatio =
-        reach.source === 'world' ? WARNING_WORLD_PICKUP_GRAB_RATIO : WARNING_LIFT_START_RATIO;
-
-      if (!reach.picked && reach.source === 'dock') {
-        const pullBuild = clamp(reach.elapsed / (reach.duration * grabRatio), 0, 1);
-        const tugEnv = Math.sin(pullBuild * Math.PI * 0.85);
-        const dxStick = activeStickman.points.pelvis.x - reach.targetX;
-        const pullDir = Math.abs(dxStick) > 4 ? (dxStick >= 0 ? 1 : -1) : -activeStickman.facing;
-        const rattle = Math.sin(reach.elapsed * 52) * 1.1 * tugEnv;
-        dock.pullVisualX = pullDir * (2.6 * tugEnv) + rattle * 0.6;
-        dock.pullVisualY = -1.6 * tugEnv;
-        dock.pullVisualAngle = pullDir * 0.032 * tugEnv + rattle * 0.008;
-      }
-
-      if (!reach.picked && reach.elapsed >= reach.duration * grabRatio) {
-        reach.picked = true;
-        dock.pullVisualX = 0;
-        dock.pullVisualY = 0;
-        dock.pullVisualAngle = 0;
-        if (targetWorldBanner) {
-          targetWorldBanner.pullVisualX = 0;
-          targetWorldBanner.pullVisualY = 0;
-          targetWorldBanner.pullVisualAngle = 0;
+          if (!reach.picked && reach.elapsed >= reach.duration * WARNING_TRIANGLE_PICKUP_GRAB_RATIO) {
+            reach.picked = true;
+            reach.startBoxX = triT.x;
+            reach.startBoxY = triT.y;
+            if (dockTriAvailable) {
+              dock.triangleDetached = true;
+              dock.grabHoldTime = 0;
+              dock.grabHoldSource = null;
+            } else if (srcWorldBanner) {
+              srcWorldBanner.triangleDetached = true;
+              srcWorldBanner.grabHoldTime = 0;
+              srcWorldBanner.grabHoldSource = null;
+            }
+            const triEntity = createWorldWarningEntity(
+              world,
+              'triangle',
+              triT.x,
+              triT.y,
+              32,
+              30,
+              activeStickman,
+              false,
+              Boolean(ctrl.rawHeld)
+            );
+            activeStickman.hasWarningBanner = true;
+            activeStickman.carriedWarningId = triEntity.id;
+            activeStickman.warningThrowAiming = false;
+            events.pickedUpBanner = true;
+            events.impactX = triT.x;
+            events.impactY = triT.y;
+          }
         }
+      } else {
+        const targetTri = world.warningEntities.find(
+          (e) =>
+            e.id === reach.targetEntityId &&
+            e.status === 'thrown' &&
+            e.carriedPart === 'triangle'
+        );
+        if (!canBase || !targetTri) {
+          activeStickman.warningPickupReach = null;
+        } else {
+          reach.targetX = targetTri.x;
+          reach.targetY = targetTri.y;
+          if (!reach.picked && reach.elapsed >= reach.duration * WARNING_TRIANGLE_PICKUP_GRAB_RATIO) {
+            reach.picked = true;
+            reach.startBoxX = targetTri.x;
+            reach.startBoxY = targetTri.y;
+            releasePinnedEnemyFromTriangle(world, creatures, targetTri);
+            targetTri.stuckToWall = null;
+            targetTri.deliberatelyThrown = false;
+            targetTri.status = 'carried';
+            targetTri.carrierId = activeStickman.id;
+            targetTri.grounded = false;
+            targetTri.vx = 0;
+            targetTri.vy = 0;
+            targetTri.angle = 0;
+            targetTri.justPickedThisPress = Boolean(ctrl.rawHeld);
+            targetTri.throwArmed = false;
+            targetTri.throwHoldTime = 0;
+            targetTri.insideWindowId = activeStickman.insideWindowId;
+            activeStickman.hasWarningBanner = true;
+            activeStickman.carriedWarningId = targetTri.id;
+            activeStickman.warningThrowAiming = false;
+            events.pickedUpBanner = true;
+            events.impactX = targetTri.x;
+            events.impactY = targetTri.y;
+          }
+        }
+      }
+    } else {
+      const targetWorldBanner =
+        reach.source === 'world'
+          ? world.warningEntities.find(
+              (e) =>
+                e.id === reach.targetEntityId &&
+                e.status === 'thrown' &&
+                e.carriedPart === 'banner'
+            )
+          : undefined;
+      const dockAvailable =
+        reach.source === 'dock' &&
+        onContentPage &&
+        dock.status === 'docked' &&
+        reach.bannerVersion === dock.version;
+      const canFinish =
+        !activeStickman.hasBrush &&
+        activeStickman.hurtTimer <= 0 &&
+        !activeStickman.cursorGrabbed &&
+        !activeStickman.eliminated &&
+        !activeStickman.trappedInBin &&
+        (dockAvailable || Boolean(targetWorldBanner));
+
+      if (!canFinish) {
+        activeStickman.warningPickupReach = null;
+      } else {
         if (reach.source === 'dock') {
-          reach.startBoxX = dockCx;
-          reach.startBoxY = dockCy;
-          const entity = createWorldWarningEntity(
-            world,
-            'banner',
-            dockCx,
-            dockCy,
-            dockW,
-            dockH,
-            activeStickman,
-            dock.triangleDetached,
-            Boolean(ctrl.rawHeld)
-          );
-          dock.status = 'detached';
-          dock.grabHoldTime = 0;
-          dock.grabHoldSource = null;
-          dock.grabHoldPart = null;
-          activeStickman.hasWarningBanner = true;
-          activeStickman.carriedWarningId = entity.id;
-          activeStickman.warningThrowAiming = false;
-          events.pickedUpBanner = true;
-          events.impactX = dockCx;
-          events.impactY = dockCy;
+          const maxEdgeOff = Math.max(0, dockW * 0.5 - 14);
+          const gripOff = clamp(reach.gripLocalX ?? 0, -maxEdgeOff, maxEdgeOff);
+          reach.targetX = dockCx + gripOff;
+          reach.targetY = dockCy;
         } else if (targetWorldBanner) {
-          reach.startBoxX = targetWorldBanner.x;
-          reach.startBoxY = targetWorldBanner.y;
-          targetWorldBanner.status = 'carried';
-          targetWorldBanner.carrierId = activeStickman.id;
-          targetWorldBanner.grounded = false;
-          targetWorldBanner.vx = 0;
-          targetWorldBanner.vy = 0;
-          targetWorldBanner.angle = 0;
-          targetWorldBanner.pieces = [];
-          targetWorldBanner.justPickedThisPress = Boolean(ctrl.rawHeld);
-          targetWorldBanner.grabHoldTime = 0;
-          targetWorldBanner.grabHoldSource = null;
-          targetWorldBanner.grabHoldPart = null;
-          targetWorldBanner.throwArmed = false;
-          targetWorldBanner.throwHoldTime = 0;
-          targetWorldBanner.insideWindowId = activeStickman.insideWindowId;
-          activeStickman.hasWarningBanner = true;
-          activeStickman.carriedWarningId = targetWorldBanner.id;
-          activeStickman.warningThrowAiming = false;
-          events.pickedUpBanner = true;
-          events.impactX = targetWorldBanner.x;
-          events.impactY = targetWorldBanner.y;
+          reach.targetX = clamp(
+            activeStickman.points.pelvis.x,
+            targetWorldBanner.x - targetWorldBanner.width * 0.35,
+            targetWorldBanner.x + targetWorldBanner.width * 0.35
+          );
+          reach.targetY = targetWorldBanner.y;
+        }
+
+        const grabRatio =
+          reach.source === 'world' ? WARNING_WORLD_PICKUP_GRAB_RATIO : WARNING_LIFT_START_RATIO;
+
+        if (!reach.picked && reach.source === 'dock') {
+          const pullBuild = clamp(reach.elapsed / (reach.duration * grabRatio), 0, 1);
+          const tugEnv = Math.sin(pullBuild * Math.PI * 0.85);
+          const dxStick = activeStickman.points.pelvis.x - reach.targetX;
+          const pullDir = Math.abs(dxStick) > 4 ? (dxStick >= 0 ? 1 : -1) : -activeStickman.facing;
+          const rattle = Math.sin(reach.elapsed * 52) * 1.1 * tugEnv;
+          dock.pullVisualX = pullDir * (2.6 * tugEnv) + rattle * 0.6;
+          dock.pullVisualY = -1.6 * tugEnv;
+          dock.pullVisualAngle = pullDir * 0.032 * tugEnv + rattle * 0.008;
+        }
+
+        if (!reach.picked && reach.elapsed >= reach.duration * grabRatio) {
+          reach.picked = true;
+          dock.pullVisualX = 0;
+          dock.pullVisualY = 0;
+          dock.pullVisualAngle = 0;
+          if (targetWorldBanner) {
+            targetWorldBanner.pullVisualX = 0;
+            targetWorldBanner.pullVisualY = 0;
+            targetWorldBanner.pullVisualAngle = 0;
+          }
+          if (reach.source === 'dock') {
+            reach.startBoxX = dockCx;
+            reach.startBoxY = dockCy;
+            const entity = createWorldWarningEntity(
+              world,
+              'banner',
+              dockCx,
+              dockCy,
+              dockW,
+              dockH,
+              activeStickman,
+              dock.triangleDetached,
+              Boolean(ctrl.rawHeld)
+            );
+            dock.status = 'detached';
+            dock.grabHoldTime = 0;
+            dock.grabHoldSource = null;
+            dock.grabHoldPart = null;
+            activeStickman.hasWarningBanner = true;
+            activeStickman.carriedWarningId = entity.id;
+            activeStickman.warningThrowAiming = false;
+            events.pickedUpBanner = true;
+            events.impactX = dockCx;
+            events.impactY = dockCy;
+          } else if (targetWorldBanner) {
+            reach.startBoxX = targetWorldBanner.x;
+            reach.startBoxY = targetWorldBanner.y;
+            targetWorldBanner.status = 'carried';
+            targetWorldBanner.carrierId = activeStickman.id;
+            targetWorldBanner.grounded = false;
+            targetWorldBanner.deliberatelyThrown = false;
+            targetWorldBanner.vx = 0;
+            targetWorldBanner.vy = 0;
+            targetWorldBanner.angle = 0;
+            targetWorldBanner.pieces = [];
+            targetWorldBanner.justPickedThisPress = Boolean(ctrl.rawHeld);
+            targetWorldBanner.grabHoldTime = 0;
+            targetWorldBanner.grabHoldSource = null;
+            targetWorldBanner.grabHoldPart = null;
+            targetWorldBanner.throwArmed = false;
+            targetWorldBanner.throwHoldTime = 0;
+            targetWorldBanner.insideWindowId = activeStickman.insideWindowId;
+            activeStickman.hasWarningBanner = true;
+            activeStickman.carriedWarningId = targetWorldBanner.id;
+            activeStickman.warningThrowAiming = false;
+            events.pickedUpBanner = true;
+            events.impactX = targetWorldBanner.x;
+            events.impactY = targetWorldBanner.y;
+          }
         }
       }
     }
   }
 
-  // Check if activeStickman is free to start grabbing a triangle/world banner (direct) or docked browser warning box (first extraction hold -> pull -> edge-to-hand lift)
+  // Check if activeStickman is free to start grabbing a triangle/world banner (with arm-reach) or docked browser warning box (hold -> pull -> edge-to-hand lift)
   const stickmanCanGrab =
     !activeStickman.hasBrush &&
     !activeStickman.hasWarningBanner &&
@@ -1921,11 +2132,11 @@ export function stepWarningBannerPhysics(
   let grabbedThisFrame = false;
 
   if (stickmanCanGrab && ctrl.pressed) {
-    // 1. Direct grab on any loose world triangle entity
+    // 1. Hand-reach grab on any loose/wall-stuck/airborne world triangle entity
     for (let i = world.warningEntities.length - 1; i >= 0; i--) {
       const entity = world.warningEntities[i];
       if (entity.status !== 'thrown' || entity.carriedPart !== 'triangle') continue;
-      if (entity.flightTime < 0.14) continue;
+      if (entity.flightTime < 0.14 && !entity.stuckToWall) continue;
       if (
         entity.insideWindowId &&
         activeStickman.insideWindowId !== entity.insideWindowId &&
@@ -1939,33 +2150,33 @@ export function stepWarningBannerPhysics(
         width: entity.width,
         height: entity.height,
       };
-      if (minStickmanDistToRect(activeStickman, triRect) <= 46) {
-        activeStickman.facing = entity.x >= activeStickman.points.pelvis.x ? 1 : -1;
-        activeStickman.hasWarningBanner = true;
-        activeStickman.carriedWarningId = entity.id;
-        activeStickman.warningThrowAiming = false;
-        entity.status = 'carried';
-        entity.carrierId = activeStickman.id;
-        entity.grounded = false;
-        entity.vx = 0;
-        entity.vy = 0;
-        entity.angle = 0;
-        entity.justPickedThisPress = Boolean(ctrl.rawHeld);
-        entity.throwArmed = false;
-        entity.throwHoldTime = 0;
-        entity.insideWindowId = activeStickman.insideWindowId;
-        entity.x = activeStickman.points.head.x + activeStickman.facing * 2;
-        entity.y = activeStickman.points.head.y - entity.height * 0.5 - 4;
-        lockHandsToCarriedWarningBanner(activeStickman, entity);
-        events.pickedUpBanner = true;
-        events.impactX = entity.x;
-        events.impactY = entity.y;
+      if (minStickmanDistToRect(activeStickman, triRect) <= 52) {
+        const reachDir =
+          Math.abs(entity.x - activeStickman.points.pelvis.x) > 3
+            ? entity.x >= activeStickman.points.pelvis.x
+              ? 1
+              : -1
+            : activeStickman.facing;
+        activeStickman.facing = reachDir;
+        activeStickman.warningPickupReach = {
+          active: true,
+          source: 'world',
+          part: 'triangle',
+          side: reachDir === 1 ? 'right' : 'left',
+          targetX: entity.x,
+          targetY: entity.y,
+          elapsed: 0,
+          duration: WARNING_TRIANGLE_PICKUP_DURATION_SEC,
+          picked: false,
+          bannerVersion: dock.version,
+          targetEntityId: entity.id,
+        };
         grabbedThisFrame = true;
         break;
       }
     }
 
-    // 2. Direct grab on attached triangle of a grounded world warning box
+    // 2. Hand-reach grab on attached triangle of a grounded world warning box
     if (!grabbedThisFrame) {
       for (let i = world.warningEntities.length - 1; i >= 0; i--) {
         const entity = world.warningEntities[i];
@@ -1995,69 +2206,55 @@ export function stepWarningBannerPhysics(
           activeStickman.points.pelvis.x <= triT.zoneRightX &&
           minStickmanDistToRect(activeStickman, worldRect) <= 44
         ) {
-          entity.triangleDetached = true;
-          entity.grabHoldTime = 0;
-          entity.grabHoldSource = null;
-          activeStickman.facing = triT.x >= activeStickman.points.pelvis.x ? 1 : -1;
-          const triEntity = createWorldWarningEntity(
-            world,
-            'triangle',
-            activeStickman.points.head.x + activeStickman.facing * 2,
-            activeStickman.points.head.y - 19,
-            32,
-            30,
-            activeStickman,
-            false,
-            Boolean(ctrl.rawHeld)
-          );
-          activeStickman.hasWarningBanner = true;
-          activeStickman.carriedWarningId = triEntity.id;
-          activeStickman.warningThrowAiming = false;
-          lockHandsToCarriedWarningBanner(activeStickman, triEntity);
-          events.pickedUpBanner = true;
-          events.impactX = triT.x;
-          events.impactY = triT.y;
+          const reachDir = triT.x >= activeStickman.points.pelvis.x ? 1 : -1;
+          activeStickman.facing = reachDir;
+          activeStickman.warningPickupReach = {
+            active: true,
+            source: 'world',
+            part: 'triangle',
+            extractFromBanner: true,
+            side: reachDir === 1 ? 'right' : 'left',
+            targetX: triT.x,
+            targetY: triT.y,
+            elapsed: 0,
+            duration: WARNING_TRIANGLE_PICKUP_DURATION_SEC,
+            picked: false,
+            bannerVersion: dock.version,
+            targetEntityId: entity.id,
+          };
           grabbedThisFrame = true;
           break;
         }
       }
     }
 
-    // 3. Direct grab on attached triangle of the docked Browser warning box
+    // 3. Hand-reach grab on attached triangle of the docked Browser warning box
     if (!grabbedThisFrame && dockReady && !dock.triangleDetached) {
       const triT = getWarningTriangleTarget(warnR);
       if (
         activeStickman.points.pelvis.x <= triT.zoneRightX &&
         minStickmanDistToRect(activeStickman, warnR) <= 44
       ) {
-        dock.triangleDetached = true;
-        dock.grabHoldTime = 0;
-        dock.grabHoldSource = null;
-        activeStickman.facing = triT.x >= activeStickman.points.pelvis.x ? 1 : -1;
-        const triEntity = createWorldWarningEntity(
-          world,
-          'triangle',
-          activeStickman.points.head.x + activeStickman.facing * 2,
-          activeStickman.points.head.y - 19,
-          32,
-          30,
-          activeStickman,
-          false,
-          Boolean(ctrl.rawHeld)
-        );
-        activeStickman.hasWarningBanner = true;
-        activeStickman.carriedWarningId = triEntity.id;
-        activeStickman.warningThrowAiming = false;
-        lockHandsToCarriedWarningBanner(activeStickman, triEntity);
-        events.pickedUpBanner = true;
-        events.impactX = triT.x;
-        events.impactY = triT.y;
+        const reachDir = triT.x >= activeStickman.points.pelvis.x ? 1 : -1;
+        activeStickman.facing = reachDir;
+        activeStickman.warningPickupReach = {
+          active: true,
+          source: 'dock',
+          part: 'triangle',
+          extractFromBanner: true,
+          side: reachDir === 1 ? 'right' : 'left',
+          targetX: triT.x,
+          targetY: triT.y,
+          elapsed: 0,
+          duration: WARNING_TRIANGLE_PICKUP_DURATION_SEC,
+          picked: false,
+          bannerVersion: dock.version,
+        };
         grabbedThisFrame = true;
       }
     }
-    // 4. Subsequent pickup of a loose/grounded world warning box:
-    //    - Grounded: crouch-to-pick-up animation off the floor
-    //    - Mid-air: immediate catch into carry
+
+    // 4. Subsequent pickup of a loose/grounded/mid-air world warning box via arm-reach (crouch when grounded)
     if (!grabbedThisFrame) {
       for (let i = world.warningEntities.length - 1; i >= 0; i--) {
         const entity = world.warningEntities[i];
@@ -2080,58 +2277,32 @@ export function stepWarningBannerPhysics(
           if (Math.abs(entity.x - activeStickman.points.pelvis.x) > 4) {
             activeStickman.facing = entity.x >= activeStickman.points.pelvis.x ? 1 : -1;
           }
-          if (entity.grounded && activeStickman.grounded) {
-            const targetX = clamp(
-              activeStickman.points.pelvis.x,
-              entity.x - entity.width * 0.35,
-              entity.x + entity.width * 0.35
-            );
-            const side: 'left' | 'right' =
-              Math.abs(targetX - activeStickman.points.pelvis.x) > 4
-                ? targetX >= activeStickman.points.pelvis.x
-                  ? 'right'
-                  : 'left'
-                : activeStickman.facing === 1
-                  ? 'right'
-                  : 'left';
-            activeStickman.warningPickupReach = {
-              active: true,
-              source: 'world',
-              part: 'banner',
-              side,
-              targetX,
-              targetY: entity.y,
-              elapsed: 0,
-              duration: WARNING_WORLD_PICKUP_DURATION_SEC,
-              picked: false,
-              bannerVersion: dock.version,
-              targetEntityId: entity.id,
-            };
-          } else {
-            activeStickman.hasWarningBanner = true;
-            activeStickman.carriedWarningId = entity.id;
-            activeStickman.warningThrowAiming = false;
-            entity.status = 'carried';
-            entity.carrierId = activeStickman.id;
-            entity.grounded = false;
-            entity.vx = 0;
-            entity.vy = 0;
-            entity.angle = 0;
-            entity.pieces = [];
-            entity.justPickedThisPress = Boolean(ctrl.rawHeld);
-            entity.grabHoldTime = 0;
-            entity.grabHoldSource = null;
-            entity.grabHoldPart = null;
-            entity.throwArmed = false;
-            entity.throwHoldTime = 0;
-            entity.insideWindowId = activeStickman.insideWindowId;
-            entity.x = activeStickman.points.head.x + activeStickman.facing * 3;
-            entity.y = activeStickman.points.head.y - entity.height * 0.5 - 5;
-            lockHandsToCarriedWarningBanner(activeStickman, entity);
-            events.pickedUpBanner = true;
-            events.impactX = entity.x;
-            events.impactY = entity.y;
-          }
+          const targetX = clamp(
+            activeStickman.points.pelvis.x,
+            entity.x - entity.width * 0.35,
+            entity.x + entity.width * 0.35
+          );
+          const side: 'left' | 'right' =
+            Math.abs(targetX - activeStickman.points.pelvis.x) > 4
+              ? targetX >= activeStickman.points.pelvis.x
+                ? 'right'
+                : 'left'
+              : activeStickman.facing === 1
+                ? 'right'
+                : 'left';
+          activeStickman.warningPickupReach = {
+            active: true,
+            source: 'world',
+            part: 'banner',
+            side,
+            targetX,
+            targetY: entity.y,
+            elapsed: 0,
+            duration: entity.grounded ? WARNING_WORLD_PICKUP_DURATION_SEC : 0.18,
+            picked: false,
+            bannerVersion: dock.version,
+            targetEntityId: entity.id,
+          };
           grabbedThisFrame = true;
           break;
         }
@@ -2221,11 +2392,15 @@ export function stepWarningBannerPhysics(
           carrier.warningThrowAiming = false;
         }
         banner.status = 'thrown';
+        banner.deliberatelyThrown = false;
         banner.carrierId = null;
         banner.grounded = false;
         banner.flightTime = 0;
-        banner.vx = (carrier?.facing ?? 1) * 140;
-        banner.vy = -100;
+        banner.insideWindowId = null;
+        banner.stuckToWall = null;
+        banner.pinnedEnemy = null;
+        banner.vx = (carrier?.facing ?? 1) * 95;
+        banner.vy = -60;
         banner.throwDirX = carrier?.facing ?? 1;
         banner.throwDirY = 0;
         banner.justPickedThisPress = false;
@@ -2239,6 +2414,17 @@ export function stepWarningBannerPhysics(
 
       let edgeLiftTilt = 0;
       const reach = carrier.warningPickupReach;
+      let swingOffsetX = 0;
+      let swingOffsetY = 0;
+      let swingAngle = 0;
+      if (carrier.attackTimer > 0 && !carrier.warningThrowAiming) {
+        const ap = 1 - clamp(carrier.attackTimer / 0.26, 0, 1);
+        const arc = Math.sin(clamp((ap - 0.1) / 0.78, 0, 1) * Math.PI);
+        swingOffsetX = carrier.facing * (arc * 22);
+        swingOffsetY = arc * 15;
+        swingAngle = carrier.facing * arc * 0.55;
+      }
+
       if (
         reach &&
         reach.active &&
@@ -2247,7 +2433,7 @@ export function stepWarningBannerPhysics(
         reach.startBoxY != null
       ) {
         const p = clamp(reach.elapsed / reach.duration, 0, 1);
-        if (reach.source === 'dock') {
+        if (reach.source === 'dock' && reach.part !== 'triangle') {
           const liftT = clamp(
             (p - WARNING_LIFT_START_RATIO) / (1 - WARNING_LIFT_START_RATIO),
             0,
@@ -2267,27 +2453,30 @@ export function stepWarningBannerPhysics(
             (1 - adjustCenter) *
             Math.min(1, liftT * 3);
         } else {
-          const liftT = clamp(
-            (p - WARNING_WORLD_PICKUP_GRAB_RATIO) / (1 - WARNING_WORLD_PICKUP_GRAB_RATIO),
-            0,
-            1
-          );
+          const grabR =
+            reach.part === 'triangle'
+              ? WARNING_TRIANGLE_PICKUP_GRAB_RATIO
+              : WARNING_WORLD_PICKUP_GRAB_RATIO;
+          const liftT = clamp((p - grabR) / Math.max(0.01, 1 - grabR), 0, 1);
           const easeLift = liftT * liftT * (3 - 2 * liftT);
           banner.x = reach.startBoxX + (targetX - reach.startBoxX) * easeLift;
           banner.y = reach.startBoxY + (targetY - reach.startBoxY) * easeLift;
         }
       } else {
-        banner.x = targetX;
-        banner.y = targetY;
+        banner.x = targetX + swingOffsetX;
+        banner.y = targetY + swingOffsetY;
       }
 
       banner.vx = 0;
       banner.vy = 0;
       const pelvisVx = carrier.points.pelvis.x - carrier.points.pelvis.prevX;
-      const targetCarryAngle = carrier.warningThrowAiming
-        ? (carrier.warningThrowAimX ?? carrier.facing) * -0.14
-        : clamp(pelvisVx * 0.018, -0.08, 0.08) + edgeLiftTilt;
-      banner.angle += (targetCarryAngle - banner.angle) * Math.min(1, dt * 16);
+      const targetCarryAngle =
+        carrier.attackTimer > 0 && !carrier.warningThrowAiming
+          ? swingAngle
+          : carrier.warningThrowAiming
+            ? (carrier.warningThrowAimX ?? carrier.facing) * -0.14
+            : clamp(pelvisVx * 0.018, -0.08, 0.08) + edgeLiftTilt;
+      banner.angle += (targetCarryAngle - banner.angle) * Math.min(1, dt * (carrier.attackTimer > 0 ? 28 : 16));
       banner.insideWindowId = carrier.insideWindowId;
       clampWarningBannerToViewport(banner, world.width, world.height, world.taskbarHeight);
       lockHandsToCarriedWarningBanner(carrier, banner);
@@ -2331,11 +2520,11 @@ export function stepWarningBannerPhysics(
           }
         } else if (banner.throwArmed && !holdingThrow) {
           const aimed = banner.throwHoldTime >= 0.16;
-          let dirX: number = carrier.facing * 0.94;
-          let dirY = -0.34;
+          let dirX: number = carrier.facing * 0.96;
+          let dirY = isTriangle ? -0.18 : -0.25;
           if (aimed) {
             const ax = carrier.warningThrowAimX ?? carrier.facing;
-            const ay = carrier.warningThrowAimY ?? -0.25;
+            const ay = carrier.warningThrowAimY ?? -0.22;
             const mag = Math.hypot(ax, ay) || 1;
             dirX = ax / mag;
             dirY = ay / mag;
@@ -2345,15 +2534,19 @@ export function stepWarningBannerPhysics(
             dirY /= mag;
           }
 
-          const speed = isTriangle ? (aimed ? 760 : 660) : aimed ? 730 : 630;
+          const speed = isTriangle ? (aimed ? 1480 : 1280) : aimed ? 1360 : 780;
           banner.vx = dirX * speed;
           banner.vy = dirY * speed;
           banner.throwDirX = dirX;
           banner.throwDirY = dirY;
-          banner.angle = dirX * 0.18;
+          banner.angle = isTriangle ? Math.atan2(banner.vy, banner.vx) + Math.PI * 0.5 : dirX * 0.18;
           banner.grounded = false;
           banner.flightTime = 0;
-          banner.insideWindowId = carrier.insideWindowId;
+          // While thrown/airborne, ignore ALL open window boundaries (desktop layer, screen-edge-only collisions)
+          banner.insideWindowId = null;
+          banner.stuckToWall = null;
+          banner.pinnedEnemy = null;
+          banner.deliberatelyThrown = true;
           banner.status = 'thrown';
           banner.carrierId = null;
           banner.throwArmed = false;
@@ -2380,46 +2573,53 @@ export function stepWarningBannerPhysics(
 
     if (banner.status === 'thrown') {
       banner.flightTime += dt;
+      banner.insideWindowId = null;
+
+      // Firmly embedded in a screen edge/wall until picked back up by the player
+      if (banner.stuckToWall) {
+        banner.vx = 0;
+        banner.vy = 0;
+        banner.grounded = false;
+        syncPinnedEnemyToTriangle(world, creatures, banner);
+        continue;
+      }
 
       const halfW = banner.width * 0.5;
       const halfH = banner.height * 0.5;
       const floorY = world.height - world.taskbarHeight;
       const groundCenterY = floorY - halfH;
 
-      // Determine horizontal support platforms (open window top or desktop floor)
-      let supportSurfaceY = groundCenterY;
-      let supportInsideWindow: typeof banner.insideWindowId = null;
-      for (let i = world.windowOrder.length - 1; i >= 0; i--) {
-        const appId = world.windowOrder[i];
-        const app = world.apps.find((a) => a.id === appId);
-        if (!app || app.status !== 'open' || app.animProgress < 0.75) continue;
-        const r = app.currentRect;
-        if (banner.x >= r.x + 8 && banner.x <= r.x + r.width - 8) {
-          const topSupportY = r.y - halfH;
-          const innerSupportY = r.y + r.height - 4 - halfH;
-          if (banner.y <= topSupportY + 12 && topSupportY < supportSurfaceY) {
-            supportSurfaceY = topSupportY;
-            supportInsideWindow = null;
-          } else if (
-            banner.y > r.y + 18 &&
-            banner.y <= innerSupportY + 12 &&
-            innerSupportY < supportSurfaceY
-          ) {
-            supportSurfaceY = innerSupportY;
-            supportInsideWindow = app.id;
-          }
-        }
-      }
+      // Ignore ALL open window boundaries while thrown: collide strictly with outer screen edges & taskbar top
+      const supportSurfaceY = groundCenterY;
+
+      const isDeliberate =
+        banner.deliberatelyThrown === true ||
+        (banner.deliberatelyThrown === undefined &&
+          (Math.hypot(banner.throwDirX, banner.throwDirY) > 0.1 ||
+            Math.hypot(banner.vx, banner.vy) >= 700));
 
       if (!banner.grounded) {
-        const prevX = banner.x;
-        banner.vy += 980 * dt;
+        const baseGrav = banner.carriedPart === 'triangle' && isDeliberate ? 210 : 1050;
+        const grav =
+          banner.carriedPart === 'triangle' && isDeliberate && banner.pinnedEnemy
+            ? baseGrav * 0.25
+            : baseGrav;
+        banner.vy += grav * dt;
         banner.x += banner.vx * dt;
         banner.y += banner.vy * dt;
-        banner.angle = clamp(banner.angle + (banner.vx >= 0 ? 1 : -1) * 3.2 * dt, -0.42, 0.42);
+        const flightSpeed = Math.hypot(banner.vx, banner.vy);
+        if (banner.carriedPart === 'triangle') {
+          if (isDeliberate && flightSpeed > 45) {
+            banner.angle = Math.atan2(banner.vy, banner.vx) + Math.PI * 0.5;
+          } else if (!isDeliberate) {
+            banner.angle = clamp(banner.angle + (banner.vx >= 0 ? 1 : -1) * 4.2 * dt, -0.65, 0.65);
+          }
+        } else {
+          banner.angle = clamp(banner.angle + (banner.vx >= 0 ? 1 : -1) * 3.2 * dt, -0.42, 0.42);
+        }
 
-        // Check collision with Cursor while flying -> knock Cursor in exact throw direction
-        if (cursor && banner.cursorHitCooldown <= 0) {
+        // Check collision with Cursor while flying -> knock Cursor in exact throw direction (only on deliberate throws)
+        if (cursor && isDeliberate && banner.cursorHitCooldown <= 0) {
           const dxC =
             cursor.x < banner.x - halfW
               ? banner.x - halfW - cursor.x
@@ -2436,12 +2636,12 @@ export function stepWarningBannerPhysics(
             const velMag = Math.hypot(banner.vx, banner.vy);
             const dirX = velMag > 20 ? banner.vx / velMag : banner.throwDirX || 1;
             const dirY = velMag > 20 ? banner.vy / velMag : banner.throwDirY || 0;
-            const knockSpeed = banner.carriedPart === 'triangle' ? 480 : 620;
+            const knockSpeed = banner.carriedPart === 'triangle' ? 540 : 680;
             cursor.vx = dirX * knockSpeed;
             cursor.vy = dirY * knockSpeed;
             cursor.x = clamp(cursor.x + dirX * 14, 16, world.width - 16);
             cursor.y = clamp(cursor.y + dirY * 14, 32, floorY - 30);
-            cursor.stunTimer = Math.max(cursor.stunTimer, banner.carriedPart === 'triangle' ? 0.42 : 0.58);
+            cursor.stunTimer = Math.max(cursor.stunTimer, banner.carriedPart === 'triangle' ? 0.44 : 0.62);
             if (
               cursor.mode === 'grabCarry' ||
               cursor.mode === 'binGrabCarry' ||
@@ -2458,63 +2658,152 @@ export function stepWarningBannerPhysics(
           }
         }
 
-        // Check wall impacts (screen edges OR open window side walls)
-        let hitWallNormalX = 0;
-        const impactVx = banner.vx;
-        const speedMag = Math.hypot(banner.vx, banner.vy);
-        if (Math.abs(banner.vx) >= 110 || speedMag >= 145) {
-          if (banner.x - halfW <= 9 && banner.vx < 0) {
-            hitWallNormalX = 1;
-            banner.x = halfW + 9;
-          } else if (banner.x + halfW >= world.width - 9 && banner.vx > 0) {
-            hitWallNormalX = -1;
-            banner.x = world.width - halfW - 9;
-          } else {
-            for (let i = world.windowOrder.length - 1; i >= 0; i--) {
-              const appId = world.windowOrder[i];
-              const app = world.apps.find((a) => a.id === appId);
-              if (!app || app.status !== 'open' || app.animProgress < 0.75) continue;
-              const r = app.currentRect;
-              const overlapsY = banner.y + halfH > r.y + 8 && banner.y - halfH < r.y + r.height - 6;
-              if (!overlapsY) continue;
-              if (banner.insideWindowId === app.id) {
-                if (banner.x - halfW <= r.x + 4 && banner.vx < 0) {
-                  hitWallNormalX = 1;
-                  banner.x = r.x + 4 + halfW;
-                  break;
+        // Triangle impales & carries active enemies ONLY when deliberately thrown
+        if (banner.carriedPart === 'triangle' && isDeliberate && !banner.pinnedEnemy && flightSpeed >= 120) {
+          let impaled = false;
+          if (creatures) {
+            for (const c of creatures) {
+              if (c.status !== 'active' || c.pinnedByTriangleId != null) continue;
+              const hitPt = c.points.some(
+                (pt, idx) => c.drawnPointMask[idx] && Math.hypot(pt.x - banner.x, pt.y - banner.y) <= 26
+              );
+              if (hitPt) {
+                banner.pinnedEnemy = { kind: 'creature', creatureId: c.id };
+                c.pinnedByTriangleId = banner.id;
+                c.hitFlash = 1;
+                c.grounded = false;
+                c.standingSurface = null;
+                c.insideWindowId = null;
+                c.ledgeClimbTimer = 0;
+                if (flightSpeed < 1050) {
+                  const nx = banner.vx / flightSpeed;
+                  const ny = banner.vy / flightSpeed;
+                  banner.vx = nx * 1050;
+                  banner.vy = ny * 1050;
                 }
-                if (banner.x + halfW >= r.x + r.width - 4 && banner.vx > 0) {
-                  hitWallNormalX = -1;
-                  banner.x = r.x + r.width - 4 - halfW;
-                  break;
-                }
-              } else {
-                if (banner.vx > 0 && prevX + halfW <= r.x + 8 && banner.x + halfW >= r.x) {
-                  hitWallNormalX = -1;
-                  banner.x = r.x - halfW;
-                  break;
-                }
-                if (
-                  banner.vx < 0 &&
-                  prevX - halfW >= r.x + r.width - 8 &&
-                  banner.x - halfW <= r.x + r.width
-                ) {
-                  hitWallNormalX = 1;
-                  banner.x = r.x + r.width + halfW;
-                  break;
-                }
+                events.hitCursor = true;
+                events.impactX = banner.x;
+                events.impactY = banner.y;
+                impaled = true;
+                break;
               }
+            }
+          }
+          if (!impaled && world.virus.active && world.virus.pinnedByTriangleId == null) {
+            const vCoreX = world.virus.x;
+            const vCoreY = world.virus.y - 24;
+            if (Math.hypot(banner.x - vCoreX, banner.y - vCoreY) <= 30) {
+              banner.pinnedEnemy = { kind: 'virus' };
+              world.virus.pinnedByTriangleId = banner.id;
+              world.virus.hitFlash = 1;
+              world.virus.glitchTimer = 0.45;
+              world.virus.grounded = false;
+              if (flightSpeed < 1050) {
+                const nx = banner.vx / flightSpeed;
+                const ny = banner.vy / flightSpeed;
+                banner.vx = nx * 1050;
+                banner.vy = ny * 1050;
+              }
+              events.hitCursor = true;
+              events.impactX = banner.x;
+              events.impactY = banner.y;
             }
           }
         }
 
-        if (hitWallNormalX !== 0) {
-          if (banner.carriedPart === 'triangle') {
-            // Standalone triangle is UNBREAKABLE: rebound cleanly off walls
-            banner.vx = hitWallNormalX * Math.max(115, Math.abs(impactVx) * 0.52);
-            banner.vy = Math.min(banner.vy * 0.72, -65);
-            banner.angle = -hitWallNormalX * 0.25;
+        if (banner.pinnedEnemy) {
+          syncPinnedEnemyToTriangle(world, creatures, banner);
+        }
+
+        // Check OUTER screen-edge collisions ONLY (left, right, top ceiling, taskbar top)
+        const impactVx = banner.vx;
+        const speedMag = Math.hypot(banner.vx, banner.vy);
+        if (banner.carriedPart === 'triangle') {
+          if (isDeliberate) {
+            if (banner.x - halfW <= 8 && banner.vx < 0) {
+              banner.x = halfW + 4;
+              banner.vx = 0;
+              banner.vy = 0;
+              banner.angle = -Math.PI * 0.5;
+              banner.stuckToWall = 'left';
+              banner.grounded = false;
+              syncPinnedEnemyToTriangle(world, creatures, banner);
+              continue;
+            }
+            if (banner.x + halfW >= world.width - 8 && banner.vx > 0) {
+              banner.x = world.width - halfW - 4;
+              banner.vx = 0;
+              banner.vy = 0;
+              banner.angle = Math.PI * 0.5;
+              banner.stuckToWall = 'right';
+              banner.grounded = false;
+              syncPinnedEnemyToTriangle(world, creatures, banner);
+              continue;
+            }
+            if (banner.y - halfH <= 8 && banner.vy < 0) {
+              banner.y = halfH + 4;
+              banner.vx = 0;
+              banner.vy = 0;
+              banner.angle = 0;
+              banner.stuckToWall = 'top';
+              banner.grounded = false;
+              syncPinnedEnemyToTriangle(world, creatures, banner);
+              continue;
+            }
+            if (banner.vy >= 0 && banner.y >= supportSurfaceY - 0.5) {
+              banner.y = supportSurfaceY;
+              if (banner.pinnedEnemy || banner.vy >= 240) {
+                banner.vx = 0;
+                banner.vy = 0;
+                banner.angle = Math.PI;
+                banner.stuckToWall = 'bottom';
+                banner.grounded = false;
+                syncPinnedEnemyToTriangle(world, creatures, banner);
+              } else {
+                banner.vy = 0;
+                banner.vx *= 0.34;
+                banner.grounded = true;
+                banner.angle = 0;
+              }
+              continue;
+            }
           } else {
+            // Forced drop from mouse grab/damage: normal falling object, bounces softly without wall-stick or pinning
+            if (banner.x - halfW <= 8 && banner.vx < 0) {
+              banner.x = halfW + 8;
+              banner.vx = Math.abs(banner.vx) * 0.35;
+            } else if (banner.x + halfW >= world.width - 8 && banner.vx > 0) {
+              banner.x = world.width - halfW - 8;
+              banner.vx = -Math.abs(banner.vx) * 0.35;
+            }
+            if (banner.y - halfH <= 8 && banner.vy < 0) {
+              banner.y = halfH + 8;
+              banner.vy = Math.abs(banner.vy) * 0.35;
+            }
+            if (banner.vy >= 0 && banner.y >= supportSurfaceY - 0.5) {
+              banner.y = supportSurfaceY;
+              banner.vy = 0;
+              banner.vx *= 0.32;
+              banner.grounded = true;
+              banner.angle = 0;
+              banner.deliberatelyThrown = false;
+              continue;
+            }
+          }
+        } else {
+          // Warning box outer screen edge collisions only
+          let hitWallNormalX = 0;
+          if (Math.abs(banner.vx) >= 110 || speedMag >= 145) {
+            if (banner.x - halfW <= 9 && banner.vx < 0) {
+              hitWallNormalX = 1;
+              banner.x = halfW + 9;
+            } else if (banner.x + halfW >= world.width - 9 && banner.vx > 0) {
+              hitWallNormalX = -1;
+              banner.x = world.width - halfW - 9;
+            }
+          }
+
+          if (hitWallNormalX !== 0) {
             // Warning box splits/fractures into real clipped box fragments
             banner.status = 'broken';
             banner.grounded = false;
@@ -2527,6 +2816,11 @@ export function stepWarningBannerPhysics(
             events.impactY = banner.y;
             continue;
           }
+
+          if (banner.y - halfH <= 8 && banner.vy < 0) {
+            banner.y = halfH + 8;
+            banner.vy = Math.abs(banner.vy) * 0.42;
+          }
         }
 
         clampWarningBannerToViewport(banner, world.width, world.height, world.taskbarHeight);
@@ -2537,7 +2831,7 @@ export function stepWarningBannerPhysics(
           banner.vx *= 0.34;
           banner.grounded = true;
           banner.angle = 0;
-          banner.insideWindowId = supportInsideWindow;
+          banner.insideWindowId = null;
         }
       } else {
         banner.vx *= Math.pow(0.0008, dt);
@@ -2547,7 +2841,7 @@ export function stepWarningBannerPhysics(
           banner.grounded = false;
         } else {
           banner.y = supportSurfaceY;
-          banner.insideWindowId = supportInsideWindow;
+          banner.insideWindowId = null;
         }
         clampWarningBannerToViewport(banner, world.width, world.height, world.taskbarHeight);
       }

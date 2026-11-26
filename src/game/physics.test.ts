@@ -396,13 +396,13 @@ test('natural hand/foot interaction targets upper vs lower buttons without rando
   assert.equal(closeFb.closedAppId, 'notepad');
 });
 
-test('jumping opposite to facing is normal/direct (no backflip), and wall-jump climbs cleanly between facing barriers', () => {
+test('jumping opposite to facing executes a Fancy Pants backflip arc, and wall-jump climbs cleanly between facing barriers', () => {
   const world = createDesktopWorld(1440, 900);
   const floorY = world.height - TASKBAR_HEIGHT;
   const player = createStickman('player', 640, floorY);
   assert.equal(player.facing, 1);
 
-  // Press LEFT + JUMP while facing RIGHT -> normal direct jump facing LEFT (never inverts head)
+  // Press LEFT + JUMP while facing RIGHT -> triggers backflip moving LEFT while preserving facing + rotating backward
   const ev = stepStickmanPhysics(
     player,
     world,
@@ -410,12 +410,26 @@ test('jumping opposite to facing is normal/direct (no backflip), and wall-jump c
     1 / 60
   );
   assert.equal(ev.jumped, true);
-  assert.equal(player.facing, -1);
+  assert.equal(player.backflipActive, true);
+  assert.equal(player.facing, 1);
 
-  for (let i = 0; i < 30; i++) {
-    stepStickmanPhysics(player, world, { ...emptyInput(), left: true, jumpHeld: true }, 1 / 60);
-    assert.ok(player.points.head.y < player.points.pelvis.y - 18, 'Head must remain upright above pelvis');
+  let sawInvertedHead = false;
+  let maxArcHeight = 0;
+  for (let i = 0; i < 85; i++) {
+    stepStickmanPhysics(player, world, { ...emptyInput(), jumpHeld: i < 45 }, 1 / 60);
+    maxArcHeight = Math.max(maxArcHeight, floorY - player.points.pelvis.y);
+    if (player.points.head.y > player.points.pelvis.y + 8) {
+      sawInvertedHead = true;
+    }
   }
+  assert.ok(
+    maxArcHeight > 95 && maxArcHeight < 140,
+    `Backflip should achieve clean half-height parabolic arc, got ${maxArcHeight.toFixed(1)}`
+  );
+  assert.equal(sawInvertedHead, true, 'Backflip should invert head below pelvis during mid-flip');
+  assert.ok(player.points.pelvis.x < 560, `Backflip should travel backward horizontally, got x=${player.points.pelvis.x.toFixed(1)}`);
+  assert.equal(player.grounded, true, 'Backflip should land back on the floor');
+  assert.equal(player.backflipActive, false, 'Backflip should finish cleanly on landing');
 
   // Wall-jump climbing between two facing barriers (left edge wall -> Paint window)
   openAppFromStickman(world, 'paint');

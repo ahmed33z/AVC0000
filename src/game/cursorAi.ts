@@ -1021,8 +1021,100 @@ function stepActiveDrawnCreature(
   const hasBothLegs = mask[9] && mask[11];
   const hasOneLeg = mask[9] || mask[11];
 
-  // 0. Handle animated window ledge climbing (pull up onto window top edge smoothly)
-  if (creature.ledgeClimbTimer > 0) {
+  // Check if enemy is currently impaled / pinned by a thrown warning triangle
+  const pinningTri =
+    creature.pinnedByTriangleId != null
+      ? (world.warningEntities ?? []).find(
+          (w) =>
+            w.id === creature.pinnedByTriangleId &&
+            w.status === 'thrown' &&
+            w.carriedPart === 'triangle' &&
+            w.pinnedEnemy?.kind === 'creature' &&
+            w.pinnedEnemy.creatureId === creature.id
+        )
+      : undefined;
+  if (creature.pinnedByTriangleId != null && !pinningTri) {
+    creature.pinnedByTriangleId = null;
+  }
+
+  if (pinningTri) {
+    creature.grounded = false;
+    creature.standingSurface = null;
+    creature.insideWindowId = null;
+    creature.ledgeClimbTimer = 0;
+    const t = creature.activeTime;
+    const thrash = Math.sin(t * 20.5) * 7.2 + Math.sin(t * 33.0) * 3.1;
+    const jerkY = Math.cos(t * 17.0) * 3.2;
+    const kickA = Math.sin(t * 23.0);
+    const kickB = Math.sin(t * 23.0 + Math.PI * 0.92);
+    const armA = Math.sin(t * 26.0 + 0.5);
+    const armB = Math.cos(t * 24.0);
+    const f = creature.facing;
+    core.prevX = core.x;
+    core.prevY = core.y;
+    const chestX = core.x + thrash * 0.42;
+    const chestY = core.y - 14.2 + jerkY * 0.45;
+    const neckX = chestX + thrash * 0.48;
+    const neckY = chestY - 12.2 + jerkY * 0.45;
+    const headX = neckX + thrash * 0.62;
+    const headY = neckY - 9.8 + Math.sin(t * 27.5) * 2.2;
+    setPt(1, chestX, chestY);
+    setPt(2, neckX, neckY);
+    setPt(3, headX, headY);
+    const lArm = solveTwoBone(
+      neckX,
+      neckY,
+      neckX - f * 10 + armA * 9.5 + thrash * 0.4,
+      neckY + 5 + armB * 11.5,
+      13.5,
+      13.5,
+      -f,
+      -0.25
+    );
+    const rArm = solveTwoBone(
+      neckX,
+      neckY,
+      neckX + f * 10 + armB * 9.5 + thrash * 0.4,
+      neckY + 6 + armA * 11.5,
+      13.5,
+      13.5,
+      f,
+      -0.25
+    );
+    setPt(4, lArm.x, lArm.y);
+    setPt(5, lArm.endX, lArm.endY);
+    setPt(6, rArm.x, rArm.y);
+    setPt(7, rArm.endX, rArm.endY);
+    if (creature.hasSword) {
+      const swordAng = Math.atan2(rArm.endY - rArm.y, rArm.endX - rArm.x) + armA * 0.45;
+      setPt(12, rArm.endX + Math.cos(swordAng) * 23, rArm.endY + Math.sin(swordAng) * 23);
+    }
+    const lLeg = solveTwoBone(
+      core.x,
+      core.y,
+      core.x - 6 + kickA * 11.5 + thrash * 0.45,
+      core.y + 27 + Math.max(0, -kickA) * 7.5 - Math.max(0, kickA) * 6.5,
+      18,
+      18,
+      f,
+      0.35
+    );
+    const rLeg = solveTwoBone(
+      core.x,
+      core.y,
+      core.x + 6 + kickB * 11.5 + thrash * 0.45,
+      core.y + 27 + Math.max(0, -kickB) * 7.5 - Math.max(0, kickB) * 6.5,
+      18,
+      18,
+      f,
+      0.35
+    );
+    setPt(8, lLeg.x, lLeg.y);
+    setPt(9, lLeg.endX, lLeg.endY);
+    setPt(10, rLeg.x, rLeg.y);
+    setPt(11, rLeg.endX, rLeg.endY);
+    clampCreatureToViewport(creature, world.width, world.height);
+  } else if (creature.ledgeClimbTimer > 0) {
     creature.ledgeClimbTimer = Math.max(0, creature.ledgeClimbTimer - clampedDt);
     const dur = Math.max(0.01, creature.ledgeClimbDuration);
     const t = clamp(1 - creature.ledgeClimbTimer / dur, 0, 1);
@@ -1504,6 +1596,9 @@ function stepActiveDrawnCreature(
     }
     clampCreatureToViewport(creature, world.width, world.height);
     if (creature.hp <= 0) {
+      if (pinningTri && pinningTri.pinnedEnemy?.creatureId === creature.id) {
+        pinningTri.pinnedEnemy = null;
+      }
       events.creatureDispelled = true;
       events.impactX = core.x;
       events.impactY = core.y;
@@ -1513,6 +1608,11 @@ function stepActiveDrawnCreature(
       }
       return false;
     }
+    return true;
+  }
+
+  // Pinned creatures remain helpless and cannot attack the player
+  if (pinningTri) {
     return true;
   }
 
@@ -1564,7 +1664,8 @@ export function hitRecycleBin(
   impactX: number,
   impactY: number,
   dt: number,
-  events: CursorAndCreaturesEvents
+  events: CursorAndCreaturesEvents,
+  rescuer?: Stickman | null
 ): boolean {
   const bin = world.recycleBin;
   if (!bin.trappedCharacterId || bin.hitCooldown > 0) return false;
@@ -1605,19 +1706,45 @@ export function hitRecycleBin(
       trapped.invulnTimer = Math.max(trapped.invulnTimer, 0.75);
       trapped.launchGraceTimer = 0.35;
     }
-    if (
-      cursor.mode === 'binRightClick' ||
-      cursor.mode === 'binMenuNavigate' ||
-      cursor.mode === 'binGrabCarry'
-    ) {
-      cursor.mode = 'stalk';
-      cursor.visual = 'pointer';
-      cursor.binCooldown = 6.5;
-      cursor.decisionCooldown = 0.9;
-      cursor.modeTimer = 0;
+
+    // Reliably trigger the existing cursor-interruption response whenever a player is freed from the Recycle Bin
+    const binMidX = bin.rect.x + bin.rect.width * 0.5;
+    for (const s of stickmen) {
+      s.cursorGrabbed = false;
     }
+    for (const cage of world.selectionCages) {
+      if (cage.active && cage.isDragging) {
+        cage.isDragging = false;
+        cage.rect = {
+          x: Math.min(cage.startX, cage.endX),
+          y: Math.min(cage.startY, cage.endY),
+          width: Math.abs(cage.endX - cage.startX),
+          height: Math.abs(cage.endY - cage.startY),
+        };
+      }
+    }
+    const distractionTarget =
+      (rescuer && !rescuer.eliminated && !rescuer.trappedInBin && rescuer !== trapped
+        ? rescuer
+        : stickmen.find((s) => !s.eliminated && !s.trappedInBin && s !== trapped) ??
+          trapped ??
+          stickmen[0]) ?? null;
+    cursor.vx = (cursor.x >= binMidX ? 1 : -1) * 340;
+    cursor.vy = -220;
+    cursor.visual = 'pointer';
+    cursor.grabReachProgress = 0;
+    cursor.stunTimer = 0.14;
+    cursor.interruptHitCount = Math.min(2, Math.max(1, cursor.interruptHitCount ?? 0));
+    cursor.interruptWindowTimer = 7.0;
+    cursor.mode = 'distractedChase';
+    cursor.distractedTargetId = distractionTarget?.id ?? 'player';
+    cursor.modeTimer = 0;
+    cursor.binCooldown = 6.5;
+    cursor.decisionCooldown = 0.9;
+    events.cursorDistracted = true;
     events.rescuedPlayer = true;
-    addClickRipple(cursor, bin.rect.x + bin.rect.width * 0.5, bin.rect.y + 12, '#34D399');
+    addClickRipple(cursor, binMidX, bin.rect.y + 12, '#34D399');
+    addClickRipple(cursor, cursor.x, cursor.y, '#EF4444');
   }
   return true;
 }
@@ -1784,7 +1911,8 @@ export function executeContextMenuOption(
     }
     addClickRipple(cursor, events.impactX, events.impactY, '#F97316');
   } else if (optionId === 'open') {
-    if (trapped && triggeringStickman && triggeringStickman !== trapped) {
+    if (trapped && (cm.targetKind === 'recycleBin' || !triggeringStickman || triggeringStickman !== trapped)) {
+      bin.hitCooldown = 0;
       hitRecycleBin(
         world,
         stickmen,
@@ -1793,7 +1921,8 @@ export function executeContextMenuOption(
         events.impactX,
         events.impactY,
         1 / 60,
-        events
+        events,
+        triggeringStickman
       );
     } else {
       const closedApp = world.apps.find(
@@ -2236,7 +2365,8 @@ export function stepCursorAndCreatures(
             binMidX,
             binMidY,
             clampedDt,
-            events
+            events,
+            atkStickman
           );
           if (hitRegistered && world.recycleBin.trappedCharacterId) {
             triggerCursorHitAndDistraction(atk.id, binMidX, 0.52);
@@ -3448,7 +3578,7 @@ export function stepCursorAndCreatures(
     ) {
       swordUser.swordThrowAiming = false;
       if (!swordUser.swordPickupReach || !swordUser.swordPickupReach.active) {
-        // 1. Mid-air catch: catch rebounding swords tagged canAutoCatch, or explicit button press near flying sword
+        // 1. Passive rebound auto-catch OR hand-reach grab on any sword (grounded or mid-air)
         const suChest = swordUser.points.chest;
         let caughtAirIdx = -1;
         for (let i = 0; i < cursor.droppedSwords.length; i++) {
@@ -3457,7 +3587,7 @@ export function stepCursorAndCreatures(
           const dChest = Math.hypot(sw.x - suChest.x, sw.y - suChest.y);
           const dPelvis = Math.hypot(sw.x - suPelvis.x, sw.y - suPelvis.y);
           const minD = Math.min(dChest, dPelvis);
-          if ((sw.canAutoCatch && minD < 44) || (swordCtrl.pressed && minD < 92)) {
+          if (sw.canAutoCatch && !swordCtrl.pressed && minD < 44) {
             caughtAirIdx = i;
             break;
           }
@@ -3471,13 +3601,14 @@ export function stepCursorAndCreatures(
           events.impactY = caught.y;
           cursor.droppedSwords.splice(caughtAirIdx, 1);
         } else if (swordCtrl.pressed) {
-          // 2. Grounded sword pickup with bend-and-reach animation
+          // 2. Grounded or mid-air sword pickup with arm-reach animation
           let bestIdx = -1;
-          let bestDist = 64;
+          let bestDist = 78;
           const footMidX = (swordUser.points.lFoot.x + swordUser.points.rFoot.x) * 0.5;
           const footMidY = Math.max(swordUser.points.lFoot.y, swordUser.points.rFoot.y);
           for (let i = 0; i < cursor.droppedSwords.length; i++) {
             const sw = cursor.droppedSwords[i];
+            if (!sw.grounded && sw.thrownByPlayer) continue;
             if (
               sw.insideWindowId &&
               swordUser.insideWindowId !== sw.insideWindowId &&
@@ -3485,10 +3616,12 @@ export function stepCursorAndCreatures(
             ) {
               continue;
             }
+            const dChest = Math.hypot(sw.x - suChest.x, sw.y - suChest.y);
             const dPelvis = Math.hypot(sw.x - suPelvis.x, sw.y - (suPelvis.y + 8));
             const dFoot = Math.hypot(sw.x - footMidX, sw.y - footMidY);
-            const d = Math.min(dPelvis, dFoot);
-            if (d < bestDist) {
+            const d = sw.grounded ? Math.min(dPelvis, dFoot) : Math.min(dChest, dPelvis);
+            const maxAllowed = sw.grounded ? 64 : 84;
+            if (d < maxAllowed && d < bestDist) {
               bestDist = d;
               bestIdx = i;
             }
@@ -3503,7 +3636,7 @@ export function stepCursorAndCreatures(
               targetX: picked.x,
               targetY: picked.y,
               elapsed: 0,
-              duration: 0.22,
+              duration: picked.grounded ? 0.22 : 0.16,
               picked: false,
             };
           }
@@ -3899,7 +4032,8 @@ export function stepCursorAndCreatures(
               sw.x,
               sw.y,
               clampedDt,
-              events
+              events,
+              swordUser
             );
             if (registeredHit && world.recycleBin.trappedCharacterId) {
               triggerCursorHitAndDistraction(swordUser.id, sw.x, 0.52);

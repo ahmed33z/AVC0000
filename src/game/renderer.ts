@@ -15,6 +15,8 @@ import {
   Particle,
   Rect,
   SecretBrushState,
+  SquareDissolveParticle,
+  SquareDissolveSpriteSpec,
   Stickman,
   WarningBannerState,
 } from './types';
@@ -2411,33 +2413,35 @@ export function renderTaskbar(
     );
   }
 
-  // Clean System Tray Wi-Fi Icon (matching clean OS tray icon style)
+  // Clean System Tray Wi-Fi Icon (tilted diagonal Windows-10 corner-fan orientation)
   if (wifiRect.width > 12) {
     const wifiOn = world.systemMetrics.wifiConnected;
     const wifiColor = wifiOn ? '#F1F5F9' : '#64748B';
 
-    const wx = wifiRect.x + wifiRect.width * 0.5;
-    const wy = wifiRect.y + wifiRect.height * 0.5 + 6;
+    const cx = wifiRect.x + wifiRect.width * 0.5;
+    const cy = wifiRect.y + wifiRect.height * 0.5;
+    const wx = cx - 5.2;
+    const wy = cy + 5.2;
     ctx.save();
     ctx.strokeStyle = wifiColor;
     ctx.lineCap = 'round';
-    ctx.lineWidth = 1.95;
-    for (const r of [4.6, 8.0, 11.4]) {
+    ctx.lineWidth = 1.9;
+    for (const r of [4.8, 8.6, 12.4]) {
       ctx.beginPath();
-      ctx.arc(wx, wy, r, -Math.PI * 0.74, -Math.PI * 0.26);
+      ctx.arc(wx, wy, r, -Math.PI * 0.48, -Math.PI * 0.02);
       ctx.stroke();
     }
     ctx.fillStyle = wifiColor;
     ctx.beginPath();
-    ctx.arc(wx, wy, 1.85, 0, Math.PI * 2);
+    ctx.arc(wx, wy, 1.95, 0, Math.PI * 2);
     ctx.fill();
 
     if (!wifiOn) {
       ctx.strokeStyle = '#EF4444';
       ctx.lineWidth = 1.75;
       ctx.beginPath();
-      ctx.moveTo(wx - 6.5, wy - 9.5);
-      ctx.lineTo(wx + 6.5, wy + 1);
+      ctx.moveTo(wx - 1.5, wy - 12.2);
+      ctx.lineTo(wx + 12.2, wy + 1.5);
       ctx.stroke();
     }
     ctx.restore();
@@ -2777,14 +2781,17 @@ export function renderVirusEntity(
   const v = world.virus;
   if (!v.active) return;
 
+  const isPinned = v.pinnedByTriangleId != null;
   const hoverBob = v.grounded ? Math.sin(v.phase * 1.4) * 2.8 : 0;
-  const bx = v.x;
-  const by = v.y + hoverBob;
+  const struggleX = isPinned ? Math.sin(time * 24) * 4.5 + Math.cos(time * 38) * 2.0 : 0;
+  const struggleY = isPinned ? Math.cos(time * 21) * 4.0 + Math.sin(time * 33) * 1.6 : 0;
+  const bx = v.x + struggleX;
+  const by = v.y + hoverBob + struggleY;
   const coreY = by - 27;
   const flash = v.hitFlash > 0.1;
-  const glitchTick = Math.floor(time * 14);
-  const isGlitchPulse = v.glitchTimer > 0 || glitchTick % 9 === 0;
-  const glitchJitterX = isGlitchPulse ? ((glitchTick % 3) - 1) * 1.8 : 0;
+  const glitchTick = Math.floor(time * (isPinned ? 24 : 14));
+  const isGlitchPulse = v.glitchTimer > 0 || isPinned || glitchTick % 9 === 0;
+  const glitchJitterX = isGlitchPulse ? ((glitchTick % 3) - 1) * (isPinned ? 2.4 : 1.8) : 0;
 
   ctx.save();
 
@@ -2809,14 +2816,16 @@ export function renderVirusEntity(
     ctx.restore();
   }
 
-  // Dark corrupted floor shadow
-  ctx.fillStyle = 'rgba(127, 29, 29, 0.34)';
-  ctx.beginPath();
-  ctx.ellipse(v.x, v.y - 1, 17, 4.5, 0, 0, Math.PI * 2);
-  ctx.fill();
+  // Dark corrupted floor shadow (only when grounded and not pinned to a wall)
+  if (v.grounded && !isPinned) {
+    ctx.fillStyle = 'rgba(127, 29, 29, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(v.x, v.y - 1, 17, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
-  // Jagged crimson geometric tendrils reaching downward/outward
-  const pulse = Math.sin(time * 6 + v.phase) * 0.12;
+  // Jagged crimson geometric tendrils reaching downward/outward (frantic thrashing when pinned)
+  const pulse = isPinned ? Math.sin(time * 26 + v.phase) * 0.32 : Math.sin(time * 6 + v.phase) * 0.12;
   ctx.strokeStyle = flash ? '#FEF08A' : '#B91C1C';
   ctx.lineWidth = 2.2;
   ctx.lineJoin = 'miter';
@@ -2828,11 +2837,13 @@ export function renderVirusEntity(
   ];
   for (let i = 0; i < tendrils.length; i++) {
     const td = tendrils[i];
-    const a = td.angle + Math.sin(time * 5.2 + i * 1.7) * 0.14;
-    const midX = bx + Math.cos(a) * (td.len * 0.56);
-    const midY = coreY + Math.sin(a) * (td.len * 0.56);
-    const tipX = bx + Math.cos(a + (i % 2 === 0 ? 0.18 : -0.18)) * td.len;
-    const tipY = Math.min(v.y - 2, coreY + Math.sin(a) * td.len);
+    const whip = isPinned ? Math.sin(time * 20 + i * 1.9) * 0.62 : Math.sin(time * 5.2 + i * 1.7) * 0.14;
+    const a = td.angle + whip;
+    const len = td.len + (isPinned ? Math.sin(time * 28 + i * 2.3) * 4.5 : 0);
+    const midX = bx + Math.cos(a) * (len * 0.56);
+    const midY = coreY + Math.sin(a) * (len * 0.56);
+    const tipX = bx + Math.cos(a + (i % 2 === 0 ? 0.18 : -0.18)) * len;
+    const tipY = isPinned ? coreY + Math.sin(a) * len : Math.min(v.y - 2, coreY + Math.sin(a) * len);
     ctx.beginPath();
     ctx.moveTo(bx + Math.cos(a) * 9, coreY + Math.sin(a) * 9);
     ctx.lineTo(midX, midY);
@@ -2843,10 +2854,11 @@ export function renderVirusEntity(
   // Sharp crimson-red radial geometric spikes around the core
   const spikeCount = 8;
   for (let i = 0; i < spikeCount; i++) {
-    const baseAngle = (i * Math.PI * 2) / spikeCount + time * 0.55 + pulse;
+    const spinRate = isPinned ? Math.sin(time * 14) * 0.55 : time * 0.55;
+    const baseAngle = (i * Math.PI * 2) / spikeCount + spinRate + pulse;
     const isMajor = i % 2 === 0;
     const innerR = 9.5;
-    const outerR = isMajor ? 22.5 : 17.5;
+    const outerR = (isMajor ? 22.5 : 17.5) + (isPinned ? Math.sin(time * 30 + i) * 2.6 : 0);
     const halfSpread = isMajor ? 0.24 : 0.19;
 
     const tipX = bx + Math.cos(baseAngle) * outerR;
@@ -3239,12 +3251,23 @@ export function renderStickman(
       ctx.stroke();
       ctx.restore();
     } else {
+      const visualTurnF = stickman.turnVisualFacing ?? f;
+      const visualDir: 1 | -1 = visualTurnF >= 0 ? 1 : -1;
       const useRightSwordHand =
         stickman.pose === 'hang' && stickman.hangState?.active && stickman.hangState.gripHand
           ? stickman.hangState.gripHand === 'left'
-          : stickman.facing === 1;
+          : stickman.swordSwingTimer > 0 || stickman.swordThrowAiming || stickman.backflipActive
+            ? stickman.facing === 1
+            : visualDir === 1;
       const swordHand = useRightSwordHand ? p.rHand : p.lHand;
-      let swordAngle = f === 1 ? 0.32 : Math.PI - 0.32;
+      let swordAngle =
+        stickman.swordSwingTimer > 0 || stickman.swordThrowAiming || stickman.backflipActive
+          ? f === 1
+            ? 0.32
+            : Math.PI - 0.32
+          : visualTurnF >= 0
+            ? 0.32 + (1 - Math.abs(visualTurnF)) * 0.85
+            : Math.PI - 0.32 - (1 - Math.abs(visualTurnF)) * 0.85;
 
       if (stickman.swordThrowAiming) {
         swordAngle = Math.atan2(stickman.swordThrowAimY, stickman.swordThrowAimX);
@@ -3301,7 +3324,12 @@ export function renderStickman(
         const raisedAngle = swSide === 1 ? -0.42 : Math.PI + 0.42;
         swordAngle = downAngle + (raisedAngle - downAngle) * shimmyBlend;
       } else if (stickman.pose === 'run') {
-        swordAngle = f === 1 ? -2.38 : Math.PI + 2.38;
+        swordAngle =
+          visualTurnF >= 0
+            ? -2.38 + (1 - Math.abs(visualTurnF)) * 0.75
+            : Math.PI + 2.38 - (1 - Math.abs(visualTurnF)) * 0.75;
+      } else if (stickman.backflipActive && stickman.backflipAngle != null) {
+        swordAngle += stickman.backflipAngle;
       }
 
       const bladeLen = 32;
@@ -3351,13 +3379,30 @@ export function renderStickman(
 
   // Secret Paintbrush held by stickman when taken from Amazing Store page
   if (stickman.hasBrush) {
-    const brushHand = stickman.facing === 1 ? p.rHand : p.lHand;
-    let brushAngle = stickman.facing === 1 ? -0.45 : Math.PI + 0.45;
+    const brushTurnF = stickman.turnVisualFacing ?? stickman.facing;
+    const brushHand =
+      stickman.brushThrowAiming || stickman.backflipActive
+        ? stickman.facing === 1
+          ? p.rHand
+          : p.lHand
+        : brushTurnF >= 0
+          ? p.rHand
+          : p.lHand;
+    let brushAngle =
+      stickman.brushThrowAiming || stickman.backflipActive
+        ? stickman.facing === 1
+          ? -0.45
+          : Math.PI + 0.45
+        : brushTurnF >= 0
+          ? -0.45 - (1 - Math.abs(brushTurnF)) * 0.7
+          : Math.PI + 0.45 + (1 - Math.abs(brushTurnF)) * 0.7;
     if (stickman.brushThrowAiming) {
       brushAngle = Math.atan2(
         stickman.brushThrowAimY ?? 0,
         stickman.brushThrowAimX ?? stickman.facing
       );
+    } else if (stickman.backflipActive && stickman.backflipAngle != null) {
+      brushAngle += stickman.backflipAngle;
     }
     drawPaintbrushVector(ctx, brushHand.x, brushHand.y, brushAngle, 1.12, false);
   }
@@ -3771,7 +3816,7 @@ function drawWarningBannerGraphic(
   // Frameless darker-red plain "dismiss" text in bottom-right (no box, border, or enclosing rectangle)
   const rightPad = isLarge ? 9 : 6;
   const bottomPad = isLarge ? 5.5 : 4;
-  ctx.fillStyle = dismissHighlighted ? '#450A0A' : '#7F1D1D';
+  ctx.fillStyle = dismissHighlighted ? '#450A0A' : '#6B1111';
   ctx.font = `700 ${isLarge ? 9.5 : 7.5}px system-ui, sans-serif`;
   ctx.textAlign = 'right';
   ctx.textBaseline = 'alphabetic';
@@ -4116,3 +4161,163 @@ export function renderCursorEnemy(
 
   ctx.restore();
 }
+
+const dissolveSpriteCanvasCache = new Map<number, HTMLCanvasElement>();
+
+function getOrBuildDissolveSpriteCanvas(spec: SquareDissolveSpriteSpec): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const cached = dissolveSpriteCanvasCache.get(spec.id);
+  if (cached) return cached;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(2, Math.ceil(spec.canvasWidth));
+  canvas.height = Math.max(2, Math.ceil(spec.canvasHeight));
+  const sCtx = canvas.getContext('2d');
+  if (!sCtx) return null;
+
+  if (spec.kind === 'warningBanner') {
+    drawWarningBannerGraphic(
+      sCtx,
+      spec.canvasWidth * 0.5,
+      spec.canvasHeight * 0.5,
+      spec.width,
+      spec.height,
+      0,
+      1,
+      Boolean(spec.triangleDetached),
+      true,
+      false
+    );
+  } else if (spec.kind === 'warningPieces' && spec.pieces) {
+    for (const piece of spec.pieces) {
+      const cx = piece.slotX + piece.slotW * 0.5;
+      const cy = piece.slotY + piece.slotH * 0.5;
+      if (piece.poly && piece.poly.length >= 3 && piece.bannerWidth && piece.bannerHeight) {
+        sCtx.save();
+        sCtx.translate(cx, cy);
+        sCtx.beginPath();
+        sCtx.moveTo(piece.poly[0].x, piece.poly[0].y);
+        for (let i = 1; i < piece.poly.length; i++) {
+          sCtx.lineTo(piece.poly[i].x, piece.poly[i].y);
+        }
+        sCtx.closePath();
+        sCtx.save();
+        sCtx.clip();
+        drawWarningBannerGraphic(
+          sCtx,
+          piece.localBoxOffsetX ?? 0,
+          piece.localBoxOffsetY ?? 0,
+          piece.bannerWidth,
+          piece.bannerHeight,
+          0,
+          1,
+          Boolean(piece.triangleDetached),
+          true,
+          false
+        );
+        sCtx.restore();
+
+        sCtx.beginPath();
+        sCtx.moveTo(piece.poly[0].x, piece.poly[0].y);
+        for (let i = 1; i < piece.poly.length; i++) {
+          sCtx.lineTo(piece.poly[i].x, piece.poly[i].y);
+        }
+        sCtx.closePath();
+        sCtx.strokeStyle = '#7F1D1D';
+        sCtx.lineWidth = 1.3;
+        sCtx.lineJoin = 'round';
+        sCtx.stroke();
+        sCtx.restore();
+      } else if (piece.kind === 'triangle') {
+        drawDetachedWarningTriangle(sCtx, cx, cy, piece.size, 0);
+      } else {
+        sCtx.save();
+        sCtx.translate(cx, cy);
+        sCtx.fillStyle = '#DC2626';
+        sCtx.fillRect(-piece.slotW * 0.45, -piece.slotH * 0.45, piece.slotW * 0.9, piece.slotH * 0.9);
+        sCtx.restore();
+      }
+    }
+  } else if (spec.kind === 'brush') {
+    drawPaintbrushVector(
+      sCtx,
+      spec.canvasWidth * 0.5,
+      spec.canvasHeight * 0.5,
+      0,
+      Math.max(1.05, spec.scale || 1.12),
+      false
+    );
+  }
+
+  dissolveSpriteCanvasCache.set(spec.id, canvas);
+  return canvas;
+}
+
+export function renderSquareDissolveParticles(
+  ctx: CanvasRenderingContext2D,
+  squares: SquareDissolveParticle[],
+  sprites?: SquareDissolveSpriteSpec[]
+): void {
+  const spriteMap = new Map<number, SquareDissolveSpriteSpec>();
+  if (sprites && sprites.length > 0) {
+    for (let i = 0; i < sprites.length; i++) {
+      spriteMap.set(sprites[i].id, sprites[i]);
+    }
+  }
+  // Prune stale offscreen sprite canvases
+  for (const cachedId of dissolveSpriteCanvasCache.keys()) {
+    if (!spriteMap.has(cachedId)) {
+      dissolveSpriteCanvasCache.delete(cachedId);
+    }
+  }
+
+  if (!squares || squares.length === 0) return;
+
+  for (let i = 0; i < squares.length; i++) {
+    const s = squares[i];
+    if (s.delay > 0) {
+      if (!s.keepVisibleWhileDelayed) continue;
+    } else if (s.life <= 0 || s.alpha <= 0.01) {
+      continue;
+    }
+
+    const alpha = s.delay > 0 ? 1 : Math.max(0, Math.min(1, s.alpha));
+    const spriteSpec = s.spriteId != null ? spriteMap.get(s.spriteId) : undefined;
+    const spriteCanvas = spriteSpec ? getOrBuildDissolveSpriteCanvas(spriteSpec) : null;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(s.x, s.y);
+    if (Math.abs(s.angle) > 0.001) {
+      ctx.rotate(s.angle);
+    }
+
+    if (
+      spriteCanvas &&
+      s.sx != null &&
+      s.sy != null &&
+      s.sw != null &&
+      s.sh != null &&
+      s.sw > 0 &&
+      s.sh > 0
+    ) {
+      ctx.drawImage(
+        spriteCanvas,
+        s.sx,
+        s.sy,
+        s.sw,
+        s.sh,
+        -s.sw * 0.5,
+        -s.sh * 0.5,
+        s.sw,
+        s.sh
+      );
+    } else {
+      const half = s.size * 0.5;
+      ctx.fillStyle = s.color;
+      ctx.fillRect(-half, -half, s.size, s.size);
+    }
+    ctx.restore();
+  }
+}
+
