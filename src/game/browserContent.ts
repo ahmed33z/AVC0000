@@ -753,8 +753,11 @@ export function stepSecretBrushPhysics(
       !closerToWarningBanner &&
       !activeStickman.hasBrush &&
       !activeStickman.hasWarningBanner &&
+      !activeStickman.hasLetter &&
+      !activeStickman.swordPickupReach?.active &&
       !activeStickman.brushPickupReach?.active &&
       !activeStickman.warningPickupReach?.active &&
+      !activeStickman.letterPickupReach?.active &&
       activeStickman.hurtTimer <= 0 &&
       !activeStickman.cursorGrabbed &&
       !activeStickman.eliminated &&
@@ -2115,6 +2118,7 @@ export function stepWarningBannerPhysics(
   const stickmanCanGrab =
     !activeStickman.hasBrush &&
     !activeStickman.hasWarningBanner &&
+    !activeStickman.swordPickupReach?.active &&
     !activeStickman.brushPickupReach?.active &&
     !activeStickman.warningPickupReach?.active &&
     activeStickman.hurtTimer <= 0 &&

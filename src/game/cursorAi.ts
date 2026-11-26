@@ -3569,7 +3569,8 @@ export function stepCursorAndCreatures(
         swordUser.brushPickupReach?.active ||
         swordUser.letterPickupReach?.active ||
         world.browser.warningBanner.grabHoldSource != null ||
-        world.warningEntities.some((w) => w.grabHoldSource != null)
+        world.warningEntities.some((w) => w.grabHoldSource != null) ||
+        world.notepad?.grabHoldLetterId != null
     );
     if (
       !swordUser.hasSword &&

@@ -12,10 +12,13 @@ import {
   stepCursorAndCreatures,
 } from './cursorAi';
 import {
+  beginBrowserSearchPress,
   createDesktopWorld,
   endBrowserScrollbarPress,
+  endBrowserSearchPress,
   executeInteractTarget,
   getActiveBrowserTab,
+  getHighlightedInteractTarget,
   isPointOccludedByFrontWindow,
   stepDesktopWorld,
   stepSystemMetrics,
@@ -271,7 +274,8 @@ export function stepFixedSimulationTick(
       activeStickman.brushPickupReach?.active ||
       activeStickman.letterPickupReach?.active ||
       sim.world.browser.warningBanner.grabHoldSource != null ||
-      sim.world.warningEntities.some((w) => w.grabHoldSource != null)
+      sim.world.warningEntities.some((w) => w.grabHoldSource != null) ||
+      sim.world.notepad?.grabHoldLetterId != null
   );
   const resolved = resolvePlayerInputIntent(
     rawInput,
@@ -288,8 +292,15 @@ export function stepFixedSimulationTick(
 
   stepDesktopWorld(sim.world, dt);
 
+  if (!resolved.intent.interactHeld) {
+    endBrowserSearchPress(sim.world, 'stickman');
+  }
   if (resolved.intent.interactPressed) {
+    const hlTarget = getHighlightedInteractTarget(sim.world, activeStickman);
     tryStartStickmanInteract(sim.world, activeStickman);
+    if (hlTarget?.kind === 'browserSearch' && !activeStickman.hasLetter) {
+      beginBrowserSearchPress(sim.world, 'stickman');
+    }
   }
 
   const pEvents = stepStickmanPhysics(
@@ -423,7 +434,8 @@ export function stepFixedSimulationTick(
     activeStickman.brushPickupReach?.active ||
     activeStickman.letterPickupReach?.active ||
     sim.world.browser.warningBanner.grabHoldSource != null ||
-    sim.world.warningEntities.some((w) => w.grabHoldSource != null)
+    sim.world.warningEntities.some((w) => w.grabHoldSource != null) ||
+    sim.world.notepad?.grabHoldLetterId != null
   ) {
     sim.inputCharge.pickThrowStartedWithSword = false;
     sim.inputCharge.pickThrowHoldTime = 0;

@@ -992,27 +992,63 @@ function renderWindowBody(
           ctx.lineTo(mcx + 6, mcy + 6);
           ctx.stroke();
 
+          const hasClearBtn = bState.searchClearRect.width > 4;
+          const clipPadRight = hasClearBtn ? 30 : 8;
           ctx.save();
           ctx.beginPath();
-          ctx.rect(sr.x + 25, sr.y, Math.max(20, sr.width - 32), sr.height);
+          ctx.rect(sr.x + 25, sr.y, Math.max(20, sr.width - 25 - clipPadRight), sr.height);
           ctx.clip();
-          const hasText = bState.searchQuery.trim().length > 0;
+          const hasText = bState.searchQuery.length > 0;
           ctx.fillStyle = hasText ? '#0F172A' : '#94A3B8';
           ctx.font = hasText ? '600 11.5px "JetBrains Mono", monospace' : '500 10.5px system-ui, sans-serif';
           ctx.textAlign = 'left';
           const textShown = hasText ? bState.searchQuery : 'Search or place letters';
           ctx.fillText(textShown, sr.x + 26, sr.y + 18);
+          if (bState.searchFocused) {
+            const caretX = sr.x + 26 + (hasText ? ctx.measureText(bState.searchQuery).width + 1 : 0);
+            if (Math.sin(time * 8) >= -0.2) {
+              ctx.fillStyle = '#0284C7';
+              ctx.fillRect(caretX, sr.y + 7, 1.5, 14);
+            }
+          }
           ctx.restore();
+
+          if (hasClearBtn) {
+            const cr = bState.searchClearRect;
+            const isClearHL = isBrowserHL && activeHighlight?.kind === 'browserSearchClear';
+            ctx.save();
+            roundedRectPath(ctx, cr.x, cr.y, cr.width, cr.height, 4);
+            ctx.fillStyle = isClearHL ? '#FEE2E2' : '#F1F5F9';
+            ctx.fill();
+            if (isClearHL) {
+              ctx.strokeStyle = '#EF4444';
+              ctx.lineWidth = 1.4;
+              ctx.stroke();
+            }
+            const cx = cr.x + cr.width * 0.5;
+            const cy = cr.y + cr.height * 0.5;
+            ctx.strokeStyle = isClearHL ? '#DC2626' : '#64748B';
+            ctx.lineWidth = 1.6;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(cx - 3.5, cy - 3.5);
+            ctx.lineTo(cx + 3.5, cy + 3.5);
+            ctx.moveTo(cx + 3.5, cy - 3.5);
+            ctx.lineTo(cx - 3.5, cy + 3.5);
+            ctx.stroke();
+            ctx.restore();
+          }
 
           if (isSearchHL && player?.hasLetter && sr.width > 120) {
             ctx.save();
-            roundedRectPath(ctx, sr.x + sr.width - 54, sr.y + 5, 48, 18, 5);
+            const badgeX = hasClearBtn ? sr.x + sr.width - 76 : sr.x + sr.width - 54;
+            roundedRectPath(ctx, badgeX, sr.y + 5, 48, 18, 5);
             ctx.fillStyle = '#E0F2FE';
             ctx.fill();
             ctx.fillStyle = '#0369A1';
             ctx.font = '700 8.5px system-ui, sans-serif';
             ctx.textAlign = 'center';
-            ctx.fillText('Place [E]', sr.x + sr.width - 30, sr.y + 17);
+            ctx.fillText('Place [E]', badgeX + 24, sr.y + 17);
             ctx.restore();
           }
 
@@ -1716,26 +1752,62 @@ function renderWindowBody(
           ctx.lineWidth = bState.searchFocused || isSearchHL ? 2 : 1.1;
           ctx.stroke();
 
+          const hasClearBtn = bState.searchClearRect.width > 4;
+          const clipPadRight = hasClearBtn ? 28 : 6;
           ctx.save();
           ctx.beginPath();
-          ctx.rect(sr.x + 8, sr.y, Math.max(18, sr.width - 14), sr.height);
+          ctx.rect(sr.x + 8, sr.y, Math.max(18, sr.width - 8 - clipPadRight), sr.height);
           ctx.clip();
-          const hasText = bState.searchQuery.trim().length > 0;
+          const hasText = bState.searchQuery.length > 0;
           ctx.fillStyle = hasText ? '#0F172A' : '#94A3B8';
           ctx.font = hasText ? '600 11px "JetBrains Mono", monospace' : '500 10px system-ui, sans-serif';
           ctx.textAlign = 'left';
           ctx.fillText(hasText ? bState.searchQuery : 'Search or place letters', sr.x + 10, sr.y + 17);
+          if (bState.searchFocused) {
+            const caretX = sr.x + 10 + (hasText ? ctx.measureText(bState.searchQuery).width + 1 : 0);
+            if (Math.sin(time * 8) >= -0.2) {
+              ctx.fillStyle = '#0284C7';
+              ctx.fillRect(caretX, sr.y + 6, 1.5, 13);
+            }
+          }
           ctx.restore();
+
+          if (hasClearBtn) {
+            const cr = bState.searchClearRect;
+            const isClearHL = isBrowserHL && activeHighlight?.kind === 'browserSearchClear';
+            ctx.save();
+            roundedRectPath(ctx, cr.x, cr.y, cr.width, cr.height, 4);
+            ctx.fillStyle = isClearHL ? '#FEE2E2' : '#F1F5F9';
+            ctx.fill();
+            if (isClearHL) {
+              ctx.strokeStyle = '#EF4444';
+              ctx.lineWidth = 1.4;
+              ctx.stroke();
+            }
+            const cx = cr.x + cr.width * 0.5;
+            const cy = cr.y + cr.height * 0.5;
+            ctx.strokeStyle = isClearHL ? '#DC2626' : '#64748B';
+            ctx.lineWidth = 1.6;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(cx - 3.5, cy - 3.5);
+            ctx.lineTo(cx + 3.5, cy + 3.5);
+            ctx.moveTo(cx + 3.5, cy - 3.5);
+            ctx.lineTo(cx - 3.5, cy + 3.5);
+            ctx.stroke();
+            ctx.restore();
+          }
 
           if (isSearchHL && player?.hasLetter && sr.width > 110) {
             ctx.save();
-            roundedRectPath(ctx, sr.x + sr.width - 52, sr.y + 4, 46, 18, 5);
+            const badgeX = hasClearBtn ? sr.x + sr.width - 74 : sr.x + sr.width - 52;
+            roundedRectPath(ctx, badgeX, sr.y + 4, 46, 18, 5);
             ctx.fillStyle = '#E0F2FE';
             ctx.fill();
             ctx.fillStyle = '#0369A1';
             ctx.font = '700 8.5px system-ui, sans-serif';
             ctx.textAlign = 'center';
-            ctx.fillText('Place [E]', sr.x + sr.width - 29, sr.y + 16);
+            ctx.fillText('Place [E]', badgeX + 23, sr.y + 16);
             ctx.restore();
           }
 
@@ -2049,34 +2121,40 @@ function renderWindowBody(
     ctx.rect(rect.x + 2, bodyY + 1, Math.max(0, rect.width - 4), Math.max(0, bodyH - 2));
     ctx.clip();
 
+    const allLetters = world.notepad?.letters ?? [];
     const hoveredId = world.notepad?.hoveredLetterId ?? null;
-    for (const letter of world.notepad?.letters ?? []) {
+    const activeCueId = world.notepad?.grabHoldLetterId ?? hoveredId;
+    const cueLetter =
+      activeCueId != null
+        ? allLetters.find((l) => l.id === activeCueId && l.status === 'docked') ?? null
+        : null;
+    const pullRatio =
+      world.notepad?.grabHoldLetterId != null
+        ? Math.min(1, (world.notepad?.grabHoldTime ?? 0) / 0.2)
+        : 0;
+
+    for (const letter of allLetters) {
+      if (letter.status !== 'docked') continue;
       const dr = letter.dockRect;
       if (dr.width <= 0 || dr.y > rect.y + rect.height - 2 || dr.y + dr.height < bodyY) {
         continue;
       }
-      if (letter.status === 'docked') {
-        const isHovered = hoveredId === letter.id;
-        if (isHovered) {
-          roundedRectPath(ctx, dr.x - 1, dr.y, dr.width + 2, dr.height, 4);
-          ctx.fillStyle = '#E0F2FE';
-          ctx.fill();
-          ctx.strokeStyle = '#0284C7';
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
+      let offsetX = 0;
+      let offsetY = 0;
+      if (cueLetter && cueLetter.sentenceIndex === letter.sentenceIndex) {
+        const deltaIdx = letter.charIndex - cueLetter.charIndex;
+        if (deltaIdx === 0) {
+          offsetY = -1.1 - pullRatio * 1.4;
+        } else if (deltaIdx === -1) {
+          offsetX = -1.5 - pullRatio * 0.9;
+        } else if (deltaIdx === 1) {
+          offsetX = 1.5 + pullRatio * 0.9;
         }
-        ctx.fillStyle = isHovered ? '#0369A1' : '#0F172A';
-        ctx.font = '600 13.5px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(letter.char, dr.x + dr.width * 0.5, letter.dockBaselineY);
-      } else {
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(dr.x + 1.5, letter.dockBaselineY + 2);
-        ctx.lineTo(dr.x + dr.width - 1.5, letter.dockBaselineY + 2);
-        ctx.stroke();
       }
+      ctx.fillStyle = '#0F172A';
+      ctx.font = '600 13.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(letter.char, dr.x + dr.width * 0.5 + offsetX, letter.dockBaselineY + offsetY);
     }
     ctx.restore();
   }

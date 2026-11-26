@@ -92,20 +92,40 @@ test('Notepad contains normal sentences and every individual letter is grab-able
   moveStickmanToPoint(sim.player, fLetter.x, fLetter.y + 8);
   sim.player.insideWindowId = 'notepad';
 
-  const pickRaw = createRawInputSnapshot();
-  pickRaw.keysJustPressed.add('KeyG');
-  pickRaw.keysHeld.add('KeyG');
+  // Quick tap of KeyG must NOT pull a docked Notepad letter immediately
+  const tapRaw = createRawInputSnapshot();
+  tapRaw.keysJustPressed.add('KeyG');
   stepSimulationFrame(
     sim,
     1 / 60,
     'playing',
     'orange',
-    pickRaw,
+    tapRaw,
     DEFAULT_CONTROL_BINDINGS,
     true,
     false,
     false
   );
+  assert.equal(sim.player.letterPickupReach ?? null, null);
+  assert.equal(sim.player.hasLetter, false);
+
+  // Moderate short hold (~0.20s) pulls the docked letter from Notepad cleanly
+  for (let i = 0; i < 15 && !sim.player.letterPickupReach?.active; i++) {
+    const holdRaw = createRawInputSnapshot();
+    if (i === 0) holdRaw.keysJustPressed.add('KeyG');
+    holdRaw.keysHeld.add('KeyG');
+    stepSimulationFrame(
+      sim,
+      1 / 60,
+      'playing',
+      'orange',
+      holdRaw,
+      DEFAULT_CONTROL_BINDINGS,
+      true,
+      false,
+      false
+    );
+  }
   assert.equal(sim.player.letterPickupReach?.active, true);
   assert.equal(sim.player.letterPickupReach?.letterId, fLetter.id);
 

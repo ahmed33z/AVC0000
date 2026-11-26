@@ -326,8 +326,9 @@ test('backflipping onto a higher platform adapts early to land cleanly upright o
     const player = createStickman('player', np.currentRect.x + np.currentRect.width + 45, floorY);
     player.facing = 1;
 
+    const expectedFlipSign = -1; // facing=1 => backflip angle progresses negatively
     let sawEarlyRecovery = false;
-    let maxAbsAngle = 0;
+    let prevAngle = 0;
     let maxOmega = 0;
     let landedFrame = -1;
 
@@ -345,10 +346,23 @@ test('backflipping onto a higher platform adapts early to land cleanly upright o
       );
       assertAllPointsWithinBounds(`elev stepH=${stepHeight} f=${f}`, player, world.width, world.height);
 
+      if (player.backflipActive) {
+        const angle = player.backflipAngle ?? 0;
+        const omega = player.backflipAngVel ?? 0;
+        assert.ok(
+          (angle - prevAngle) * expectedFlipSign >= -1e-6,
+          `Backflip angle must never reverse direction (stepH=${stepHeight}, prev=${prevAngle.toFixed(3)}, cur=${angle.toFixed(3)})`
+        );
+        assert.ok(
+          omega * expectedFlipSign >= -1e-6,
+          `Backflip angular velocity must never reverse direction (stepH=${stepHeight}, omega=${omega.toFixed(3)})`
+        );
+        prevAngle = angle;
+      }
+
       if (player.backflipRecoveringEarly) {
         sawEarlyRecovery = true;
       }
-      maxAbsAngle = Math.max(maxAbsAngle, Math.abs(player.backflipAngle ?? 0));
       maxOmega = Math.max(maxOmega, Math.abs(player.backflipAngVel ?? 0));
 
       if (player.grounded && f > 4) {
@@ -359,11 +373,7 @@ test('backflipping onto a higher platform adapts early to land cleanly upright o
 
     assert.ok(landedFrame > 0, `Should land on elevated platform (stepH=${stepHeight})`);
     assert.equal(player.groundY, platY, `Should land cleanly on higher platform surface (${platY})`);
-    assert.equal(sawEarlyRecovery, true, `Should engage adaptive early balance recovery (stepH=${stepHeight})`);
-    assert.ok(
-      maxAbsAngle < Math.PI * 1.1,
-      `Should balance upright early instead of forcing full 360 spin (maxAngle=${maxAbsAngle.toFixed(2)})`
-    );
+    assert.equal(sawEarlyRecovery, true, `Should engage adaptive elevated balance recovery (stepH=${stepHeight})`);
     assert.ok(maxOmega <= 16, `Recovery angular velocity must stay controlled, got ${maxOmega.toFixed(2)}`);
     assert.ok((player.backflipLandTimer ?? 0) > 0, 'Should trigger smooth backflip landing absorption');
 

@@ -145,6 +145,7 @@ export type InteractTargetKind =
   | 'browserRefresh'
   | 'browserHome'
   | 'browserSearch'
+  | 'browserSearchClear'
   | 'browserSearchSubmit'
   | 'browserQuickLink'
   | 'browserPageAction'
@@ -262,6 +263,8 @@ export interface Stickman {
   hangClimbCooldown?: number;
   suppressedHangSurfaces?: Array<{ appId: AppId; kind: WindowSurfaceKind }>;
   prevDownHeld: boolean;
+  downHoldTime?: number;
+  dropToTaskbar?: boolean;
   coyoteTimer: number;
   jumpBufferTimer: number;
   wallClingSide: -1 | 0 | 1; // -1 = clinging to wall on left, 1 = wall on right
@@ -345,6 +348,7 @@ export interface Stickman {
   backflipStartGroundY?: number;
   backflipRecoveringEarly?: boolean;
   backflipRecoverTarget?: number;
+  backflipFootBalance?: number;
   backflipLandTimer?: number;
   backflipGraceTimer?: number;
   backflipPreTurnFacing?: 1 | -1;
@@ -718,7 +722,11 @@ export interface BrowserWindowState {
   downloadIconRect: Rect;
   extensionsIconRect: Rect;
   searchBarRect: Rect;
+  searchClearRect: Rect;
   searchSubmitRect: Rect;
+  searchHoldSource?: 'pointer' | 'stickman' | null;
+  searchHoldTime?: number;
+  searchHoldSpaceInserted?: boolean;
   adBannerRect: Rect;
   warningBoxRect: Rect;
   newHeaderRect: Rect;
@@ -781,6 +789,8 @@ export interface NotepadState {
   letters: NotepadLetterEntity[];
   lineRects: Rect[];
   hoveredLetterId: number | null;
+  grabHoldLetterId?: number | null;
+  grabHoldTime?: number;
 }
 
 export interface DesktopWorld {

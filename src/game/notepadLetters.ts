@@ -18,6 +18,7 @@ export const NOTEPAD_CHAR_ADVANCE = 8.4;
 export const NOTEPAD_TILE_WIDTH = 9.2;
 export const NOTEPAD_TILE_HEIGHT = 18;
 export const NOTEPAD_LINE_HEIGHT = 28;
+export const NOTEPAD_LETTER_GRAB_HOLD_SEC = 0.2;
 const NOTEPAD_TITLEBAR_H = 40;
 
 export interface NotepadLetterStepEvents {
@@ -98,6 +99,8 @@ export function createDefaultNotepadState(
     letters: buildLettersFromSentences(cleanSentences),
     lineRects: [],
     hoveredLetterId: null,
+    grabHoldLetterId: null,
+    grabHoldTime: 0,
   };
 }
 
@@ -295,6 +298,7 @@ function isStickmanFreeToGrabLetter(st: Stickman): boolean {
     !st.hasBrush &&
     !st.hasWarningBanner &&
     !st.hasLetter &&
+    !st.swordPickupReach?.active &&
     !st.brushPickupReach?.active &&
     !st.warningPickupReach?.active &&
     !st.letterPickupReach?.active &&
@@ -382,9 +386,21 @@ export function stepNotepadLetterPhysics(
     }
   }
 
-  // 2. Highlight nearest grab-able docked letter inside Notepad for clear feedback
+  // 2. Track subtle nearest docked letter inside Notepad
+  const higherPriorityGrabActive =
+    Boolean(activeStickman.swordPickupReach?.active) ||
+    Boolean(activeStickman.warningPickupReach?.active) ||
+    Boolean(activeStickman.brushPickupReach?.active) ||
+    world.browser.warningBanner.grabHoldSource != null ||
+    world.warningEntities.some((w) => w.grabHoldSource != null);
+
   notepadState.hoveredLetterId = null;
-  if (notepadOpen && isNotepadDockUnoccluded && isStickmanFreeToGrabLetter(activeStickman)) {
+  if (
+    notepadOpen &&
+    isNotepadDockUnoccluded &&
+    !higherPriorityGrabActive &&
+    isStickmanFreeToGrabLetter(activeStickman)
+  ) {
     let bestDockId: number | null = null;
     let bestDockDist = 62;
     for (const letter of notepadState.letters) {
@@ -399,9 +415,11 @@ export function stepNotepadLetterPhysics(
     notepadState.hoveredLetterId = bestDockId;
   }
 
-  // 3. Start pickup on Grab/Throw press when activeStickman is free
-  if (ctrl.pressed && isStickmanFreeToGrabLetter(activeStickman)) {
-    // 3a. World thrown/grounded letters take priority
+  // 3. Pickup on Grab/Throw: grounded/thrown world letters grab immediately; Notepad docked letters require short hold
+  const canTryLetterGrab = !higherPriorityGrabActive && isStickmanFreeToGrabLetter(activeStickman);
+  let startedWorldGrab = false;
+  if (ctrl.pressed && canTryLetterGrab) {
+    // 3a. World thrown/grounded letters take priority over docked Notepad letters
     let bestWorldLetter: NotepadLetterEntity | null = null;
     let bestWorldDist = 64;
     for (const letter of notepadState.letters) {
@@ -421,6 +439,9 @@ export function stepNotepadLetterPhysics(
     }
 
     if (bestWorldLetter) {
+      startedWorldGrab = true;
+      notepadState.grabHoldLetterId = null;
+      notepadState.grabHoldTime = 0;
       activeStickman.facing = bestWorldLetter.x >= activeStickman.points.pelvis.x ? 1 : -1;
       activeStickman.letterPickupReach = {
         active: true,
@@ -433,8 +454,8 @@ export function stepNotepadLetterPhysics(
         duration: bestWorldLetter.grounded ? 0.2 : 0.15,
         picked: false,
       };
-    } else if (notepadOpen && isNotepadDockUnoccluded) {
-      // 3b. Individual letters inside Notepad
+    } else if (notepadOpen && isNotepadDockUnoccluded && ctrl.rawHeld) {
+      // 3b. Arm moderate/short hold for docked letters inside Notepad
       let bestDockLetter: NotepadLetterEntity | null = null;
       let bestDockDist = 62;
       for (const letter of notepadState.letters) {
@@ -448,19 +469,57 @@ export function stepNotepadLetterPhysics(
       }
       if (bestDockLetter) {
         activeStickman.facing = bestDockLetter.x >= activeStickman.points.pelvis.x ? 1 : -1;
+        notepadState.grabHoldLetterId = bestDockLetter.id;
+        notepadState.grabHoldTime = 0;
+      } else {
+        notepadState.grabHoldLetterId = null;
+        notepadState.grabHoldTime = 0;
+      }
+    }
+  }
+
+  if (
+    !startedWorldGrab &&
+    ctrl.rawHeld &&
+    !ctrl.pressed &&
+    canTryLetterGrab &&
+    notepadOpen &&
+    isNotepadDockUnoccluded &&
+    notepadState.grabHoldLetterId != null
+  ) {
+    const holdTarget = notepadState.letters.find(
+      (l) => l.id === notepadState.grabHoldLetterId && l.status === 'docked'
+    );
+    if (
+      holdTarget &&
+      !isEntityOccludedByOtherWindow(world, 'notepad', holdTarget.x, holdTarget.y) &&
+      minStickmanDistToPoint(activeStickman, holdTarget.x, holdTarget.y) <= 68
+    ) {
+      notepadState.hoveredLetterId = holdTarget.id;
+      notepadState.grabHoldTime = (notepadState.grabHoldTime ?? 0) + dt;
+      activeStickman.facing = holdTarget.x >= activeStickman.points.pelvis.x ? 1 : -1;
+      if (notepadState.grabHoldTime >= NOTEPAD_LETTER_GRAB_HOLD_SEC) {
+        notepadState.grabHoldLetterId = null;
+        notepadState.grabHoldTime = 0;
         activeStickman.letterPickupReach = {
           active: true,
           source: 'dock',
-          letterId: bestDockLetter.id,
-          side: bestDockLetter.x >= activeStickman.points.pelvis.x ? 'right' : 'left',
-          targetX: bestDockLetter.x,
-          targetY: bestDockLetter.y,
+          letterId: holdTarget.id,
+          side: holdTarget.x >= activeStickman.points.pelvis.x ? 'right' : 'left',
+          targetX: holdTarget.x,
+          targetY: holdTarget.y,
           elapsed: 0,
-          duration: 0.18,
+          duration: 0.2,
           picked: false,
         };
       }
+    } else {
+      notepadState.grabHoldLetterId = null;
+      notepadState.grabHoldTime = 0;
     }
+  } else if (!ctrl.rawHeld || !canTryLetterGrab || !notepadOpen || !isNotepadDockUnoccluded) {
+    notepadState.grabHoldLetterId = null;
+    notepadState.grabHoldTime = 0;
   }
 
   // 4. Update all carried, thrown, and placed letters

@@ -96,7 +96,11 @@ export function createDefaultBrowserState(): BrowserWindowState {
     downloadIconRect: { x: 0, y: 0, width: 0, height: 0 },
     extensionsIconRect: { x: 0, y: 0, width: 0, height: 0 },
     searchBarRect: { x: 0, y: 0, width: 0, height: 0 },
+    searchClearRect: { x: 0, y: 0, width: 0, height: 0 },
     searchSubmitRect: { x: 0, y: 0, width: 0, height: 0 },
+    searchHoldSource: null,
+    searchHoldTime: 0,
+    searchHoldSpaceInserted: false,
     adBannerRect: { x: 0, y: 0, width: 0, height: 0 },
     warningBoxRect: { x: 0, y: 0, width: 0, height: 0 },
     newHeaderRect: { x: 0, y: 0, width: 0, height: 0 },
@@ -1167,6 +1171,15 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
     }
   }
 
+  // Search bar long-press: holding search bar inserts a space to separate words
+  if (world.browser.searchHoldSource && !world.browser.searchHoldSpaceInserted) {
+    world.browser.searchHoldTime = (world.browser.searchHoldTime ?? 0) + dt;
+    if (world.browser.searchHoldTime >= 0.35) {
+      insertBrowserSearchSpace(world);
+      world.browser.searchHoldSpaceInserted = true;
+    }
+  }
+
   updateBrowserLayoutRects(world);
   layoutNotepadLetters(world);
   layoutSystemTray(world);
@@ -1342,6 +1355,9 @@ export function resetBrowserToFreshSessionInPlace(world: DesktopWorld): void {
   bState.searchFeedback = '';
   bState.searchPresetIndex = 0;
   bState.selectedShortcutIndex = null;
+  bState.searchHoldSource = null;
+  bState.searchHoldTime = 0;
+  bState.searchHoldSpaceInserted = false;
   bState.sandboxNotes = [];
   bState.sandboxGridEnabled = false;
   bState.scrollbar.scrollOffset = 0;
@@ -1477,6 +1493,7 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.downloadIconRect = { ...offRect };
     bState.extensionsIconRect = { ...offRect };
     bState.searchBarRect = { ...offRect };
+    bState.searchClearRect = { ...offRect };
     bState.searchSubmitRect = { ...offRect };
     bState.adBannerRect = { ...offRect };
     bState.warningBoxRect = { ...offRect };
@@ -1579,6 +1596,7 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
 
   if (!world.systemMetrics.wifiConnected) {
     bState.searchBarRect = { ...offRect };
+    bState.searchClearRect = { ...offRect };
     bState.searchSubmitRect = { ...offRect };
     bState.adBannerRect = { ...offRect };
     bState.warningBoxRect = { ...offRect };
@@ -1628,6 +1646,17 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
       width: Math.max(88, barW - submitW - 4),
       height: barH,
     };
+    if (bState.searchQuery.length > 0 && bState.searchBarRect.width >= 68) {
+      const clearSize = 18;
+      bState.searchClearRect = {
+        x: bState.searchBarRect.x + bState.searchBarRect.width - clearSize - 5,
+        y: bState.searchBarRect.y + (bState.searchBarRect.height - clearSize) * 0.5,
+        width: clearSize,
+        height: clearSize,
+      };
+    } else {
+      bState.searchClearRect = { ...offRect };
+    }
     bState.searchSubmitRect = {
       x: barX + barW - submitW,
       y: barY,
@@ -1656,6 +1685,7 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     }));
   } else if (activeTab.pageKind === 'content') {
     bState.searchBarRect = { ...offRect };
+    bState.searchClearRect = { ...offRect };
     bState.searchSubmitRect = { ...offRect };
     bState.quickLinkRects = [];
     bState.pageActionRects = [];
@@ -1780,6 +1810,17 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
       width: Math.max(58, totalSearchW - submitW - 4),
       height: barH,
     };
+    if (bState.searchQuery.length > 0 && bState.searchBarRect.width >= 60) {
+      const clearSize = 18;
+      bState.searchClearRect = {
+        x: bState.searchBarRect.x + bState.searchBarRect.width - clearSize - 5,
+        y: bState.searchBarRect.y + (bState.searchBarRect.height - clearSize) * 0.5,
+        width: clearSize,
+        height: clearSize,
+      };
+    } else {
+      bState.searchClearRect = { ...offRect };
+    }
     bState.searchSubmitRect = {
       x: viewX + totalSearchW - submitW,
       y: barY,
@@ -2093,6 +2134,93 @@ export function submitBrowserSearch(world: DesktopWorld, customQuery?: string): 
   return 'search';
 }
 
+export function insertBrowserSearchSpace(world: DesktopWorld): boolean {
+  const bState = world.browser;
+  if (bState.searchQuery.length >= 48) return false;
+  bState.searchQuery = `${bState.searchQuery} `;
+  bState.searchFocused = true;
+  bState.searchFeedback = 'Space added';
+  updateBrowserLayoutRects(world);
+  return true;
+}
+
+export function beginBrowserSearchPress(
+  world: DesktopWorld,
+  source: 'pointer' | 'stickman'
+): void {
+  const bState = world.browser;
+  bState.searchFocused = true;
+  bState.searchHoldSource = source;
+  bState.searchHoldTime = 0;
+  bState.searchHoldSpaceInserted = false;
+}
+
+export function endBrowserSearchPress(
+  world: DesktopWorld,
+  source?: 'pointer' | 'stickman'
+): void {
+  const bState = world.browser;
+  if (source && bState.searchHoldSource !== source) return;
+  bState.searchHoldSource = null;
+  bState.searchHoldTime = 0;
+  bState.searchHoldSpaceInserted = false;
+}
+
+export function ejectBrowserSearchLetters(world: DesktopWorld): boolean {
+  const bState = world.browser;
+  const placedLetters = (world.notepad?.letters ?? []).filter((l) => l.status === 'placed');
+  const hadContent = bState.searchQuery.length > 0 || placedLetters.length > 0;
+  if (!hadContent) return false;
+
+  const sr = bState.searchBarRect;
+  const browserApp = world.apps.find((a) => a.id === 'browser');
+  const br = browserApp?.currentRect;
+  const baseCenterX =
+    sr.width > 16
+      ? sr.x + sr.width * 0.45
+      : br
+        ? br.x + br.width * 0.5
+        : world.width * 0.5;
+  const baseCenterY =
+    sr.height > 8
+      ? sr.y + sr.height * 0.5
+      : br
+        ? br.y + 110
+        : world.height * 0.4;
+
+  const count = placedLetters.length;
+  for (let i = 0; i < count; i++) {
+    const letter = placedLetters[i];
+    const spreadNorm = count === 1 ? 0 : (i / (count - 1)) * 2 - 1;
+    const startX = clamp(baseCenterX + spreadNorm * Math.min(72, count * 9), 16, Math.max(16, world.width - 16));
+    const startY = clamp(baseCenterY, 18, Math.max(18, world.height - world.taskbarHeight - 16));
+    letter.status = 'thrown';
+    letter.carrierId = null;
+    letter.lastThrowerId = null;
+    letter.grounded = false;
+    letter.flightTime = 0.16;
+    letter.insideWindowId = 'browser';
+    letter.placedAnimTimer = 0;
+    letter.justPickedThisPress = false;
+    letter.throwArmed = false;
+    letter.throwHoldTime = 0;
+    letter.x = startX;
+    letter.y = startY;
+    letter.vx = spreadNorm * 235 + (i % 2 === 0 ? -55 : 55);
+    letter.vy = -195 - (i % 3) * 42;
+    letter.angle = spreadNorm * 0.4;
+  }
+
+  bState.searchQuery = '';
+  bState.searchFocused = false;
+  bState.searchFeedback = '';
+  bState.searchHoldSource = null;
+  bState.searchHoldTime = 0;
+  bState.searchHoldSpaceInserted = false;
+  updateBrowserLayoutRects(world);
+  return true;
+}
+
 export function interactBrowserSearchBar(world: DesktopWorld): boolean {
   const bState = world.browser;
   if (!bState.searchFocused) {
@@ -2288,8 +2416,14 @@ export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: num
     submitBrowserSearch(world);
     return true;
   }
+  if (bState.searchClearRect.width > 4 && pointInRect(wx, wy, bState.searchClearRect, 3)) {
+    return ejectBrowserSearchLetters(world);
+  }
   if (bState.searchBarRect.width > 0 && pointInRect(wx, wy, bState.searchBarRect, 2)) {
-    interactBrowserSearchBar(world);
+    bState.searchFocused = true;
+    bState.searchFeedback = bState.searchQuery.trim()
+      ? 'Press go to view search results (hold for space)'
+      : 'Type or place letters to search (hold for space)';
     return true;
   }
 
@@ -2572,6 +2706,12 @@ export function getHighlightedInteractTarget(
         probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchBarRect, 24))
       ) {
         winCandidates.push(makeCandidate({ kind: 'browserSearch', rect: bState.searchBarRect, appId: 'browser' }, 0));
+      } else if (
+        !stickman.hasLetter &&
+        isVisibleAt(bState.searchClearRect) &&
+        probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchClearRect, 10))
+      ) {
+        winCandidates.push(makeCandidate({ kind: 'browserSearchClear', rect: bState.searchClearRect, appId: 'browser' }, 0));
       } else if (isVisibleAt(bState.searchSubmitRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchSubmitRect, bPad))) {
         winCandidates.push(makeCandidate({ kind: 'browserSearchSubmit', rect: bState.searchSubmitRect, appId: 'browser' }, 1));
       } else if (isVisibleAt(bState.searchBarRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchBarRect, bPad))) {
@@ -3073,6 +3213,9 @@ export function executeInteractTarget(
   } else if (reach.targetKind === 'browserHome') {
     bringWindowToFront(world, 'browser');
     feedback.browserInteracted = navigateBrowserPage(world, 'newtab');
+  } else if (reach.targetKind === 'browserSearchClear') {
+    bringWindowToFront(world, 'browser');
+    feedback.browserInteracted = ejectBrowserSearchLetters(world);
   } else if (reach.targetKind === 'browserSearchSubmit') {
     bringWindowToFront(world, 'browser');
     submitBrowserSearch(world);
@@ -3082,7 +3225,8 @@ export function executeInteractTarget(
     if (actor && actor.hasLetter && tryPlaceCarriedLetterInSearchBar(world, actor)) {
       feedback.browserInteracted = true;
     } else {
-      feedback.browserInteracted = interactBrowserSearchBar(world);
+      world.browser.searchFocused = true;
+      feedback.browserInteracted = true;
     }
   } else if (reach.targetKind === 'browserQuickLink') {
     bringWindowToFront(world, 'browser');

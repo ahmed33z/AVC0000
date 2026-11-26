@@ -7,11 +7,13 @@ import { CHARACTER_ORDER } from './game/characterState';
 import { triggerContextMenuOption } from './game/cursorAi';
 import {
   beginBrowserScrollbarPress,
+  beginBrowserSearchPress,
   bringWindowToFront,
   closeAppFromStickman,
   closeContextMenu,
   dismissWorldWarningAtPoint,
   endBrowserScrollbarPress,
+  endBrowserSearchPress,
   getAppsInZOrder,
   handleBrowserPointClick,
   isPointOccludedByFrontWindow,
@@ -442,6 +444,16 @@ export default function App() {
               return;
             }
             if (handleBrowserPointClick(world, pt.x, pt.y)) {
+              const bState = world.browser;
+              if (
+                bState.searchFocused &&
+                bState.searchBarRect.width > 0 &&
+                pointInRect(pt.x, pt.y, bState.searchBarRect, 2) &&
+                !(bState.searchClearRect.width > 4 && pointInRect(pt.x, pt.y, bState.searchClearRect, 3)) &&
+                !(bState.searchSubmitRect.width > 0 && pointInRect(pt.x, pt.y, bState.searchSubmitRect, 2))
+              ) {
+                beginBrowserSearchPress(world, 'pointer');
+              }
               soundEngine.play('startToggle');
             }
           } else {
@@ -666,6 +678,7 @@ export default function App() {
       const rt = runtimeRef.current;
       if (rt) {
         endBrowserScrollbarPress(rt.sim.world);
+        endBrowserSearchPress(rt.sim.world);
       }
     };
 
@@ -685,8 +698,11 @@ export default function App() {
 
     const onPointerUp = () => {
       const rt = runtimeRef.current;
-      if (rt && rt.sim.world.browser.scrollbar.holdSource !== 'stickman') {
-        endBrowserScrollbarPress(rt.sim.world);
+      if (rt) {
+        if (rt.sim.world.browser.scrollbar.holdSource !== 'stickman') {
+          endBrowserScrollbarPress(rt.sim.world);
+        }
+        endBrowserSearchPress(rt.sim.world, 'pointer');
       }
     };
 
