@@ -52,7 +52,10 @@ const BACKFLIP_GRAVITY_SCALE = 0.66;
 const BACKFLIP_TURN_GRACE = 0.16;
 const DOWN_TO_TASKBAR_HOLD_SEC = 0.24;
 const DOWN_TO_TASKBAR_HANG_HOLD_SEC = 0.60;
-const MOONWALK_SPEED = 165;
+const MOONWALK_SPEED = 110;
+const MOONWALK_CYCLE_DIST = 54.0;
+const MOONWALK_FRONT_X = 8.0;
+const MOONWALK_REAR_X = -17.9;
 const MOONWALK_DRAW_DURATION = 0.30;
 const MOONWALK_TUCK_DURATION = 0.26;
 const WALL_JUMP_VX = 485;
@@ -459,11 +462,13 @@ function solveConstraints(stickman: Stickman, reverse = false, allowLimbUncross 
   enforceMinSeparation(pts.head, pts.rHand, 14, 2.0, 1, 0.4);
 
   const f = stickman.facing;
-  if (!allowLimbUncross || (pts.rFoot.x - pts.lFoot.x) * f >= 4.0) {
-    enforceMinSeparation(pts.lFoot, pts.rFoot, 6.0, 1.8, 1, 0);
-  }
-  if (!allowLimbUncross || (pts.rKnee.x - pts.lKnee.x) * f >= 3.0) {
-    enforceMinSeparation(pts.lKnee, pts.rKnee, 6.0, 1.8, 1, 0);
+  if ((stickman.moonwalkPhase ?? 'none') === 'none') {
+    if (!allowLimbUncross || (pts.rFoot.x - pts.lFoot.x) * f >= 4.0) {
+      enforceMinSeparation(pts.lFoot, pts.rFoot, 6.0, 1.8, 1, 0);
+    }
+    if (!allowLimbUncross || (pts.rKnee.x - pts.lKnee.x) * f >= 3.0) {
+      enforceMinSeparation(pts.lKnee, pts.rKnee, 6.0, 1.8, 1, 0);
+    }
   }
   if (!allowLimbUncross || (pts.rHand.x - pts.lHand.x) * f >= 4.0) {
     enforceMinSeparation(pts.lHand, pts.rHand, 6.0, 1.8, 1, 0);
@@ -3649,6 +3654,8 @@ export function stepStickmanPhysics(
     const refPoint = stickman.backflipActive ? pts.neck : pelvis;
     pelvisVx = (refPoint.x - refPoint.prevX) / subDt;
     pelvisVy = (refPoint.y - refPoint.prevY) / subDt;
+    const mwPreVerletX = pts.pelvis.x;
+    let mwLockedSubVx: number | null = null;
 
     // 1. Controlled horizontal locomotion & immediate idle settling
     const mwPhaseSub = stickman.moonwalkPhase ?? 'none';
@@ -3670,6 +3677,12 @@ export function stepStickmanPhysics(
           const diff = mwTargetVx - pelvisVx;
           const step = Math.sign(diff) * Math.min(Math.abs(diff), GROUND_ACCEL * subDt);
           nextVx = pelvisVx + step;
+          if (mwPhaseSub === 'active' && Math.abs(mwTargetVx - nextVx) < 0.05) {
+            nextVx = mwTargetVx;
+          }
+          if (!stickman.cursorGrabbed) {
+            mwLockedSubVx = nextVx;
+          }
         }
         const dvx = (nextVx - pelvisVx) * subDt;
         for (const k of allPointKeys) {
@@ -3784,9 +3797,17 @@ export function stepStickmanPhysics(
 
     for (const key of allPointKeys) {
       const pt = pts[key];
-      let vx =
-        (pt.x - pt.prevX) *
-        (dampIdle ? 0.52 : isWallCling ? 0.2 : stickman.backflipActive ? 0.9994 : 0.985);
+      const xDrag =
+        dampIdle
+          ? 0.52
+          : isWallCling
+            ? 0.2
+            : stickman.backflipActive
+              ? 0.9994
+              : mwLockedSubVx !== null && key === 'pelvis'
+                ? 1
+                : 0.985;
+      let vx = (pt.x - pt.prevX) * xDrag;
       // No artificial slow-motion vertical air drag when falling
       let vy = (pt.y - pt.prevY) * (dampIdle ? 0.92 : 0.9995);
 
@@ -3826,10 +3847,10 @@ export function stepStickmanPhysics(
 
     // 3. Advance stride phase (or Moonwalk footwork cycle) continuously by horizontal speed traveled
     const stepVx = (pts.pelvis.x - pts.pelvis.prevX) / subDt;
-    if (inMwSub && Math.abs(stepVx) > 6) {
-      const clampedMwSpeed = Math.min(Math.abs(stepVx), MOONWALK_SPEED * 1.35);
+    if (inMwSub && Math.abs(stepVx) > 2) {
+      const clampedMwSpeed = Math.min(Math.abs(stepVx), MOONWALK_SPEED * 1.45);
       stickman.moonwalkGlidePhase =
-        (stickman.moonwalkGlidePhase ?? 0) + clampedMwSpeed * subDt * (Math.PI / 26);
+        (stickman.moonwalkGlidePhase ?? 0) + clampedMwSpeed * subDt * (Math.PI / MOONWALK_CYCLE_DIST);
       if ((stickman.moonwalkGlidePhase ?? 0) > Math.PI * 200) {
         stickman.moonwalkGlidePhase = (stickman.moonwalkGlidePhase ?? 0) - Math.PI * 200;
       }
@@ -5061,18 +5082,19 @@ export function stepStickmanPhysics(
         const gPhase = stickman.moonwalkGlidePhase ?? 0;
         const halfBeat = Math.floor(gPhase / Math.PI) % 2;
         const beatU = (gPhase % Math.PI) / Math.PI;
-        const swapBlend = smoothStep01(beatU / 0.16);
         const grooveDip =
           mwPhaseSub === 'active'
-            ? Math.sin(beatU * Math.PI) * 1.0
-            : 0.7 * footAmp * Math.sin(beatU * Math.PI);
+            ? Math.sin(beatU * Math.PI) * 0.15
+            : 0.12 * footAmp * Math.sin(beatU * Math.PI);
 
-        // Relaxed MJ knee-flex pelvis height so both the flat-sliding sole and popped-heel tiptoe stay grounded
+        // Pelvis height calibrated so rear foot at MOONWALK_REAR_X reaches full 36px leg extension flat on the floor
+        const mwPelvisHeight =
+          (mwPhaseSub === 'active' ? 36.1 : 34.4 + 1.7 * footAmp) - grooveDip;
         const targetMwPelvisY = Math.max(
-          standSurfaceY - (36.2 - grooveDip),
+          standSurfaceY - mwPelvisHeight,
           Math.min(standSurfaceY - 11, SCREEN_MARGIN + pts.head.radius + 10)
         );
-        springTo(pts.pelvis, px, targetMwPelvisY, 0.38, 0.7);
+        springTo(pts.pelvis, px, targetMwPelvisY, 0.48);
 
         const mwPx = pts.pelvis.x;
         const mwPy = pts.pelvis.y;
@@ -5080,7 +5102,7 @@ export function stepStickmanPhysics(
         const mwHeadTilt =
           vf *
           (0.24 * headTiltRatio +
-            (mwPhaseSub === 'active' ? Math.sin(gPhase * 2) * 0.018 : 0));
+            (mwPhaseSub === 'active' ? Math.sin(gPhase * 2) * 0.015 : 0));
 
         const mwChestX = mwPx + Math.sin(mwSpineAngle) * 15;
         const mwChestY = mwPy - Math.cos(mwSpineAngle) * 15;
@@ -5093,35 +5115,96 @@ export function stepStickmanPhysics(
         springTo(pts.neck, mwNeckX, mwNeckY, 0.40, 0.45);
         springTo(pts.head, mwHeadX, mwHeadY, 0.42, 0.45);
 
-        // Authentic Moonwalk footwork:
-        // - Flat foot glides smoothly backward (+13 -> -13) with sole flush on ground (heelLift = 0 after brief 16% drop)
-        // - Tiptoe foot stays anchored in world space (-13 -> +13 relative to pelvis) with heel popped UP on toes (zero air-step)
+        // Authentic Moonwalk silhouette (pure stick legs, no extra drawn foot/toe segments):
+        // - Sliding leg starts planted flat in front (+8.0) and glides flat across the ground to rear (-17.9),
+        //   straightening cleanly into a fully extended, unbent rear leg
+        // - Advancing leg lifts slightly, bends at the knee as it travels forward, and plants flat in front for the next glide
+        // - C0 continuous endpoints across half-beat swaps so leg transitions are completely seamless
         const mwFloorY = standSurfaceY - 4.5;
-        const heelPopRaise = 4.6;
-        const flatHeelLift = (1 - swapBlend) * footAmp;
-        const tipHeelLift = swapBlend * footAmp;
+        const frontKneeLift = 6.2;
 
-        const flatX = mwPx + vf * (13.0 - 26.0 * beatU) * footAmp;
-        const flatY = mwFloorY - heelPopRaise * flatHeelLift;
-        const tipX = mwPx + vf * (-13.0 + 26.0 * beatU) * footAmp;
-        const tipY = mwFloorY - heelPopRaise * tipHeelLift;
+        const liftUpBlend = smoothStep01((beatU - 0.04) / 0.24);
+        const plantDownBlend = 1 - smoothStep01((beatU - 0.74) / 0.22);
+        const trailLift = 0;
+        const leadLift = liftUpBlend * plantDownBlend * footAmp;
+
+        const trailU = Math.min(1, beatU / 0.92);
+        const trailProgress = 1 - Math.pow(1 - trailU, 1.35);
+        const trailRelX = MOONWALK_FRONT_X + (MOONWALK_REAR_X - MOONWALK_FRONT_X) * trailProgress;
+        const trailX = mwPx + vf * trailRelX * footAmp;
+        const trailY = mwFloorY;
+
+        const drawForwardT = smoothStep01(Math.min(1, beatU / 0.74));
+        const leadRelX = MOONWALK_REAR_X + (MOONWALK_FRONT_X - MOONWALK_REAR_X) * drawForwardT;
+        const leadX = mwPx + vf * leadRelX * footAmp;
+        const leadY = mwFloorY - frontKneeLift * leadLift;
 
         const baseSpread = 4.8 * (1 - footAmp);
-        const lRawX = halfBeat === 0 ? tipX - vf * baseSpread : flatX - vf * baseSpread;
-        const lRawY = halfBeat === 0 ? tipY : flatY;
-        const rRawX = halfBeat === 0 ? flatX + vf * baseSpread : tipX + vf * baseSpread;
-        const rRawY = halfBeat === 0 ? flatY : tipY;
+        const trailSideOffset = halfBeat === 0 ? vf * baseSpread : -vf * baseSpread;
+        const leadSideOffset = halfBeat === 0 ? -vf * baseSpread : vf * baseSpread;
 
-        stickman.moonwalkLeftHeelLift = halfBeat === 0 ? tipHeelLift : flatHeelLift;
-        stickman.moonwalkRightHeelLift = halfBeat === 0 ? flatHeelLift : tipHeelLift;
+        const trailLegIK = computeTwoBoneJoint(
+          mwPx,
+          mwPy,
+          trailX + trailSideOffset,
+          trailY,
+          18,
+          18,
+          vfBendDir,
+          0
+        );
+        const leadLegIK = computeTwoBoneJoint(
+          mwPx,
+          mwPy,
+          leadX + leadSideOffset,
+          leadY,
+          18,
+          18,
+          vfBendDir,
+          0
+        );
 
-        const lLegMw = computeTwoBoneJoint(mwPx, mwPy, lRawX, lRawY, 18, 18, vfBendDir, 0);
-        const rLegMw = computeTwoBoneJoint(mwPx, mwPy, rRawX, rRawY, 18, 18, vfBendDir, 0);
+        // Straighten trailing knee cleanly once the sliding leg reaches full rear extension (no bone compression)
+        const rawTrailDx = trailX + trailSideOffset - mwPx;
+        const rawTrailDy = trailY - mwPy;
+        const rawTrailDist = Math.hypot(rawTrailDx, rawTrailDy) || 0.001;
+        const clampedTrailDist = Math.min(rawTrailDist, 35.98);
+        const trailEndX =
+          rawTrailDist > 35.85
+            ? mwPx + (rawTrailDx / rawTrailDist) * clampedTrailDist
+            : trailLegIK.endX;
+        const trailEndY =
+          rawTrailDist > 35.85
+            ? mwPy + (rawTrailDy / rawTrailDist) * clampedTrailDist
+            : trailLegIK.endY;
+        const rearStraightT = smoothStep01((clampedTrailDist - 35.80) / 0.18) * footAmp;
+        const trailMidKneeX = (mwPx + trailEndX) * 0.5;
+        const trailMidKneeY = (mwPy + trailEndY) * 0.5;
+        const trailKneeX = trailLegIK.x + (trailMidKneeX - trailLegIK.x) * rearStraightT;
+        const trailKneeY = trailLegIK.y + (trailMidKneeY - trailLegIK.y) * rearStraightT;
+
+        const lKneeTargetX = halfBeat === 0 ? leadLegIK.x : trailKneeX;
+        const lKneeTargetY = halfBeat === 0 ? leadLegIK.y : trailKneeY;
+        const lFootTargetX = halfBeat === 0 ? leadLegIK.endX : trailEndX;
+        const lFootTargetY = halfBeat === 0 ? leadLegIK.endY : trailEndY;
+
+        const rKneeTargetX = halfBeat === 0 ? trailKneeX : leadLegIK.x;
+        const rKneeTargetY = halfBeat === 0 ? trailKneeY : leadLegIK.y;
+        const rFootTargetX = halfBeat === 0 ? trailEndX : leadLegIK.endX;
+        const rFootTargetY = halfBeat === 0 ? trailEndY : leadLegIK.endY;
+
+        stickman.moonwalkLeftHeelLift = halfBeat === 0 ? leadLift : trailLift;
+        stickman.moonwalkRightHeelLift = halfBeat === 0 ? trailLift : leadLift;
+
         const mwKneeCeiling = standSurfaceY - 12.5;
-        springTo(pts.lKnee, lLegMw.x, Math.min(lLegMw.y, mwKneeCeiling), 0.40, 0.45);
-        springTo(pts.rKnee, rLegMw.x, Math.min(rLegMw.y, mwKneeCeiling), 0.40, 0.45);
-        springTo(pts.lFoot, lLegMw.endX, lLegMw.endY, 0.48, 0.45);
-        springTo(pts.rFoot, rLegMw.endX, rLegMw.endY, 0.48, 0.45);
+        const kneeSpring = 0.48 + 0.42 * footAmp;
+        const kneeVelKeep = 0.25 * (1 - footAmp);
+        const footSpring = 0.55 + 0.40 * footAmp;
+        const footVelKeep = 0.25 * (1 - footAmp);
+        springTo(pts.lKnee, lKneeTargetX, Math.min(lKneeTargetY, mwKneeCeiling), kneeSpring, kneeVelKeep);
+        springTo(pts.rKnee, rKneeTargetX, Math.min(rKneeTargetY, mwKneeCeiling), kneeSpring, kneeVelKeep);
+        springTo(pts.lFoot, lFootTargetX, lFootTargetY, footSpring, footVelKeep);
+        springTo(pts.rFoot, rFootTargetX, rFootTargetY, footSpring, footVelKeep);
 
         // Larger, properly proportioned MJ fedora seated snugly over the upper portion of the tilted head
         const backPocketX = mwPx - vf * 11.5;
@@ -5134,8 +5217,8 @@ export function stepStickmanPhysics(
         const hatSeatOffset = hr * 0.34;
         const hatCrownX = mwHeadX + Math.sin(mwHeadTilt) * hatSeatOffset + vf * 0.8;
         const hatCrownY = mwHeadY - Math.cos(mwHeadTilt) * hatSeatOffset;
-        const brimLocalX = vf * 11.2;
-        const brimLocalY = 1.4;
+        const brimLocalX = vf * 13.8;
+        const brimLocalY = 2.8;
         const brimGripX =
           hatCrownX + Math.cos(hatRestAngle) * brimLocalX - Math.sin(hatRestAngle) * brimLocalY;
         const brimGripY =
@@ -6328,6 +6411,36 @@ export function stepStickmanPhysics(
         pts[k].x -= dxDrift;
         pts[k].prevX = pts[k].x;
       }
+    } else if (
+      mwLockedSubVx !== null &&
+      !touchedSolidWall &&
+      !overlappingOther &&
+      !activeCage &&
+      !lastCollision.hitCeiling &&
+      !stickman.cursorGrabbed &&
+      stickman.hurtTimer <= 0 &&
+      (stickman.grounded || lastCollision.grounded)
+    ) {
+      const expectedPelvisX = mwPreVerletX + mwLockedSubVx * subDt;
+      let dxLock = expectedPelvisX - pts.pelvis.x;
+      let minPtX = Infinity;
+      let maxPtX = -Infinity;
+      for (const k of allPointKeys) {
+        const pt = pts[k];
+        if (pt.x - pt.radius < minPtX) minPtX = pt.x - pt.radius;
+        if (pt.x + pt.radius > maxPtX) maxPtX = pt.x + pt.radius;
+      }
+      const minAllowDx = SCREEN_MARGIN - minPtX;
+      const maxAllowDx = world.width - SCREEN_MARGIN - maxPtX;
+      dxLock = clamp(dxLock, minAllowDx, maxAllowDx);
+      if (Math.abs(dxLock) > 1e-6) {
+        for (const k of allPointKeys) {
+          pts[k].x += dxLock;
+          pts[k].prevX += dxLock;
+        }
+      }
+      const actualSubVx = (pts.pelvis.x - mwPreVerletX) / subDt;
+      pts.pelvis.prevX = pts.pelvis.x - actualSubVx * subDt;
     }
     if (
       isIdleGrounded &&

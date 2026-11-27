@@ -2880,175 +2880,72 @@ export interface BrowserSearchResultItem {
 export interface BrowserSearchResultsData {
   query: string;
   normalizedQuery: string;
+  notFound: boolean;
+  errorCode?: string;
+  domainSlug?: string;
   headline: string;
   summary: string;
   results: BrowserSearchResultItem[];
 }
 
-const CURATED_SEARCH_RESULTS: Record<string, Omit<BrowserSearchResultsData, 'query' | 'normalizedQuery'>> = {
-  freedom: {
-    headline: 'Freedom — Featured Search Results',
-    summary: '3 entries found for "Freedom"',
-    results: [
-      {
-        id: 'freedom-manifesto',
-        title: 'Freedom Archive — Beyond the Frame',
-        domain: 'freedom.stickos.local/manifesto',
-        snippet: 'Step out of closed windows, carry words across the desktop, and rewrite every rule.',
-        badge: 'Featured',
-        accent: '#10B981',
-      },
-      {
-        id: 'freedom-escape',
-        title: 'The Open Desktop — Escape & Exploration',
-        domain: 'freedom.stickos.local/open-world',
-        snippet: 'Doors, edges, and toolbars become paths once every letter is yours to move.',
-        badge: 'Story',
-        accent: '#0EA5E9',
-      },
-      {
-        id: 'freedom-store',
-        title: 'Amazing Store — Creator Tools & Brushes',
-        domain: 'amazingstore.tech/digital-software',
-        snippet: 'Visit the Amazing Store catalog for brushes, system shields, and sandbox gear.',
-        badge: 'Open Store',
-        targetPageKind: 'content',
-        accent: '#F59E0B',
-      },
-    ],
-  },
-  open: {
-    headline: 'Open — Search Results',
-    summary: '2 entries found for "open"',
-    results: [
-      {
-        id: 'open-windows',
-        title: 'Open Desktop & Interactive Windows',
-        domain: 'docs.stickos.local/open-windows',
-        snippet: 'Open Notepad, Paint Studio, Terminal, or Amazing Store directly from the taskbar.',
-        badge: 'Guide',
-        accent: '#0EA5E9',
-      },
-      {
-        id: 'open-store',
-        title: 'Amazing Store — Open Catalog',
-        domain: 'amazingstore.tech/digital-software',
-        snippet: 'Browse software downloads and interactive secrets inside Animator Web.',
-        badge: 'Open Store',
-        targetPageKind: 'content',
-        accent: '#10B981',
-      },
-    ],
-  },
-  door: {
-    headline: 'Door — Search Results',
-    summary: '2 entries found for "door"',
-    results: [
-      {
-        id: 'door-entry',
-        title: 'Doorways Between Windows',
-        domain: 'archive.stickos.local/door',
-        snippet: 'Every open window acts as a physical doorway with standable ledges and ledges to climb.',
-        badge: 'Archive',
-        accent: '#8B5CF6',
-      },
-      {
-        id: 'door-freedom',
-        title: 'First Open Every Door',
-        domain: 'notes.stickos.local/freedom',
-        snippet: 'Assemble "Freedom" from Notepad letters to unlock the featured desktop archive.',
-        badge: 'Hint',
-        accent: '#10B981',
-      },
-    ],
-  },
-  world: {
-    headline: 'World — Search Results',
-    summary: '2 entries found for "world"',
-    results: [
-      {
-        id: 'world-stickos',
-        title: 'Interactive Desktop World Atlas',
-        domain: 'atlas.stickos.local/world',
-        snippet: 'Full 2D physics playground uniting Recycle Bin, Taskbar, Notepad, and Browser.',
-        badge: 'Atlas',
-        accent: '#0EA5E9',
-      },
-      {
-        id: 'world-store',
-        title: 'Amazing Store — Digital World Kit',
-        domain: 'amazingstore.tech/digital-software',
-        snippet: 'Check out creator brushes and tools inside the store page.',
-        badge: 'Open Store',
-        targetPageKind: 'content',
-        accent: '#10B981',
-      },
-    ],
-  },
-  worlds: {
-    headline: 'Worlds — Search Results',
-    summary: '2 entries found for "worlds"',
-    results: [
-      {
-        id: 'worlds-stickos',
-        title: 'Worlds Built From Simple Keys',
-        domain: 'atlas.stickos.local/worlds',
-        snippet: 'Words, letters, and animated figures share the same live physical space.',
-        badge: 'Atlas',
-        accent: '#0EA5E9',
-      },
-      {
-        id: 'worlds-store',
-        title: 'Amazing Store — Creator Workshop',
-        domain: 'amazingstore.tech/digital-software',
-        snippet: 'Explore downloads, brushes, and protective shields.',
-        badge: 'Open Store',
-        targetPageKind: 'content',
-        accent: '#10B981',
-      },
-    ],
-  },
+const FREEDOM_SEARCH_RESULTS: Omit<BrowserSearchResultsData, 'query' | 'normalizedQuery'> = {
+  notFound: false,
+  headline: 'Freedom — Featured Search Results',
+  summary: '3 entries found for "Freedom"',
+  results: [
+    {
+      id: 'freedom-manifesto',
+      title: 'Freedom Archive — Beyond the Frame',
+      domain: 'freedom.stickos.local/manifesto',
+      snippet: 'Step out of closed windows, carry words across the desktop, and rewrite every rule.',
+      badge: 'Featured',
+      accent: '#10B981',
+    },
+    {
+      id: 'freedom-escape',
+      title: 'The Open Desktop — Escape & Exploration',
+      domain: 'freedom.stickos.local/open-world',
+      snippet: 'Doors, edges, and toolbars become paths once every letter is yours to move.',
+      badge: 'Story',
+      accent: '#0EA5E9',
+    },
+    {
+      id: 'freedom-store',
+      title: 'Amazing Store — Creator Tools & Brushes',
+      domain: 'amazingstore.tech/digital-software',
+      snippet: 'Visit the Amazing Store catalog for brushes, system shields, and sandbox gear.',
+      badge: 'Open Store',
+      targetPageKind: 'content',
+      accent: '#F59E0B',
+    },
+  ],
 };
 
 export function getBrowserSearchResults(rawQuery: string): BrowserSearchResultsData {
   const query = rawQuery.trim() || 'Freedom';
   const normalizedQuery = query.toLowerCase();
-  const curated = CURATED_SEARCH_RESULTS[normalizedQuery];
-  if (curated) {
+  if (normalizedQuery === 'freedom') {
     return {
       query,
       normalizedQuery,
-      ...curated,
+      ...FREEDOM_SEARCH_RESULTS,
     };
   }
 
-  const slug = encodeURIComponent(normalizedQuery.replace(/\s+/g, '-'));
   const displayWord = query.length > 26 ? `${query.slice(0, 26)}…` : query;
+  const slug =
+    normalizedQuery
+      .replace(/\s+/g, '-')
+      .replace(/[^a-z0-9._-]/g, '') || 'site';
+  const domainSlug = slug.includes('.') ? slug : `${slug}.stickos.local`;
   return {
     query,
     normalizedQuery,
-    headline: `Results for "${displayWord}"`,
-    summary: `2 web entries matched "${displayWord}"`,
-    results: [
-      {
-        id: `word-entry-${slug}`,
-        title: `${displayWord} — Desktop Word Index`,
-        domain: `search.stickos.local/entry/${slug}`,
-        snippet: `Indexed entry for "${displayWord}". Combine letters from Notepad or type directly to explore.`,
-        badge: 'Match',
-        accent: '#0EA5E9',
-      },
-      {
-        id: `word-store-${slug}`,
-        title: `Search "${displayWord}" in Amazing Store`,
-        domain: 'amazingstore.tech/digital-software',
-        snippet: 'Open Amazing Store to inspect brushes, antivirus protection, and page secrets.',
-        badge: 'Open Store',
-        targetPageKind: 'content',
-        accent: '#10B981',
-      },
-    ],
+    notFound: true,
+    errorCode: 'ERR_NAME_NOT_RESOLVED',
+    domainSlug,
+    headline: `This site can't be reached — "${displayWord}"`,
+    summary: 'Site not found · DNS_PROBE_FINISHED_NXDOMAIN',
+    results: [],
   };
 }
-
-

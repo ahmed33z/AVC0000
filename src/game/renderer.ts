@@ -1849,98 +1849,208 @@ function renderWindowBody(
           ctx.restore();
         }
 
-        if (loadProgress >= 0.22 && viewH > 64) {
-          ctx.save();
-          ctx.globalAlpha = Math.min(1, (loadProgress - 0.22) / 0.16);
-          ctx.beginPath();
-          ctx.rect(padX, viewY + 30, contentW, 22);
-          ctx.clip();
-          ctx.fillStyle = '#0F172A';
-          ctx.font = '700 11.5px system-ui, sans-serif';
-          ctx.textAlign = 'left';
-          ctx.fillText(searchData.headline, padX + 2, viewY + 44);
-
-          if (contentW >= 320) {
-            ctx.fillStyle = '#64748B';
-            ctx.font = '500 9.5px "JetBrains Mono", monospace';
-            ctx.textAlign = 'right';
-            ctx.fillText(searchData.summary, padX + contentW - 2, viewY + 44);
-          }
-          ctx.restore();
-        }
-
-        if (loadProgress >= 0.34) {
-          const listTop = viewY + 54;
-          const cardGap = 6;
-          const availListH = Math.max(0, viewY + viewH - listTop - 4);
-          const maxCards = viewH >= 245 ? 3 : 2;
-          const cardH = Math.min(
-            54,
-            Math.max(42, Math.floor((availListH - cardGap * (maxCards - 1)) / maxCards))
-          );
-
-          ctx.save();
-          ctx.globalAlpha = Math.min(1, (loadProgress - 0.34) / 0.18);
-          for (let i = 0; i < Math.min(maxCards, searchData.results.length); i++) {
-            const item = searchData.results[i];
-            const cardY = listTop + i * (cardH + cardGap);
-            if (cardY + cardH > viewY + viewH - 2) break;
-
-            const isStoreHL =
-              item.targetPageKind === 'content' &&
-              isBrowserHL &&
-              activeHighlight?.kind === 'browserPageAction' &&
-              activeHighlight.browserActionId === 'openStore';
-
-            roundedRectPath(ctx, padX, cardY, contentW, cardH, 7);
-            ctx.fillStyle = isStoreHL ? '#F0F9FF' : '#FFFFFF';
-            ctx.fill();
-            ctx.strokeStyle = isStoreHL ? '#0284C7' : '#CBD5E1';
-            ctx.lineWidth = isStoreHL ? 1.8 : 1;
-            ctx.stroke();
-
-            ctx.fillStyle = item.accent;
-            ctx.fillRect(padX + 6, cardY + 7, 3.5, Math.max(16, cardH - 14));
+        if (searchData.notFound) {
+          if (loadProgress >= 0.22 && viewH > 64) {
+            const errTop = viewY + 32;
+            const bottomPad = contentW < 240 ? 34 : 8;
+            const errH = Math.max(24, viewY + viewH - errTop - bottomPad);
+            const colW = Math.min(430, Math.max(80, contentW - 16));
+            const colX = padX + Math.max(8, (contentW - colW) * 0.5);
 
             ctx.save();
+            ctx.globalAlpha = Math.min(1, (loadProgress - 0.22) / 0.18);
             ctx.beginPath();
-            ctx.rect(padX + 14, cardY + 2, Math.max(40, contentW - 88), cardH - 4);
+            ctx.rect(padX, errTop, contentW, errH);
             ctx.clip();
+
+            let cursorY = errTop + (errH >= 185 ? 20 : 6);
+
+            // Realistic browser "sad document / unreachable page" icon when height permits
+            if (errH >= 122) {
+              const ix = colX;
+              const iy = cursorY;
+              const iw = errH >= 185 ? 24 : 19;
+              const ih = errH >= 185 ? 28 : 22;
+              const fold = errH >= 185 ? 7 : 5.5;
+              ctx.save();
+              ctx.fillStyle = '#F8FAFC';
+              ctx.strokeStyle = '#64748B';
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.moveTo(ix, iy + 2.5);
+              ctx.lineTo(ix, iy + ih - 2.5);
+              ctx.quadraticCurveTo(ix, iy + ih, ix + 2.5, iy + ih);
+              ctx.lineTo(ix + iw - 2.5, iy + ih);
+              ctx.quadraticCurveTo(ix + iw, iy + ih, ix + iw, iy + ih - 2.5);
+              ctx.lineTo(ix + iw, iy + fold);
+              ctx.lineTo(ix + iw - fold, iy);
+              ctx.lineTo(ix + 2.5, iy);
+              ctx.quadraticCurveTo(ix, iy, ix, iy + 2.5);
+              ctx.closePath();
+              ctx.fill();
+              ctx.stroke();
+
+              // Folded corner
+              ctx.beginPath();
+              ctx.moveTo(ix + iw - fold, iy);
+              ctx.lineTo(ix + iw - fold, iy + fold);
+              ctx.lineTo(ix + iw, iy + fold);
+              ctx.stroke();
+
+              // Classic sad browser tab eyes & frown
+              ctx.fillStyle = '#64748B';
+              ctx.fillRect(ix + iw * 0.27, iy + ih * 0.41, 2, 2.5);
+              ctx.fillRect(ix + iw * 0.60, iy + ih * 0.41, 2, 2.5);
+              ctx.beginPath();
+              ctx.arc(ix + iw * 0.49, iy + ih * 0.77, iw * 0.17, Math.PI * 1.18, Math.PI * 1.82);
+              ctx.stroke();
+              ctx.restore();
+
+              cursorY += ih + (errH >= 185 ? 12 : 8);
+            }
+
             ctx.textAlign = 'left';
-            ctx.fillStyle = '#0F172A';
-            ctx.font = '700 11px system-ui, sans-serif';
-            ctx.fillText(item.title, padX + 15, cardY + 16);
+            ctx.fillStyle = '#1E293B';
+            ctx.font = '700 13px system-ui, sans-serif';
+            ctx.fillText("This site can't be reached", colX, cursorY + 11);
+            cursorY += 19;
 
-            ctx.fillStyle = '#0369A1';
-            ctx.font = '500 8.5px "JetBrains Mono", monospace';
-            ctx.fillText(item.domain, padX + 15, cardY + 28);
+            const displayQuery =
+              searchData.query.length > 26
+                ? `${searchData.query.slice(0, 26)}…`
+                : searchData.query;
+            ctx.fillStyle = '#475569';
+            ctx.font = '400 10.2px system-ui, sans-serif';
+            ctx.fillText(
+              `No site or page matched "${displayQuery}" — check if there is a typo.`,
+              colX,
+              cursorY + 9
+            );
+            cursorY += 15;
 
-            if (cardH >= 46) {
+            if (errH >= 96 && searchData.domainSlug) {
+              ctx.fillStyle = '#64748B';
+              ctx.font = '500 9.2px "JetBrains Mono", monospace';
+              ctx.fillText(
+                `${searchData.domainSlug}'s server IP address could not be found.`,
+                colX,
+                cursorY + 8
+              );
+              cursorY += 16;
+            }
+
+            if (errH >= 142) {
               ctx.fillStyle = '#475569';
+              ctx.font = '500 9.4px system-ui, sans-serif';
+              ctx.fillText('Try:', colX, cursorY + 8);
+              cursorY += 13;
               ctx.font = '400 9.2px system-ui, sans-serif';
-              ctx.fillText(item.snippet, padX + 15, cardY + 41);
+              ctx.fillText('• Checking the spelling or clearing the search bar', colX + 6, cursorY + 8);
+              cursorY += 12.5;
+              ctx.fillText('• Searching "Freedom" to open available results', colX + 6, cursorY + 8);
+              cursorY += 16;
+            }
+
+            ctx.fillStyle = '#64748B';
+            ctx.font = '600 9px "JetBrains Mono", monospace';
+            ctx.fillText(searchData.errorCode ?? 'ERR_NAME_NOT_RESOLVED', colX, cursorY + 8);
+
+            ctx.restore();
+          }
+        } else {
+          if (loadProgress >= 0.22 && viewH > 64) {
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, (loadProgress - 0.22) / 0.16);
+            ctx.beginPath();
+            ctx.rect(padX, viewY + 30, contentW, 22);
+            ctx.clip();
+            ctx.fillStyle = '#0F172A';
+            ctx.font = '700 11.5px system-ui, sans-serif';
+            ctx.textAlign = 'left';
+            ctx.fillText(searchData.headline, padX + 2, viewY + 44);
+
+            if (contentW >= 320) {
+              ctx.fillStyle = '#64748B';
+              ctx.font = '500 9.5px "JetBrains Mono", monospace';
+              ctx.textAlign = 'right';
+              ctx.fillText(searchData.summary, padX + contentW - 2, viewY + 44);
             }
             ctx.restore();
-
-            if (item.badge && contentW >= 220) {
-              const badgeW = item.targetPageKind === 'content' ? 68 : 56;
-              const badgeX = padX + contentW - badgeW - 8;
-              const badgeY = cardY + 8;
-              roundedRectPath(ctx, badgeX, badgeY, badgeW, 18, 5);
-              ctx.fillStyle =
-                item.targetPageKind === 'content'
-                  ? isStoreHL
-                    ? '#0284C7'
-                    : '#0F172A'
-                  : '#F1F5F9';
-              ctx.fill();
-              ctx.fillStyle = item.targetPageKind === 'content' ? '#FFFFFF' : '#334155';
-              ctx.font = '600 8.5px system-ui, sans-serif';
-              ctx.textAlign = 'center';
-              ctx.fillText(item.badge, badgeX + badgeW * 0.5, badgeY + 12);
-            }
           }
-          ctx.restore();
+
+          if (loadProgress >= 0.34) {
+            const listTop = viewY + 54;
+            const cardGap = 6;
+            const availListH = Math.max(0, viewY + viewH - listTop - 4);
+            const maxCards = viewH >= 245 ? 3 : 2;
+            const cardH = Math.min(
+              54,
+              Math.max(42, Math.floor((availListH - cardGap * (maxCards - 1)) / maxCards))
+            );
+
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, (loadProgress - 0.34) / 0.18);
+            for (let i = 0; i < Math.min(maxCards, searchData.results.length); i++) {
+              const item = searchData.results[i];
+              const cardY = listTop + i * (cardH + cardGap);
+              if (cardY + cardH > viewY + viewH - 2) break;
+
+              const isStoreHL =
+                item.targetPageKind === 'content' &&
+                isBrowserHL &&
+                activeHighlight?.kind === 'browserPageAction' &&
+                activeHighlight.browserActionId === 'openStore';
+
+              roundedRectPath(ctx, padX, cardY, contentW, cardH, 7);
+              ctx.fillStyle = isStoreHL ? '#F0F9FF' : '#FFFFFF';
+              ctx.fill();
+              ctx.strokeStyle = isStoreHL ? '#0284C7' : '#CBD5E1';
+              ctx.lineWidth = isStoreHL ? 1.8 : 1;
+              ctx.stroke();
+
+              ctx.fillStyle = item.accent;
+              ctx.fillRect(padX + 6, cardY + 7, 3.5, Math.max(16, cardH - 14));
+
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(padX + 14, cardY + 2, Math.max(40, contentW - 88), cardH - 4);
+              ctx.clip();
+              ctx.textAlign = 'left';
+              ctx.fillStyle = '#0F172A';
+              ctx.font = '700 11px system-ui, sans-serif';
+              ctx.fillText(item.title, padX + 15, cardY + 16);
+
+              ctx.fillStyle = '#0369A1';
+              ctx.font = '500 8.5px "JetBrains Mono", monospace';
+              ctx.fillText(item.domain, padX + 15, cardY + 28);
+
+              if (cardH >= 46) {
+                ctx.fillStyle = '#475569';
+                ctx.font = '400 9.2px system-ui, sans-serif';
+                ctx.fillText(item.snippet, padX + 15, cardY + 41);
+              }
+              ctx.restore();
+
+              if (item.badge && contentW >= 220) {
+                const badgeW = item.targetPageKind === 'content' ? 68 : 56;
+                const badgeX = padX + contentW - badgeW - 8;
+                const badgeY = cardY + 8;
+                roundedRectPath(ctx, badgeX, badgeY, badgeW, 18, 5);
+                ctx.fillStyle =
+                  item.targetPageKind === 'content'
+                    ? isStoreHL
+                      ? '#0284C7'
+                      : '#0F172A'
+                    : '#F1F5F9';
+                ctx.fill();
+                ctx.fillStyle = item.targetPageKind === 'content' ? '#FFFFFF' : '#334155';
+                ctx.font = '600 8.5px system-ui, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(item.badge, badgeX + badgeW * 0.5, badgeY + 12);
+              }
+            }
+            ctx.restore();
+          }
         }
       }
 
@@ -3540,39 +3650,6 @@ export function renderStickman(
   // Front limbs (smooth continuous curves)
   drawSmoothLimb(ctx, p.pelvis.x, p.pelvis.y, p.rKnee.x, p.rKnee.y, p.rFoot.x, p.rFoot.y, 4.6, col);
   drawSmoothLimb(ctx, p.neck.x, p.neck.y, p.rElbow.x, p.rElbow.y, p.rHand.x, p.rHand.y, 4.1, col);
-
-  // Authentic flat-glide vs raised-heel tiptoe foot silhouette during Moonwalk
-  if ((stickman.moonwalkPhase ?? 'none') !== 'none') {
-    const footVis = Math.max(
-      0,
-      Math.min(
-        1,
-        Math.max(
-          stickman.moonwalkHatProgress ?? 0,
-          stickman.moonwalkLeftHeelLift ?? 0,
-          stickman.moonwalkRightHeelLift ?? 0
-        )
-      )
-    );
-    if (footVis > 0.05) {
-      const mwVf = (stickman.moonwalkFacing ?? stickman.facing) >= 0 ? 1 : -1;
-      const drawMoonwalkFoot = (footPt: { x: number; y: number }, heelLift: number) => {
-        const hl = Math.max(0, Math.min(1, heelLift));
-        const heelX = footPt.x - mwVf * (1.2 * (1 - hl)) * footVis;
-        const heelY = footPt.y + 0.6 * (1 - hl);
-        const toeX = footPt.x + mwVf * (6.8 - 1.0 * hl) * footVis;
-        const toeY = footPt.y + 0.6 + 4.6 * hl;
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 3.8;
-        ctx.beginPath();
-        ctx.moveTo(heelX, heelY);
-        ctx.lineTo(toeX, toeY);
-        ctx.stroke();
-      };
-      drawMoonwalkFoot(p.lFoot, stickman.moonwalkLeftHeelLift ?? 0);
-      drawMoonwalkFoot(p.rFoot, stickman.moonwalkRightHeelLift ?? 0);
-    }
-  }
 
   // Black Sword held & swung by player (slung diagonally on back while carrying warning box/brush)
   if (stickman.hasSword) {

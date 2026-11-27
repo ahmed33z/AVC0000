@@ -1,6 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDesktopWorld, openAppFromStickman, stepDesktopWorld, TASKBAR_HEIGHT } from './desktopState';
+import { getBrowserSearchResults } from './browserContent';
+import {
+  browserRefresh,
+  closeAppFromStickman,
+  createDesktopWorld,
+  getActiveBrowserTab,
+  minimizeAppFromStickman,
+  openAppFromStickman,
+  stepDesktopWorld,
+  submitBrowserSearch,
+  TASKBAR_HEIGHT,
+} from './desktopState';
 import { createStickman, SCREEN_MARGIN, stepStickmanPhysics } from './physics';
 import { InputState } from './types';
 
@@ -295,3 +306,198 @@ test('Down + Left on a window top Moonwalks safely on the window without breakin
   }
   assert.equal(sawDropToTaskbar, true, 'holding Down alone must still trigger dropToTaskbar');
 });
+
+test('Moonwalk keeps constant uninterrupted backward speed, slower leg pace, extended rear leg vs bent front leg, and seamless role swaps', () => {
+  const world = createDesktopWorld(1000, 620);
+  const floorY = world.height - TASKBAR_HEIGHT;
+  const player = createStickman('player', 820, floorY);
+
+  // Enter active Moonwalk left (facing +1)
+  for (let i = 0; i < 20; i++) {
+    stepStickmanPhysics(
+      player,
+      world,
+      { ...emptyInput(), down: true, downPressed: i === 0, left: true },
+      1 / 60
+    );
+  }
+  assert.equal(player.moonwalkPhase, 'active');
+
+  const dt = 1 / 60;
+  let swapCount = 0;
+  let lastRole: 'leftTrail' | 'rightTrail' | null = null;
+  const halfBeatDurations: number[] = [];
+  let curHalfBeatTime = 0;
+  const frameStepDxs: number[] = [];
+  let prevPelvisX = player.points.pelvis.x;
+  let sawExtendedRearWithBentFront = false;
+  let sawStraightUnbentRearLeg = false;
+
+  for (let i = 0; i < 140; i++) {
+    stepStickmanPhysics(
+      player,
+      world,
+      { ...emptyInput(), down: true, left: true },
+      dt
+    );
+    assertWithinBounds(`steady-${i}`, player, world.width, world.height);
+    assert.equal(player.grounded, true, `must stay grounded on frame ${i}`);
+
+    const stepDx = prevPelvisX - player.points.pelvis.x;
+    frameStepDxs.push(stepDx);
+    prevPelvisX = player.points.pelvis.x;
+
+    const lLift = player.moonwalkLeftHeelLift ?? 0;
+    const rLift = player.moonwalkRightHeelLift ?? 0;
+    const role: 'leftTrail' | 'rightTrail' | null =
+      lLift < 0.05 && rLift > 0.85
+        ? 'leftTrail'
+        : rLift < 0.05 && lLift > 0.85
+          ? 'rightTrail'
+          : null;
+
+    if (role !== null) {
+      if (lastRole !== role) {
+        if (lastRole !== null) {
+          swapCount++;
+          halfBeatDurations.push(curHalfBeatTime);
+        }
+        curHalfBeatTime = 0;
+        lastRole = role;
+      }
+
+      const trailFoot = role === 'leftTrail' ? player.points.lFoot : player.points.rFoot;
+      const frontFoot = role === 'leftTrail' ? player.points.rFoot : player.points.lFoot;
+      const frontKnee = role === 'leftTrail' ? player.points.rKnee : player.points.lKnee;
+
+      const trailRelX = trailFoot.x - player.points.pelvis.x;
+      const frontRelX = frontFoot.x - player.points.pelvis.x;
+      const trailLegLen = Math.hypot(
+        trailFoot.x - player.points.pelvis.x,
+        trailFoot.y - player.points.pelvis.y
+      );
+      const frontLegLen = Math.hypot(
+        frontFoot.x - player.points.pelvis.x,
+        frontFoot.y - player.points.pelvis.y
+      );
+
+      // Rear/trailing leg extends behind body while front/leading leg stays bent at the knee
+      if (
+        trailRelX < -10 &&
+        trailLegLen >= 32.0 &&
+        frontRelX > 2.0 &&
+        frontLegLen <= 28.5 &&
+        frontKnee.x > frontFoot.x + 2.5
+      ) {
+        sawExtendedRearWithBentFront = true;
+      }
+    }
+
+    // Check full straightening of whichever leg is currently reaching the rear position flat on the ground
+    const gPhase = player.moonwalkGlidePhase ?? 0;
+    const halfBeat = Math.floor(gPhase / Math.PI) % 2;
+    const activeTrailFoot = halfBeat === 0 ? player.points.rFoot : player.points.lFoot;
+    const activeTrailKnee = halfBeat === 0 ? player.points.rKnee : player.points.lKnee;
+    const activeTrailRelX = activeTrailFoot.x - player.points.pelvis.x;
+    const activeTrailLen = Math.hypot(
+      activeTrailFoot.x - player.points.pelvis.x,
+      activeTrailFoot.y - player.points.pelvis.y
+    );
+    const activeTrailFlatErr = Math.abs(activeTrailFoot.y - (floorY - 4.5));
+    if (activeTrailRelX <= -15.5 && activeTrailLen >= 34.8) {
+      // Perpendicular distance of knee from pelvis->foot segment measures knee bend
+      const vx = activeTrailFoot.x - player.points.pelvis.x;
+      const vy = activeTrailFoot.y - player.points.pelvis.y;
+      const cross = Math.abs(
+        (activeTrailKnee.x - player.points.pelvis.x) * vy -
+          (activeTrailKnee.y - player.points.pelvis.y) * vx
+      );
+      const kneeBendOffset = cross / Math.max(1, activeTrailLen);
+      assert.ok(
+        activeTrailFlatErr <= 1.2,
+        `sliding foot must remain flat on floor near rear position (err=${activeTrailFlatErr.toFixed(2)})`
+      );
+      if (kneeBendOffset <= 1.2) {
+        sawStraightUnbentRearLeg = true;
+      }
+    }
+
+    curHalfBeatTime += dt;
+  }
+
+  // Constant, uninterrupted backward movement speed (zero pause or slowdown on leg swaps)
+  const minDx = Math.min(...frameStepDxs);
+  const maxDx = Math.max(...frameStepDxs);
+  const avgDx = frameStepDxs.reduce((s, v) => s + v, 0) / frameStepDxs.length;
+  assert.ok(
+    minDx >= avgDx * 0.97 && maxDx <= avgDx * 1.03,
+    `backward speed must stay completely constant without slowing/hitching on leg swaps (min=${minDx.toFixed(3)}, avg=${avgDx.toFixed(3)}, max=${maxDx.toFixed(3)})`
+  );
+
+  assert.ok(swapCount >= 3, `expected multiple continuous leg swaps, got ${swapCount}`);
+  assert.ok(
+    sawExtendedRearWithBentFront,
+    'expected extended rear/trailing leg paired with bent-knee front/leading leg'
+  );
+  assert.ok(
+    sawStraightUnbentRearLeg,
+    'expected sliding rear leg to straighten cleanly into an unbent rear leg at the rear position'
+  );
+  const avgHalfBeatSec =
+    halfBeatDurations.reduce((sum, v) => sum + v, 0) / halfBeatDurations.length;
+  assert.ok(
+    avgHalfBeatSec >= 0.36 && avgHalfBeatSec <= 0.58,
+    `expected slower, calm leg animation pace (0.36s..0.58s per half-beat), got ${avgHalfBeatSec.toFixed(3)}s`
+  );
+});
+
+test('Browser shows Freedom results only for "Freedom" and shows realistic Site Not Found page for all other search queries', () => {
+  const world = createDesktopWorld(1280, 720);
+  openAppFromStickman(world, 'browser');
+  for (let i = 0; i < 30; i++) {
+    stepDesktopWorld(world, 1 / 60);
+  }
+
+  // "Freedom" (any case) preserves its curated results
+  assert.equal(submitBrowserSearch(world, 'Freedom'), 'search');
+  const freedomData = getBrowserSearchResults(world.browser.searchQuery);
+  assert.equal(freedomData.notFound, false);
+  assert.equal(freedomData.results.length, 3);
+  assert.ok(freedomData.headline.includes('Freedom'));
+
+  // Any query other than Freedom opens realistic Site Not Found view
+  for (const query of ['google', 'hello world', 'store', 'home', 'randomsite']) {
+    assert.equal(submitBrowserSearch(world, query), 'search');
+    const tab = getActiveBrowserTab(world);
+    assert.equal(tab.pageKind, 'search');
+    assert.ok(tab.url.includes(`q=${encodeURIComponent(query)}`));
+    const data = getBrowserSearchResults(world.browser.searchQuery);
+    assert.equal(data.notFound, true, `"${query}" must return notFound: true`);
+    assert.equal(data.results.length, 0, `"${query}" must not render fake search result cards`);
+    assert.equal(data.errorCode, 'ERR_NAME_NOT_RESOLVED');
+    assert.ok(data.headline.includes('This site can\'t be reached'));
+    assert.ok(data.domainSlug && data.domainSlug.length > 0);
+  }
+
+  // Refresh, Minimize->Restore, and Close (X)->Reset all work properly from Site Not Found
+  submitBrowserSearch(world, 'unreachablesite');
+  world.browser.refreshTimer = 0;
+  browserRefresh(world);
+  assert.ok(world.browser.refreshTimer > 0, 'Refresh must restart loading progress on Site Not Found page');
+  assert.equal(getActiveBrowserTab(world).pageKind, 'search');
+  assert.equal(getBrowserSearchResults(world.browser.searchQuery).notFound, true);
+
+  assert.equal(minimizeAppFromStickman(world, 'browser'), true);
+  for (let i = 0; i < 20; i++) stepDesktopWorld(world, 1 / 60);
+  assert.equal(openAppFromStickman(world, 'browser'), true);
+  assert.equal(world.browser.searchQuery, 'unreachablesite');
+  assert.equal(getActiveBrowserTab(world).pageKind, 'search');
+
+  assert.equal(closeAppFromStickman(world, 'browser'), true);
+  for (let i = 0; i < 25; i++) stepDesktopWorld(world, 1 / 60);
+  assert.equal(openAppFromStickman(world, 'browser'), true);
+  assert.equal(getActiveBrowserTab(world).pageKind, 'newtab');
+  assert.equal(world.browser.searchQuery, '');
+});
+
+

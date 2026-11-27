@@ -1848,7 +1848,7 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
         label: 'Back to Home',
         rect: {
           x: viewX + 10,
-          y: viewY + Math.min(viewH - 34, 92),
+          y: viewY + viewH - btnH - 6,
           width: btnW,
           height: btnH,
         },
@@ -2030,19 +2030,6 @@ export function browserRefresh(world: DesktopWorld): void {
 export function resolveBrowserSearchTarget(query: string): BrowserPageKind | null {
   const q = query.trim().toLowerCase();
   if (!q) return null;
-  if (q === 'home' || q === 'newtab') return 'newtab';
-  if (
-    q === 'content' ||
-    q === 'news' ||
-    q === 'feed' ||
-    q === 'creator' ||
-    q === 'store' ||
-    q === 'amazing' ||
-    q === 'amazingstore' ||
-    q === 'brushes'
-  ) {
-    return 'content';
-  }
   return 'search';
 }
 
@@ -2113,11 +2100,12 @@ export function submitBrowserSearch(world: DesktopWorld, customQuery?: string): 
   }
   const tab = getActiveBrowserTab(world);
   if (!tab) return null;
+  const isFreedomQuery = cleanQuery.toLowerCase() === 'freedom';
   const entry: BrowserPageEntry = {
     pageKind: 'search',
-    title: `Search: ${cleanQuery}`,
+    title: isFreedomQuery ? `Search: ${cleanQuery}` : `Site Not Found — ${cleanQuery}`,
     url: `https://search.stickos.local/?q=${encodeURIComponent(cleanQuery)}`,
-    accent: BROWSER_PAGES.search.accent,
+    accent: isFreedomQuery ? BROWSER_PAGES.search.accent : '#64748B',
   };
   const nextHistory = tab.history.slice(0, tab.historyIndex + 1);
   nextHistory.push(entry);
