@@ -487,3 +487,122 @@ test('Req 5: Holding Down ignores all intermediate windows/obstacles and drops s
   assert.equal(player.groundY, floorY);
   assert.equal(player.dropToTaskbar, false, 'dropToTaskbar resets cleanly after touching taskbar');
 });
+
+test('Edge cases: high-step backflip never reverses, partial Notepad overlap allows letter grab, go vs X interact priority, and Tap Down hangs normally', () => {
+  const dt = 1 / 60;
+
+  // 1. High-step elevated backflip (stepHeight = 82)
+  {
+    const world = createDesktopWorld(1440, 900);
+    const floorY = world.height - TASKBAR_HEIGHT;
+    openAppFromStickman(world, 'notepad');
+    for (let i = 0; i < 35; i++) stepDesktopWorld(world, dt);
+
+    const np = world.apps.find((a) => a.id === 'notepad')!;
+    const platY = floorY - 82;
+    np.currentRect.y = platY;
+    np.currentRect.height = 180;
+
+    const player = createStickman('player', np.currentRect.x + np.currentRect.width + 44, floorY);
+    player.facing = 1;
+    let prevAngle = 0;
+    let landed = false;
+    for (let f = 0; f < 90; f++) {
+      stepStickmanPhysics(
+        player,
+        world,
+        { ...emptyInput(), left: f === 0, jumpPressed: f === 0, jumpHeld: f < 28 },
+        dt
+      );
+      if (player.backflipActive) {
+        const angle = player.backflipAngle ?? 0;
+        const omega = player.backflipAngVel ?? 0;
+        assert.ok((angle - prevAngle) * -1 >= -1e-6, 'High-step backflip angle must never reverse');
+        assert.ok(omega * -1 >= -1e-6, 'High-step backflip omega must never reverse');
+        prevAngle = angle;
+      } else if (player.grounded && f > 5) {
+        landed = true;
+        break;
+      }
+    }
+    assert.equal(landed, true);
+    assert.equal(player.groundY, platY);
+  }
+
+  // 2. Partial Notepad overlap: Browser overlaps Notepad center while first letter remains visible
+  {
+    const sim = createSimulationState(1440, 900);
+    const world = sim.world;
+    openAppFromStickman(world, 'notepad');
+    openAppFromStickman(world, 'browser');
+    for (let i = 0; i < 40; i++) stepSim(sim, dt);
+
+    const np = world.apps.find((a) => a.id === 'notepad')!;
+    const br = world.apps.find((a) => a.id === 'browser')!;
+    np.currentRect = { x: 180, y: 200, width: 320, height: 180 };
+    // Overlap Notepad's center (x=340, y=290) with Browser while leaving left text column (x<240) visible
+    br.currentRect = { x: 250, y: 220, width: 640, height: 420 };
+    for (let i = 0; i < 4; i++) stepSim(sim, dt);
+
+    const firstF = world.notepad.letters.find((l) => l.char === 'F' && l.status === 'docked')!;
+    assert.ok(firstF.x < br.currentRect.x, 'First letter F should remain unoccluded on the left');
+
+    const innerFloorY = np.currentRect.y + np.currentRect.height - 3;
+    moveStickmanToPoint(sim.player, firstF.x, innerFloorY - 40.5);
+    sim.player.insideWindowId = 'notepad';
+    sim.player.grounded = true;
+    sim.player.groundY = innerFloorY;
+    sim.player.standingSurface = { appId: 'notepad', kind: 'inner', surfaceY: innerFloorY };
+
+    for (let i = 0; i < 16 && !sim.player.letterPickupReach?.active; i++) {
+      const raw = createRawInputSnapshot();
+      if (i === 0) raw.keysJustPressed.add('KeyG');
+      raw.keysHeld.add('KeyG');
+      stepSimulationFrame(sim, dt, 'playing', 'orange', raw, DEFAULT_CONTROL_BINDINGS, true, false, false);
+    }
+    assert.equal(sim.player.letterPickupReach?.active, true, 'Unoccluded letter must be grabbable despite center overlap');
+  }
+
+  // 3. Standing directly on go button highlights go (not X), standing on X highlights X
+  {
+    const sim = createSimulationState(1440, 900);
+    const world = sim.world;
+    openAppFromStickman(world, 'browser');
+    for (let i = 0; i < 40; i++) stepSim(sim, dt);
+    world.browser.searchQuery = 'Freedom';
+    stepDesktopWorld(world, dt);
+
+    const goR = world.browser.searchSubmitRect;
+    const clrR = world.browser.searchClearRect;
+    moveStickmanToPoint(sim.player, goR.x + goR.width * 0.5, goR.y + goR.height * 0.5 + 14);
+    sim.player.insideWindowId = 'browser';
+    assert.equal(getHighlightedInteractTarget(world, sim.player)?.kind, 'browserSearchSubmit');
+
+    moveStickmanToPoint(sim.player, clrR.x + clrR.width * 0.5, clrR.y + clrR.height * 0.5 + 14);
+    assert.equal(getHighlightedInteractTarget(world, sim.player)?.kind, 'browserSearchClear');
+  }
+
+  // 4. Short tap Down on a window top keeps normal single-step hang behavior (does not drop to taskbar)
+  {
+    const world = createDesktopWorld(1440, 900);
+    openAppFromStickman(world, 'paint');
+    for (let i = 0; i < 40; i++) stepDesktopWorld(world, dt);
+    const paint = world.apps.find((a) => a.id === 'paint')!;
+    paint.currentRect = { x: 520, y: 260, width: 420, height: 180 };
+
+    const player = createStickman('player', 720, paint.currentRect.y);
+    for (let i = 0; i < 6; i++) stepStickmanPhysics(player, world, emptyInput(), dt);
+    assert.equal(player.standingSurface?.appId, 'paint');
+
+    // Quick 2-frame tap Down
+    for (let i = 0; i < 2; i++) {
+      stepStickmanPhysics(player, world, { ...emptyInput(), down: true, downPressed: i === 0 }, dt);
+    }
+    for (let i = 0; i < 20; i++) {
+      stepStickmanPhysics(player, world, emptyInput(), dt);
+    }
+    assert.equal(player.hangState?.active, true, 'Quick Down tap on window top must hang cleanly rather than dropping to taskbar');
+    assert.equal(player.dropToTaskbar, false);
+  }
+});
+

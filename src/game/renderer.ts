@@ -2668,35 +2668,41 @@ export function renderTaskbar(
     );
   }
 
-  // Clean System Tray Wi-Fi Icon (tilted diagonal Windows-10 corner-fan orientation)
+  // Clean System Tray Wi-Fi Icon (tilted diagonal Windows-style corner-fan with aligned wedge apex dot)
   if (wifiRect.width > 12) {
     const wifiOn = world.systemMetrics.wifiConnected;
     const wifiColor = wifiOn ? '#F1F5F9' : '#64748B';
 
     const cx = wifiRect.x + wifiRect.width * 0.5;
     const cy = wifiRect.y + wifiRect.height * 0.5;
-    const wx = cx - 5.2;
-    const wy = cy + 5.2;
+    const wx = cx - 5.6;
+    const wy = cy + 5.8;
+    const startAngle = -Math.PI * 0.45;
+    const endAngle = -Math.PI * 0.05;
+
     ctx.save();
     ctx.strokeStyle = wifiColor;
-    ctx.lineCap = 'round';
-    ctx.lineWidth = 1.9;
-    for (const r of [4.8, 8.6, 12.4]) {
+    ctx.lineCap = 'butt';
+    ctx.lineWidth = 1.75;
+    for (const r of [5.2, 8.7, 12.2]) {
       ctx.beginPath();
-      ctx.arc(wx, wy, r, -Math.PI * 0.48, -Math.PI * 0.02);
+      ctx.arc(wx, wy, r, startAngle, endAngle);
       ctx.stroke();
     }
     ctx.fillStyle = wifiColor;
     ctx.beginPath();
-    ctx.arc(wx, wy, 1.95, 0, Math.PI * 2);
+    ctx.moveTo(wx, wy);
+    ctx.arc(wx, wy, 2.85, startAngle, endAngle);
+    ctx.closePath();
     ctx.fill();
 
     if (!wifiOn) {
       ctx.strokeStyle = '#EF4444';
+      ctx.lineCap = 'round';
       ctx.lineWidth = 1.75;
       ctx.beginPath();
-      ctx.moveTo(wx - 1.5, wy - 12.2);
-      ctx.lineTo(wx + 12.2, wy + 1.5);
+      ctx.moveTo(wx - 1.0, wy - 12.2);
+      ctx.lineTo(wx + 12.2, wy + 1.0);
       ctx.stroke();
     }
     ctx.restore();
@@ -3369,6 +3375,71 @@ function drawSmoothLimb(
   ctx.stroke();
 }
 
+function drawFedoraHat(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  angle: number,
+  scale: number,
+  facing: 1 | -1
+): void {
+  if (scale <= 0.02) return;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.scale(facing * scale, scale);
+
+  // Classic MJ Fedora Crown sized to wrap snugly over the upper head circle
+  ctx.fillStyle = '#0F172A';
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 1.15;
+  ctx.beginPath();
+  ctx.moveTo(-11.4, 0.8);
+  ctx.lineTo(-9.0, -10.8);
+  ctx.quadraticCurveTo(-5.2, -13.8, -1.6, -12.0);
+  ctx.quadraticCurveTo(1.0, -10.8, 3.6, -12.2);
+  ctx.quadraticCurveTo(7.2, -13.7, 9.4, -10.4);
+  ctx.lineTo(11.6, 0.8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Crisp white/silver satin hatband
+  ctx.fillStyle = '#F1F5F9';
+  ctx.beginPath();
+  ctx.moveTo(-10.8, -3.4);
+  ctx.quadraticCurveTo(0, -2.4, 11.0, -3.2);
+  ctx.lineTo(11.5, 0.2);
+  ctx.quadraticCurveTo(0, 1.0, -11.3, 0.0);
+  ctx.closePath();
+  ctx.fill();
+
+  // Iconic asymmetric snap-brim: upturned back curl & sleek dipped front brim
+  ctx.fillStyle = '#090D16';
+  ctx.strokeStyle = '#64748B';
+  ctx.lineWidth = 1.05;
+  ctx.beginPath();
+  ctx.moveTo(-17.2, -2.0);
+  ctx.quadraticCurveTo(-12.2, 1.3, -5.8, 0.9);
+  ctx.quadraticCurveTo(5.2, 0.2, 19.2, 3.8);
+  ctx.quadraticCurveTo(15.6, 5.4, 8.2, 3.6);
+  ctx.quadraticCurveTo(-3.2, 2.3, -13.8, 1.7);
+  ctx.quadraticCurveTo(-17.6, 0.9, -17.2, -2.0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Subtle top crease sheen
+  ctx.strokeStyle = 'rgba(226, 232, 240, 0.35)';
+  ctx.lineWidth = 0.95;
+  ctx.beginPath();
+  ctx.moveTo(-6.2, -9.8);
+  ctx.quadraticCurveTo(0, -8.4, 6.0, -9.6);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
 export function renderStickman(
   ctx: CanvasRenderingContext2D,
   stickman: Stickman,
@@ -3441,6 +3512,24 @@ export function renderStickman(
     ctx.fill();
   }
 
+  // Back-layered Fedora Hat when reaching behind back at start of draw / end of tuck
+  const showMoonwalkHat = Boolean(
+    stickman.moonwalkHatVisible &&
+      (stickman.moonwalkPhase ?? 'none') !== 'none' &&
+      (stickman.moonwalkHatScale ?? 0) > 0.02
+  );
+  const hatFacing: 1 | -1 = (stickman.moonwalkFacing ?? stickman.facing) >= 0 ? 1 : -1;
+  if (showMoonwalkHat && stickman.moonwalkHatBehindBack) {
+    drawFedoraHat(
+      ctx,
+      stickman.moonwalkHatX ?? p.pelvis.x,
+      stickman.moonwalkHatY ?? p.pelvis.y,
+      stickman.moonwalkHatAngle ?? 0,
+      stickman.moonwalkHatScale ?? 1,
+      hatFacing
+    );
+  }
+
   // Back limbs (smooth continuous curves)
   drawSmoothLimb(ctx, p.pelvis.x, p.pelvis.y, p.lKnee.x, p.lKnee.y, p.lFoot.x, p.lFoot.y, 4.6, col);
   drawSmoothLimb(ctx, p.neck.x, p.neck.y, p.lElbow.x, p.lElbow.y, p.lHand.x, p.lHand.y, 4.1, col);
@@ -3451,6 +3540,39 @@ export function renderStickman(
   // Front limbs (smooth continuous curves)
   drawSmoothLimb(ctx, p.pelvis.x, p.pelvis.y, p.rKnee.x, p.rKnee.y, p.rFoot.x, p.rFoot.y, 4.6, col);
   drawSmoothLimb(ctx, p.neck.x, p.neck.y, p.rElbow.x, p.rElbow.y, p.rHand.x, p.rHand.y, 4.1, col);
+
+  // Authentic flat-glide vs raised-heel tiptoe foot silhouette during Moonwalk
+  if ((stickman.moonwalkPhase ?? 'none') !== 'none') {
+    const footVis = Math.max(
+      0,
+      Math.min(
+        1,
+        Math.max(
+          stickman.moonwalkHatProgress ?? 0,
+          stickman.moonwalkLeftHeelLift ?? 0,
+          stickman.moonwalkRightHeelLift ?? 0
+        )
+      )
+    );
+    if (footVis > 0.05) {
+      const mwVf = (stickman.moonwalkFacing ?? stickman.facing) >= 0 ? 1 : -1;
+      const drawMoonwalkFoot = (footPt: { x: number; y: number }, heelLift: number) => {
+        const hl = Math.max(0, Math.min(1, heelLift));
+        const heelX = footPt.x - mwVf * (1.2 * (1 - hl)) * footVis;
+        const heelY = footPt.y + 0.6 * (1 - hl);
+        const toeX = footPt.x + mwVf * (6.8 - 1.0 * hl) * footVis;
+        const toeY = footPt.y + 0.6 + 4.6 * hl;
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 3.8;
+        ctx.beginPath();
+        ctx.moveTo(heelX, heelY);
+        ctx.lineTo(toeX, toeY);
+        ctx.stroke();
+      };
+      drawMoonwalkFoot(p.lFoot, stickman.moonwalkLeftHeelLift ?? 0);
+      drawMoonwalkFoot(p.rFoot, stickman.moonwalkRightHeelLift ?? 0);
+    }
+  }
 
   // Black Sword held & swung by player (slung diagonally on back while carrying warning box/brush)
   if (stickman.hasSword) {
@@ -3510,12 +3632,15 @@ export function renderStickman(
     } else {
       const visualTurnF = stickman.turnVisualFacing ?? f;
       const visualDir: 1 | -1 = visualTurnF >= 0 ? 1 : -1;
+      const inMoonwalkRender = (stickman.moonwalkPhase ?? 'none') !== 'none';
       const useRightSwordHand =
         stickman.pose === 'hang' && stickman.hangState?.active && stickman.hangState.gripHand
           ? stickman.hangState.gripHand === 'left'
-          : stickman.swordSwingTimer > 0 || stickman.swordThrowAiming || stickman.backflipActive
-            ? stickman.facing === 1
-            : visualDir === 1;
+          : inMoonwalkRender && stickman.moonwalkHandSide
+            ? stickman.moonwalkHandSide === 'left'
+            : stickman.swordSwingTimer > 0 || stickman.swordThrowAiming || stickman.backflipActive
+              ? stickman.facing === 1
+              : visualDir === 1;
       const swordHand = useRightSwordHand ? p.rHand : p.lHand;
       let swordAngle =
         stickman.swordSwingTimer > 0 || stickman.swordThrowAiming || stickman.backflipActive
@@ -3573,6 +3698,8 @@ export function renderStickman(
           }
         }
         swordAngle = f === 1 ? localA : Math.PI - localA;
+      } else if (inMoonwalkRender) {
+        swordAngle = Math.PI * 0.5 + f * 0.28;
       } else if (stickman.pose === 'hang') {
         const swSide = useRightSwordHand ? 1 : -1;
         const shimmyBlend = stickman.hangState?.active ? (stickman.hangState.shimmyActiveBlend ?? 0) : 0;
@@ -3637,8 +3764,12 @@ export function renderStickman(
   // Secret Paintbrush held by stickman when taken from Amazing Store page
   if (stickman.hasBrush) {
     const brushTurnF = stickman.turnVisualFacing ?? stickman.facing;
-    const brushHand =
-      stickman.brushThrowAiming || stickman.backflipActive
+    const inMoonwalkBrush = (stickman.moonwalkPhase ?? 'none') !== 'none' && stickman.moonwalkHandSide;
+    const brushHand = inMoonwalkBrush
+      ? stickman.moonwalkHandSide === 'right'
+        ? p.lHand
+        : p.rHand
+      : stickman.brushThrowAiming || stickman.backflipActive
         ? stickman.facing === 1
           ? p.rHand
           : p.lHand
@@ -3668,17 +3799,22 @@ export function renderStickman(
   if (stickman.hasLetter && stickman.carriedLetterChar) {
     const letterTurnF = stickman.turnVisualFacing ?? stickman.facing;
     const isSwingingSwordWithLetter = stickman.hasSword && stickman.swordSwingTimer > 0;
-    const letterHand = isSwingingSwordWithLetter
-      ? stickman.facing === 1
+    const inMoonwalkLetter = (stickman.moonwalkPhase ?? 'none') !== 'none' && stickman.moonwalkHandSide;
+    const letterHand = inMoonwalkLetter
+      ? stickman.moonwalkHandSide === 'right'
         ? p.lHand
         : p.rHand
-      : stickman.letterThrowAiming || stickman.backflipActive
+      : isSwingingSwordWithLetter
         ? stickman.facing === 1
-          ? p.rHand
-          : p.lHand
-        : letterTurnF >= 0
-          ? p.rHand
-          : p.lHand;
+          ? p.lHand
+          : p.rHand
+        : stickman.letterThrowAiming || stickman.backflipActive
+          ? stickman.facing === 1
+            ? p.rHand
+            : p.lHand
+          : letterTurnF >= 0
+            ? p.rHand
+            : p.lHand;
     const tileAngle =
       stickman.backflipActive && stickman.backflipAngle != null ? stickman.backflipAngle : 0;
     drawLetterTile(ctx, letterHand.x, letterHand.y - 5, stickman.carriedLetterChar, tileAngle, false);
@@ -3737,6 +3873,26 @@ export function renderStickman(
     ctx.fill();
   }
   ctx.restore();
+
+  // Front-layered Michael Jackson Fedora Hat (drawn cleanly atop tilted head & held on brim)
+  if (showMoonwalkHat && !stickman.moonwalkHatBehindBack) {
+    drawFedoraHat(
+      ctx,
+      stickman.moonwalkHatX ?? p.head.x,
+      stickman.moonwalkHatY ?? p.head.y - hr,
+      stickman.moonwalkHatAngle ?? 0,
+      stickman.moonwalkHatScale ?? 1,
+      hatFacing
+    );
+    const hatGripHand =
+      (stickman.moonwalkHandSide ?? (hatFacing === 1 ? 'right' : 'left')) === 'right'
+        ? p.rHand
+        : p.lHand;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(hatGripHand.x, hatGripHand.y, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   ctx.restore();
 }

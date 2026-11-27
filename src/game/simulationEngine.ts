@@ -401,13 +401,7 @@ export function stepFixedSimulationTick(
   const isNotepadDockUnoccluded = Boolean(
     notepadApp &&
       (notepadApp.status === 'open' || notepadApp.status === 'opening') &&
-      notepadApp.currentRect.width > 20 &&
-      !isPointOccludedByFrontWindow(
-        sim.world,
-        'notepad',
-        notepadApp.currentRect.x + notepadApp.currentRect.width * 0.5,
-        notepadApp.currentRect.y + notepadApp.currentRect.height * 0.5
-      )
+      notepadApp.currentRect.width > 20
   );
   const letterEvents = stepNotepadLetterPhysics(
     sim.world,

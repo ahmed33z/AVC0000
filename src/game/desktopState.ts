@@ -2706,16 +2706,20 @@ export function getHighlightedInteractTarget(
         probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchBarRect, 24))
       ) {
         winCandidates.push(makeCandidate({ kind: 'browserSearch', rect: bState.searchBarRect, appId: 'browser' }, 0));
-      } else if (
-        !stickman.hasLetter &&
-        isVisibleAt(bState.searchClearRect) &&
-        probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchClearRect, 10))
-      ) {
-        winCandidates.push(makeCandidate({ kind: 'browserSearchClear', rect: bState.searchClearRect, appId: 'browser' }, 0));
-      } else if (isVisibleAt(bState.searchSubmitRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchSubmitRect, bPad))) {
-        winCandidates.push(makeCandidate({ kind: 'browserSearchSubmit', rect: bState.searchSubmitRect, appId: 'browser' }, 1));
-      } else if (isVisibleAt(bState.searchBarRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchBarRect, bPad))) {
-        winCandidates.push(makeCandidate({ kind: 'browserSearch', rect: bState.searchBarRect, appId: 'browser' }, 2));
+      } else {
+        if (
+          !stickman.hasLetter &&
+          isVisibleAt(bState.searchClearRect) &&
+          probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchClearRect, 6))
+        ) {
+          winCandidates.push(makeCandidate({ kind: 'browserSearchClear', rect: bState.searchClearRect, appId: 'browser' }, 1));
+        }
+        if (isVisibleAt(bState.searchSubmitRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchSubmitRect, bPad))) {
+          winCandidates.push(makeCandidate({ kind: 'browserSearchSubmit', rect: bState.searchSubmitRect, appId: 'browser' }, 1));
+        }
+        if (isVisibleAt(bState.searchBarRect) && probes.some((pt) => pointInRect(pt.x, pt.y, bState.searchBarRect, bPad))) {
+          winCandidates.push(makeCandidate({ kind: 'browserSearch', rect: bState.searchBarRect, appId: 'browser' }, 2));
+        }
       }
       const sbUpR = bState.scrollbar.upButtonRect;
       const sbDnR = bState.scrollbar.downButtonRect;

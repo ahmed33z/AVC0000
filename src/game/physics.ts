@@ -52,6 +52,9 @@ const BACKFLIP_GRAVITY_SCALE = 0.66;
 const BACKFLIP_TURN_GRACE = 0.16;
 const DOWN_TO_TASKBAR_HOLD_SEC = 0.24;
 const DOWN_TO_TASKBAR_HANG_HOLD_SEC = 0.60;
+const MOONWALK_SPEED = 165;
+const MOONWALK_DRAW_DURATION = 0.30;
+const MOONWALK_TUCK_DURATION = 0.26;
 const WALL_JUMP_VX = 485;
 const WALL_JUMP_VY = -610;
 const COOP_BOOST_VY = -1080;
@@ -266,6 +269,23 @@ export function createStickman(
     turnVisualFacing: 1,
     turnAnimTimer: 0,
     turnAnimDuration: 0.17,
+    moonwalkPhase: 'none',
+    moonwalkTimer: 0,
+    moonwalkDuration: 0,
+    moonwalkGlidePhase: 0,
+    moonwalkGlideDir: 0,
+    moonwalkFacing: 1,
+    moonwalkHandSide: 'right',
+    moonwalkHatProgress: 0,
+    moonwalkHatVisible: false,
+    moonwalkHatBehindBack: false,
+    moonwalkHatX: spawnX,
+    moonwalkHatY: headY - 8,
+    moonwalkHatAngle: 0,
+    moonwalkHatScale: 0,
+    moonwalkHeadTilt: 0,
+    moonwalkLeftHeelLift: 0,
+    moonwalkRightHeelLift: 0,
     cursorGrabbed: false,
     hp: 100,
     maxHp: 100,
@@ -1585,6 +1605,22 @@ function resetBackflipState(stickman: Stickman): void {
   stickman.backflipStartGroundY = undefined;
 }
 
+function resetMoonwalkState(stickman: Stickman): void {
+  stickman.moonwalkPhase = 'none';
+  stickman.moonwalkTimer = 0;
+  stickman.moonwalkDuration = 0;
+  stickman.moonwalkGlidePhase = 0;
+  stickman.moonwalkGlideDir = 0;
+  stickman.moonwalkHatProgress = 0;
+  stickman.moonwalkHatVisible = false;
+  stickman.moonwalkHatBehindBack = false;
+  stickman.moonwalkHatScale = 0;
+  stickman.moonwalkHatAngle = 0;
+  stickman.moonwalkHeadTilt = 0;
+  stickman.moonwalkLeftHeelLift = 0;
+  stickman.moonwalkRightHeelLift = 0;
+}
+
 function findBackflipLandingSurfaceY(
   world: DesktopWorld,
   stickman: Stickman,
@@ -1799,6 +1835,7 @@ export function stepStickmanPhysics(
 
   const downJustPressed = Boolean(input.downPressed) || (input.down && !stickman.prevDownHeld);
   stickman.prevDownHeld = input.down;
+  const rawHorizDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
 
   const canHoldDownToTaskbar = stickman.hurtTimer <= 0 && !stickman.cursorGrabbed;
   const activeCagePre =
@@ -1807,12 +1844,23 @@ export function stepStickmanPhysics(
     stickman.grounded &&
     !stickman.standingSurface &&
     stickman.groundY >= world.height - TASKBAR_HEIGHT - 1;
+  const moonwalkSuppressesDownDrop =
+    (stickman.moonwalkPhase != null && stickman.moonwalkPhase !== 'none') ||
+    (stickman.grounded &&
+      input.down &&
+      rawHorizDir !== 0 &&
+      canHoldDownToTaskbar &&
+      !activeCagePre &&
+      stickman.hangPullUpTimer <= 0 &&
+      stickman.ledgeClimbTimer <= 0 &&
+      !stickman.hasWarningBanner);
   if (
     input.down &&
     canHoldDownToTaskbar &&
     !activeCagePre &&
     stickman.hangPullUpTimer <= 0 &&
-    stickman.ledgeClimbTimer <= 0
+    stickman.ledgeClimbTimer <= 0 &&
+    !moonwalkSuppressesDownDrop
   ) {
     if (!onTaskbarFloorNow) {
       stickman.downHoldTime = (stickman.downHoldTime ?? 0) + clampedDt;
@@ -2187,10 +2235,13 @@ export function stepStickmanPhysics(
   }
 
   // Rule D: Standing on Shortcut surface -> clean drop-through; Window Top/Inner -> drop smoothly into HANGING state
+  // Preserved intact for Down without horizontal direction; suppressed when pressing Down+Left/Right to Moonwalk.
   if (
     stickman.grounded &&
     stickman.standingSurface &&
     downJustPressed &&
+    rawHorizDir === 0 &&
+    !moonwalkSuppressesDownDrop &&
     canAct &&
     stickman.ledgeClimbTimer <= 0 &&
     !stickman.hangState?.active
@@ -3024,10 +3075,115 @@ export function stepStickmanPhysics(
     !stickman.warningThrowAiming &&
     !stickman.brushThrowAiming &&
     !stickman.letterThrowAiming
-      ? (input.right ? 1 : 0) - (input.left ? 1 : 0)
+      ? rawHorizDir
       : 0;
+
+  // Michael Jackson Moonwalk state machine (Down + horizontal movement while grounded)
+  const hasMoonwalkBlockingState =
+    !canAct ||
+    Boolean(activeCage) ||
+    (!stickman.grounded && stickman.coyoteTimer <= 0.04) ||
+    stickman.wallClingSide !== 0 ||
+    Boolean(stickman.hangState?.active) ||
+    stickman.hangPullUpTimer > 0 ||
+    stickman.ledgeClimbTimer > 0 ||
+    Boolean(stickman.backflipActive) ||
+    stickman.dashTimer > 0 ||
+    stickman.attackTimer > 0 ||
+    stickman.swordSwingTimer > 0 ||
+    stickman.swordThrowAiming ||
+    Boolean(stickman.warningThrowAiming) ||
+    Boolean(stickman.brushThrowAiming) ||
+    Boolean(stickman.letterThrowAiming) ||
+    Boolean(stickman.hasWarningBanner) ||
+    Boolean(stickman.interactReach?.active) ||
+    Boolean(stickman.swordPickupReach?.active) ||
+    Boolean(stickman.brushPickupReach?.active) ||
+    Boolean(stickman.letterPickupReach?.active) ||
+    Boolean(stickman.warningPickupReach?.active) ||
+    stickman.jumpBufferTimer > 0 ||
+    input.jumpPressed;
+
+  const wantsMoonwalk = !hasMoonwalkBlockingState && input.down && moveDir !== 0;
+  const curMwPhase = stickman.moonwalkPhase ?? 'none';
+
+  if (hasMoonwalkBlockingState) {
+    if (curMwPhase !== 'none') {
+      resetMoonwalkState(stickman);
+    }
+  } else if (wantsMoonwalk) {
+    const glideDir = moveDir as -1 | 1;
+    const mwFacing = (-glideDir) as 1 | -1;
+    const carryingHandItem = Boolean(stickman.hasSword || stickman.hasBrush || stickman.hasLetter);
+    const hatSide: 'left' | 'right' = carryingHandItem
+      ? mwFacing === 1
+        ? 'left'
+        : 'right'
+      : mwFacing === 1
+        ? 'right'
+        : 'left';
+    stickman.moonwalkGlideDir = glideDir;
+    stickman.moonwalkFacing = mwFacing;
+    stickman.moonwalkHandSide = hatSide;
+
+    if (curMwPhase === 'none') {
+      stickman.moonwalkPhase = 'draw';
+      stickman.moonwalkTimer = 0;
+      stickman.moonwalkDuration = MOONWALK_DRAW_DURATION;
+      stickman.moonwalkGlidePhase = 0;
+      stickman.moonwalkHatProgress = 0;
+      stickman.moonwalkHatVisible = false;
+      stickman.moonwalkHatBehindBack = true;
+      stickman.moonwalkHatScale = 0;
+      stickman.moonwalkHeadTilt = 0;
+    } else if (curMwPhase === 'draw') {
+      stickman.moonwalkTimer = (stickman.moonwalkTimer ?? 0) + clampedDt;
+      if (stickman.moonwalkTimer >= MOONWALK_DRAW_DURATION) {
+        stickman.moonwalkPhase = 'active';
+        stickman.moonwalkTimer = 0;
+        stickman.moonwalkDuration = 0;
+        stickman.moonwalkHatProgress = 1;
+        stickman.moonwalkHatVisible = true;
+        stickman.moonwalkHatBehindBack = false;
+        stickman.moonwalkHatScale = 1;
+      }
+    } else if (curMwPhase === 'active') {
+      stickman.moonwalkTimer = (stickman.moonwalkTimer ?? 0) + clampedDt;
+      stickman.moonwalkHatProgress = 1;
+      stickman.moonwalkHatVisible = true;
+      stickman.moonwalkHatBehindBack = false;
+      stickman.moonwalkHatScale = 1;
+    } else if (curMwPhase === 'tuck') {
+      const curProg = clamp(stickman.moonwalkHatProgress ?? 0, 0, 1);
+      stickman.moonwalkPhase = 'draw';
+      stickman.moonwalkDuration = MOONWALK_DRAW_DURATION;
+      stickman.moonwalkTimer = clamp(0.16 + curProg * 0.68, 0, 0.92) * MOONWALK_DRAW_DURATION;
+    }
+  } else if (curMwPhase !== 'none') {
+    if (curMwPhase === 'draw') {
+      if ((stickman.moonwalkTimer ?? 0) < 0.06) {
+        resetMoonwalkState(stickman);
+      } else {
+        const curProg = clamp(stickman.moonwalkHatProgress ?? 0, 0, 1);
+        stickman.moonwalkPhase = 'tuck';
+        stickman.moonwalkDuration = MOONWALK_TUCK_DURATION;
+        stickman.moonwalkTimer = clamp(1 - curProg, 0, 1) * 0.72 * MOONWALK_TUCK_DURATION;
+      }
+    } else if (curMwPhase === 'active') {
+      stickman.moonwalkPhase = 'tuck';
+      stickman.moonwalkTimer = 0;
+      stickman.moonwalkDuration = MOONWALK_TUCK_DURATION;
+    } else if (curMwPhase === 'tuck') {
+      stickman.moonwalkTimer = (stickman.moonwalkTimer ?? 0) + clampedDt;
+      if (stickman.moonwalkTimer >= MOONWALK_TUCK_DURATION) {
+        resetMoonwalkState(stickman);
+      }
+    }
+  }
+
+  const inMoonwalk = (stickman.moonwalkPhase ?? 'none') !== 'none';
   const preTurnFacing = stickman.facing;
-  if (stickman.grounded && moveDir !== 0 && stickman.dashTimer <= 0 && stickman.wallClingSide === 0) {
+  if (!inMoonwalk && stickman.grounded && moveDir !== 0 && stickman.dashTimer <= 0 && stickman.wallClingSide === 0) {
     if (moveDir !== preTurnFacing) {
       if ((stickman.backflipGraceTimer ?? 0) <= 0 || stickman.backflipPreTurnFacing !== preTurnFacing) {
         stickman.backflipPreTurnFacing = preTurnFacing;
@@ -3036,11 +3192,13 @@ export function stepStickmanPhysics(
     } else if (moveDir === stickman.backflipPreTurnFacing) {
       stickman.backflipGraceTimer = 0;
     }
-  } else if (!stickman.grounded && stickman.coyoteTimer <= 0) {
+  } else if (inMoonwalk || (!stickman.grounded && stickman.coyoteTimer <= 0)) {
     stickman.backflipGraceTimer = 0;
   }
 
-  if (
+  if (inMoonwalk && stickman.moonwalkFacing) {
+    stickman.facing = stickman.moonwalkFacing;
+  } else if (
     moveDir !== 0 &&
     !stickman.backflipActive &&
     stickman.dashTimer <= 0 &&
@@ -3049,7 +3207,14 @@ export function stepStickmanPhysics(
   ) {
     stickman.facing = moveDir as 1 | -1;
   }
-  stickman.activeSwordHand = stickman.facing === 1 ? 'right' : 'left';
+  stickman.activeSwordHand =
+    inMoonwalk && stickman.moonwalkHandSide
+      ? stickman.moonwalkHandSide === 'right'
+        ? 'left'
+        : 'right'
+      : stickman.facing === 1
+        ? 'right'
+        : 'left';
 
   // Smooth turnaround interpolation (preserves instant physics facing/movement while pivoting posture smoothly)
   const turnDur = stickman.turnAnimDuration ?? 0.17;
@@ -3087,6 +3252,7 @@ export function stepStickmanPhysics(
   if (input.coopPressed && canAct && !activeCage && (stickman.id === 'player' || stickman.id === 'red')) {
     if (triggerCoopBoostJump(stickman, clampedDt)) {
       resetBackflipState(stickman);
+      resetMoonwalkState(stickman);
       events.coopLaunched = true;
     }
   }
@@ -3105,6 +3271,7 @@ export function stepStickmanPhysics(
       stickman.swordSwingCooldown = 0.30;
       stickman.swordThrowAiming = false;
       resetBackflipState(stickman);
+      resetMoonwalkState(stickman);
       stickman.backflipLandTimer = 0;
       events.attacked = true;
     } else if (!stickman.hasSword && stickman.attackCooldown <= 0) {
@@ -3120,6 +3287,7 @@ export function stepStickmanPhysics(
           ? 'uppercut'
           : 'punch';
       resetBackflipState(stickman);
+      resetMoonwalkState(stickman);
       stickman.backflipLandTimer = 0;
       events.attacked = true;
       if (stickman.grounded && !activeCage && stickman.dashCooldown <= 0 && stickman.pushingSide === 0) {
@@ -3403,9 +3571,9 @@ export function stepStickmanPhysics(
     if (
       !stickman.backflipRecoveringEarly &&
       isHigherLanding &&
-      elapsed >= 0.04 &&
-      absAngle < Math.PI * 1.88 &&
-      neededOmegaFor360 > 9.8
+      elapsed >= 0.03 &&
+      absAngle < Math.PI * 1.92 &&
+      neededOmegaFor360 > 9.4
     ) {
       stickman.backflipRecoveringEarly = true;
       stickman.backflipRecoverTarget = fullTargetAngle;
@@ -3416,7 +3584,7 @@ export function stepStickmanPhysics(
     // Target physical tuck: athletic pull into knees, then open smoothly before touchdown
     const pullIn = clamp(elapsed / 0.09, 0, 1);
     const shouldExtend = recoveringEarly
-      ? absAngle >= Math.PI * 1.42 || tRemain <= 0.16
+      ? absAngle >= Math.PI * 1.44 || tRemain <= 0.15
       : absAngle >= Math.PI * 1.54 || tRemain <= 0.14;
     const targetTuck = shouldExtend ? 0 : pullIn;
     const prevTuck = stickman.backflipTuck ?? 0;
@@ -3436,8 +3604,8 @@ export function stepStickmanPhysics(
 
     if (recoveringEarly) {
       const curSpeed = Math.max(0, (stickman.backflipAngVel ?? physOmega) * flipSign);
-      const targetSpeed = clamp(neededOmegaFor360, Math.abs(physOmega), 14.2);
-      const nextSpeed = curSpeed + (targetSpeed - curSpeed) * clamp(clampedDt * 14, 0, 1);
+      const targetSpeed = clamp(neededOmegaFor360, Math.abs(physOmega), 17.5);
+      const nextSpeed = curSpeed + (targetSpeed - curSpeed) * clamp(clampedDt * 16, 0, 1);
       omega = flipSign * nextSpeed;
     } else if (shouldExtend || tRemain < 0.18) {
       const angleErr = fullTargetAngle - curAngle;
@@ -3460,8 +3628,8 @@ export function stepStickmanPhysics(
 
     const nextAbsAngle = Math.abs(nextAngle);
     const targetFootBalance =
-      recoveringEarly && nextAbsAngle >= Math.PI * 1.1 && tRemain <= 0.19
-        ? smoothStep01(clamp((0.19 - tRemain) / 0.13, 0, 1))
+      recoveringEarly && nextAbsAngle >= Math.PI * 1.52 && tRemain <= 0.14
+        ? smoothStep01(clamp((0.14 - tRemain) / 0.10, 0, 1))
         : 0;
     const prevFootBal = stickman.backflipFootBalance ?? 0;
     stickman.backflipFootBalance = clamp(
@@ -3483,40 +3651,65 @@ export function stepStickmanPhysics(
     pelvisVy = (refPoint.y - refPoint.prevY) / subDt;
 
     // 1. Controlled horizontal locomotion & immediate idle settling
+    const mwPhaseSub = stickman.moonwalkPhase ?? 'none';
+    const inMwSub = mwPhaseSub !== 'none' && stickman.grounded && stickman.hurtTimer <= 0;
     if (stickman.dashTimer <= 0 && stickman.wallClingSide === 0) {
-      const airMaxSpeed = stickman.backflipActive
-        ? BACKFLIP_VX * speedMult
-        : MAX_AIR_SPEED * speedMult;
-      const targetVx =
-        moveDir * (stickman.grounded ? MAX_RUN_SPEED * speedMult : airMaxSpeed);
-      const accel = stickman.grounded ? GROUND_ACCEL : AIR_ACCEL;
-      const canSteer =
-        moveDir !== 0 &&
-        (stickman.wallJumpLockTimer <= 0 || moveDir === -stickman.lastWallClingSide);
-
-      let nextVx = pelvisVx;
-      if (canSteer) {
-        if (
-          stickman.wallJumpLockTimer > 0 &&
-          Math.sign(pelvisVx) === moveDir &&
-          Math.abs(pelvisVx) > Math.abs(targetVx)
-        ) {
-          nextVx = pelvisVx;
+      if (inMwSub) {
+        let mwTargetVx = 0;
+        if (mwPhaseSub === 'draw') {
+          const dp = clamp((stickman.moonwalkTimer ?? 0) / MOONWALK_DRAW_DURATION, 0, 1);
+          const glideRamp = smoothStep01((dp - 0.34) / 0.66);
+          mwTargetVx = (stickman.moonwalkGlideDir ?? 0) * MOONWALK_SPEED * speedMult * glideRamp;
+        } else if (mwPhaseSub === 'active') {
+          mwTargetVx = (stickman.moonwalkGlideDir ?? 0) * MOONWALK_SPEED * speedMult;
+        }
+        let nextVx = pelvisVx;
+        if (mwPhaseSub === 'tuck') {
+          nextVx = Math.abs(pelvisVx) < 8 ? 0 : pelvisVx * Math.pow(0.00001, subDt);
         } else {
-          const diff = targetVx - pelvisVx;
-          const step = Math.sign(diff) * Math.min(Math.abs(diff), accel * subDt);
+          const diff = mwTargetVx - pelvisVx;
+          const step = Math.sign(diff) * Math.min(Math.abs(diff), GROUND_ACCEL * subDt);
           nextVx = pelvisVx + step;
         }
-      } else if (stickman.grounded && moveDir === 0) {
-        nextVx = Math.abs(pelvisVx) < 12 ? 0 : pelvisVx * Math.pow(0.000005, subDt);
-      } else if (!stickman.grounded && moveDir === 0 && stickman.wallJumpLockTimer <= 0) {
-        const airDragBase = stickman.backflipActive ? 0.88 : 0.04;
-        nextVx = Math.abs(pelvisVx) < 10 ? 0 : pelvisVx * Math.pow(airDragBase, subDt);
-      }
+        const dvx = (nextVx - pelvisVx) * subDt;
+        for (const k of allPointKeys) {
+          pts[k].prevX -= dvx;
+        }
+      } else {
+        const airMaxSpeed = stickman.backflipActive
+          ? BACKFLIP_VX * speedMult
+          : MAX_AIR_SPEED * speedMult;
+        const targetVx =
+          moveDir * (stickman.grounded ? MAX_RUN_SPEED * speedMult : airMaxSpeed);
+        const accel = stickman.grounded ? GROUND_ACCEL : AIR_ACCEL;
+        const canSteer =
+          moveDir !== 0 &&
+          (stickman.wallJumpLockTimer <= 0 || moveDir === -stickman.lastWallClingSide);
 
-      const dvx = (nextVx - pelvisVx) * subDt;
-      for (const k of allPointKeys) {
-        pts[k].prevX -= dvx;
+        let nextVx = pelvisVx;
+        if (canSteer) {
+          if (
+            stickman.wallJumpLockTimer > 0 &&
+            Math.sign(pelvisVx) === moveDir &&
+            Math.abs(pelvisVx) > Math.abs(targetVx)
+          ) {
+            nextVx = pelvisVx;
+          } else {
+            const diff = targetVx - pelvisVx;
+            const step = Math.sign(diff) * Math.min(Math.abs(diff), accel * subDt);
+            nextVx = pelvisVx + step;
+          }
+        } else if (stickman.grounded && moveDir === 0) {
+          nextVx = Math.abs(pelvisVx) < 12 ? 0 : pelvisVx * Math.pow(0.000005, subDt);
+        } else if (!stickman.grounded && moveDir === 0 && stickman.wallJumpLockTimer <= 0) {
+          const airDragBase = stickman.backflipActive ? 0.88 : 0.04;
+          nextVx = Math.abs(pelvisVx) < 10 ? 0 : pelvisVx * Math.pow(airDragBase, subDt);
+        }
+
+        const dvx = (nextVx - pelvisVx) * subDt;
+        for (const k of allPointKeys) {
+          pts[k].prevX -= dvx;
+        }
       }
     }
 
@@ -3535,7 +3728,12 @@ export function stepStickmanPhysics(
     );
 
     const isIdleGrounded =
-      stickman.grounded && pelvisVy >= -50 && moveDir === 0 && stickman.dashTimer <= 0 && stickman.hurtTimer <= 0;
+      stickman.grounded &&
+      !inMwSub &&
+      pelvisVy >= -50 &&
+      moveDir === 0 &&
+      stickman.dashTimer <= 0 &&
+      stickman.hurtTimer <= 0;
     const flipGravMult =
       stickman.backflipActive &&
       ((stickman.backflipProgress ?? 0) < 0.98 || Boolean(stickman.backflipRecoveringEarly))
@@ -3556,6 +3754,7 @@ export function stepStickmanPhysics(
 
     const dampIdle =
       stickman.grounded &&
+      !inMwSub &&
       moveDir === 0 &&
       stickman.dashTimer <= 0 &&
       stickman.wallJumpLockTimer <= 0 &&
@@ -3625,9 +3824,20 @@ export function stepStickmanPhysics(
       pt.y += vy + GRAVITY * gravityScale * subDt * subDt;
     }
 
-    // 3. Advance stride phase smoothly and continuously by horizontal speed traveled
+    // 3. Advance stride phase (or Moonwalk footwork cycle) continuously by horizontal speed traveled
     const stepVx = (pts.pelvis.x - pts.pelvis.prevX) / subDt;
-    if ((stickman.grounded || stickman.coyoteTimer > 0.05) && Math.abs(stepVx) > 25 && stickman.pushingSide === 0) {
+    if (inMwSub && Math.abs(stepVx) > 6) {
+      const clampedMwSpeed = Math.min(Math.abs(stepVx), MOONWALK_SPEED * 1.35);
+      stickman.moonwalkGlidePhase =
+        (stickman.moonwalkGlidePhase ?? 0) + clampedMwSpeed * subDt * (Math.PI / 26);
+      if ((stickman.moonwalkGlidePhase ?? 0) > Math.PI * 200) {
+        stickman.moonwalkGlidePhase = (stickman.moonwalkGlidePhase ?? 0) - Math.PI * 200;
+      }
+    } else if (
+      (stickman.grounded || stickman.coyoteTimer > 0.05) &&
+      Math.abs(stepVx) > 25 &&
+      stickman.pushingSide === 0
+    ) {
       const clampedRunSpeed = Math.min(Math.abs(stepVx), MAX_RUN_SPEED);
       stickman.stridePhase += clampedRunSpeed * subDt * 0.068;
       if (stickman.stridePhase > Math.PI * 200) {
@@ -3676,6 +3886,7 @@ export function stepStickmanPhysics(
     // Ensure grounded stickman stands at full upright height (with gentle landing dip)
     if (
       stickman.grounded &&
+      !inMwSub &&
       stickman.hurtTimer <= 0 &&
       !stickman.cursorGrabbed &&
       !isBendingForReach &&
@@ -3939,7 +4150,18 @@ export function stepStickmanPhysics(
         Math.abs(stepVx) < 45 &&
         ((moveDir === -1 && pts.pelvis.x <= SCREEN_MARGIN + 28) ||
           (moveDir === 1 && pts.pelvis.x >= world.width - SCREEN_MARGIN - 28));
+      const isMoonwalkPose =
+        inMwSub &&
+        !isPushing &&
+        stickman.dashTimer <= 0 &&
+        stickman.attackTimer <= 0 &&
+        stickman.swordSwingTimer <= 0 &&
+        !stickman.swordThrowAiming &&
+        !stickman.warningThrowAiming &&
+        !stickman.brushThrowAiming &&
+        !stickman.letterThrowAiming;
       const isRunningPose =
+        !isMoonwalkPose &&
         (stickman.grounded || stickman.coyoteTimer > 0.05) &&
         stickman.dashTimer <= 0 &&
         !isPushing &&
@@ -3970,6 +4192,7 @@ export function stepStickmanPhysics(
         stickman.hurtTimer <= 0;
 
       const isBackflipLanding =
+        !isMoonwalkPose &&
         !isRunningPose &&
         !isPushing &&
         !isSwingingSword &&
@@ -4083,6 +4306,7 @@ export function stepStickmanPhysics(
         stickman.hurtTimer <= 0 &&
         !stickman.cursorGrabbed &&
         !isWallCling &&
+        !isMoonwalkPose &&
         !isRunningPose &&
         !isBackflipLanding &&
         !isPushing &&
@@ -4100,7 +4324,7 @@ export function stepStickmanPhysics(
         moveDir === 0 &&
         Math.abs(stepVx) <= 20;
 
-      if (stickman.hurtTimer <= 0 && !isCrouchHandReach && !isBackflipPose) {
+      if (stickman.hurtTimer <= 0 && !isCrouchHandReach && !isBackflipPose && !isMoonwalkPose) {
         const headLeadFactor = isRunningPose ? 0.82 : 1.02;
         const chestX = px + sinT * 15;
         const chestY = py - cosT * 15 - runFlight * 0.4 + landDip * 3.5 + torsoDropY + breath * 0.3;
@@ -4791,6 +5015,201 @@ export function stepStickmanPhysics(
           springTo(pts.rHand, releaseArm.endX, releaseArm.endY, 0.22);
           springTo(pts.lElbow, releaseBackArm.x, releaseBackArm.y, 0.2);
           springTo(pts.lHand, releaseBackArm.endX, releaseBackArm.endY, 0.22);
+        }
+      } else if (isMoonwalkPose) {
+        // Michael Jackson Moonwalk:
+        // - Reach behind back -> draw fedora -> hold front snap-brim on head with subtle head tilt
+        // - Smooth alternating flat-foot backward slide + knee-bent tiptoe pivot footwork
+        // - Smooth reverse tuck behind back on exit
+        const mwP = clamp(
+          (stickman.moonwalkTimer ?? 0) /
+            Math.max(
+              0.01,
+              mwPhaseSub === 'draw'
+                ? MOONWALK_DRAW_DURATION
+                : mwPhaseSub === 'tuck'
+                  ? MOONWALK_TUCK_DURATION
+                  : 1
+            ),
+          0,
+          1
+        );
+
+        let hatProgress = 1;
+        let headTiltRatio = 1;
+        let hatScale = 1;
+        let behindBack = false;
+        let armWeight = 1;
+        let footAmp = 1;
+
+        if (mwPhaseSub === 'draw') {
+          hatProgress = mwP < 0.14 ? 0 : smoothStep01((mwP - 0.14) / 0.68);
+          headTiltRatio = smoothStep01((mwP - 0.44) / 0.46);
+          hatScale = mwP < 0.10 ? 0 : smoothStep01((mwP - 0.10) / 0.18);
+          behindBack = mwP < 0.34;
+          armWeight = 1;
+          footAmp = mwP < 0.26 ? 0 : smoothStep01((mwP - 0.26) / 0.58);
+        } else if (mwPhaseSub === 'tuck') {
+          hatProgress = mwP < 0.72 ? 1 - smoothStep01(mwP / 0.72) : 0;
+          headTiltRatio = 1 - smoothStep01(mwP / 0.48);
+          hatScale = mwP < 0.66 ? 1 : mwP < 0.86 ? 1 - smoothStep01((mwP - 0.66) / 0.20) : 0;
+          behindBack = mwP > 0.50;
+          armWeight = mwP < 0.74 ? 1 : 1 - smoothStep01((mwP - 0.74) / 0.26);
+          footAmp = mwP < 0.45 ? 1 - smoothStep01(mwP / 0.45) : 0;
+        }
+
+        const gPhase = stickman.moonwalkGlidePhase ?? 0;
+        const halfBeat = Math.floor(gPhase / Math.PI) % 2;
+        const beatU = (gPhase % Math.PI) / Math.PI;
+        const swapBlend = smoothStep01(beatU / 0.16);
+        const grooveDip =
+          mwPhaseSub === 'active'
+            ? Math.sin(beatU * Math.PI) * 1.0
+            : 0.7 * footAmp * Math.sin(beatU * Math.PI);
+
+        // Relaxed MJ knee-flex pelvis height so both the flat-sliding sole and popped-heel tiptoe stay grounded
+        const targetMwPelvisY = Math.max(
+          standSurfaceY - (36.2 - grooveDip),
+          Math.min(standSurfaceY - 11, SCREEN_MARGIN + pts.head.radius + 10)
+        );
+        springTo(pts.pelvis, px, targetMwPelvisY, 0.38, 0.7);
+
+        const mwPx = pts.pelvis.x;
+        const mwPy = pts.pelvis.y;
+        const mwSpineAngle = vf * (0.055 * headTiltRatio + turnPivot * 0.04);
+        const mwHeadTilt =
+          vf *
+          (0.24 * headTiltRatio +
+            (mwPhaseSub === 'active' ? Math.sin(gPhase * 2) * 0.018 : 0));
+
+        const mwChestX = mwPx + Math.sin(mwSpineAngle) * 15;
+        const mwChestY = mwPy - Math.cos(mwSpineAngle) * 15;
+        const mwNeckX = mwChestX + Math.sin(mwSpineAngle * 1.04) * 13;
+        const mwNeckY = mwChestY - Math.cos(mwSpineAngle * 1.04) * 13;
+        const mwHeadX = mwNeckX + Math.sin(mwHeadTilt) * 10.5;
+        const mwHeadY = mwNeckY - Math.cos(mwHeadTilt) * 10.5;
+
+        springTo(pts.chest, mwChestX, mwChestY, 0.38, 0.45);
+        springTo(pts.neck, mwNeckX, mwNeckY, 0.40, 0.45);
+        springTo(pts.head, mwHeadX, mwHeadY, 0.42, 0.45);
+
+        // Authentic Moonwalk footwork:
+        // - Flat foot glides smoothly backward (+13 -> -13) with sole flush on ground (heelLift = 0 after brief 16% drop)
+        // - Tiptoe foot stays anchored in world space (-13 -> +13 relative to pelvis) with heel popped UP on toes (zero air-step)
+        const mwFloorY = standSurfaceY - 4.5;
+        const heelPopRaise = 4.6;
+        const flatHeelLift = (1 - swapBlend) * footAmp;
+        const tipHeelLift = swapBlend * footAmp;
+
+        const flatX = mwPx + vf * (13.0 - 26.0 * beatU) * footAmp;
+        const flatY = mwFloorY - heelPopRaise * flatHeelLift;
+        const tipX = mwPx + vf * (-13.0 + 26.0 * beatU) * footAmp;
+        const tipY = mwFloorY - heelPopRaise * tipHeelLift;
+
+        const baseSpread = 4.8 * (1 - footAmp);
+        const lRawX = halfBeat === 0 ? tipX - vf * baseSpread : flatX - vf * baseSpread;
+        const lRawY = halfBeat === 0 ? tipY : flatY;
+        const rRawX = halfBeat === 0 ? flatX + vf * baseSpread : tipX + vf * baseSpread;
+        const rRawY = halfBeat === 0 ? flatY : tipY;
+
+        stickman.moonwalkLeftHeelLift = halfBeat === 0 ? tipHeelLift : flatHeelLift;
+        stickman.moonwalkRightHeelLift = halfBeat === 0 ? flatHeelLift : tipHeelLift;
+
+        const lLegMw = computeTwoBoneJoint(mwPx, mwPy, lRawX, lRawY, 18, 18, vfBendDir, 0);
+        const rLegMw = computeTwoBoneJoint(mwPx, mwPy, rRawX, rRawY, 18, 18, vfBendDir, 0);
+        const mwKneeCeiling = standSurfaceY - 12.5;
+        springTo(pts.lKnee, lLegMw.x, Math.min(lLegMw.y, mwKneeCeiling), 0.40, 0.45);
+        springTo(pts.rKnee, rLegMw.x, Math.min(rLegMw.y, mwKneeCeiling), 0.40, 0.45);
+        springTo(pts.lFoot, lLegMw.endX, lLegMw.endY, 0.48, 0.45);
+        springTo(pts.rFoot, rLegMw.endX, rLegMw.endY, 0.48, 0.45);
+
+        // Larger, properly proportioned MJ fedora seated snugly over the upper portion of the tilted head
+        const backPocketX = mwPx - vf * 11.5;
+        const backPocketY = mwPy - 2.0;
+        const arcCtrlX = mwChestX - vf * 19.5;
+        const arcCtrlY = mwNeckY - 1.0;
+
+        const hr = pts.head.radius;
+        const hatRestAngle = mwHeadTilt + vf * 0.13;
+        const hatSeatOffset = hr * 0.34;
+        const hatCrownX = mwHeadX + Math.sin(mwHeadTilt) * hatSeatOffset + vf * 0.8;
+        const hatCrownY = mwHeadY - Math.cos(mwHeadTilt) * hatSeatOffset;
+        const brimLocalX = vf * 11.2;
+        const brimLocalY = 1.4;
+        const brimGripX =
+          hatCrownX + Math.cos(hatRestAngle) * brimLocalX - Math.sin(hatRestAngle) * brimLocalY;
+        const brimGripY =
+          hatCrownY + Math.sin(hatRestAngle) * brimLocalX + Math.cos(hatRestAngle) * brimLocalY;
+
+        const uHat = 1 - hatProgress;
+        const rawHatX = uHat * uHat * backPocketX + 2 * uHat * hatProgress * arcCtrlX + hatProgress * hatProgress * hatCrownX;
+        const rawHatY = uHat * uHat * backPocketY + 2 * uHat * hatProgress * arcCtrlY + hatProgress * hatProgress * hatCrownY;
+        const rawHatAngle = (1 - hatProgress) * (-vf * 0.42) + hatProgress * hatRestAngle;
+
+        stickman.moonwalkHatX = clamp(rawHatX, SCREEN_MARGIN + 15, world.width - SCREEN_MARGIN - 15);
+        stickman.moonwalkHatY = clamp(rawHatY, SCREEN_MARGIN + 11, world.height - TASKBAR_HEIGHT - 6);
+        stickman.moonwalkHatAngle = rawHatAngle;
+        stickman.moonwalkHatScale = hatScale;
+        stickman.moonwalkHatVisible = hatScale > 0.02;
+        stickman.moonwalkHatBehindBack = behindBack;
+        stickman.moonwalkHatProgress = hatProgress;
+        stickman.moonwalkHeadTilt = mwHeadTilt;
+
+        // Hat hand reaches behind back, lifts fedora onto head, holds front snap-brim, then tucks back cleanly
+        const carryHandX =
+          uHat * uHat * backPocketX + 2 * uHat * hatProgress * arcCtrlX + hatProgress * hatProgress * brimGripX;
+        const carryHandY =
+          uHat * uHat * backPocketY + 2 * uHat * hatProgress * arcCtrlY + hatProgress * hatProgress * brimGripY;
+        const relaxHandX = mwPx + vf * 4.5;
+        const relaxHandY = mwPy - 1.5;
+        const hatHandTargetX = carryHandX * armWeight + relaxHandX * (1 - armWeight);
+        const hatHandTargetY = carryHandY * armWeight + relaxHandY * (1 - armWeight);
+
+        const elbowForwardBlend = smoothStep01((hatProgress - 0.25) / 0.55) * armWeight;
+        const hatArmBendX = vfBendDir * (-1 + 1.65 * elbowForwardBlend);
+        const hatArmBendY = -0.35 + 0.80 * elbowForwardBlend;
+
+        const hatArm = computeTwoBoneJoint(
+          mwNeckX,
+          mwNeckY,
+          hatHandTargetX,
+          hatHandTargetY,
+          13.5,
+          13.5,
+          hatArmBendX,
+          hatArmBendY
+        );
+
+        const offArmTargetX =
+          stickman.hasSword || stickman.hasBrush || stickman.hasLetter
+            ? mwNeckX - vf * 6.5
+            : mwNeckX - vf * (8.5 * armWeight + 3.2 * (1 - armWeight));
+        const offArmTargetY =
+          stickman.hasSword || stickman.hasBrush || stickman.hasLetter
+            ? mwNeckY + 17.0
+            : mwNeckY + 19.0 + Math.sin(gPhase) * 1.4 * footAmp;
+        const offArm = computeTwoBoneJoint(
+          mwNeckX,
+          mwNeckY,
+          offArmTargetX,
+          offArmTargetY,
+          13.5,
+          13.5,
+          -vfBendDir,
+          0.35
+        );
+
+        const hatHandSide = stickman.moonwalkHandSide ?? (mwHeadTilt >= 0 ? 'right' : 'left');
+        if (hatHandSide === 'right') {
+          springTo(pts.rElbow, hatArm.x, hatArm.y, 0.42);
+          springTo(pts.rHand, hatArm.endX, hatArm.endY, 0.48);
+          springTo(pts.lElbow, offArm.x, offArm.y, 0.30);
+          springTo(pts.lHand, offArm.endX, offArm.endY, 0.32);
+        } else {
+          springTo(pts.lElbow, hatArm.x, hatArm.y, 0.42);
+          springTo(pts.lHand, hatArm.endX, hatArm.endY, 0.48);
+          springTo(pts.rElbow, offArm.x, offArm.y, 0.30);
+          springTo(pts.rHand, offArm.endX, offArm.endY, 0.32);
         }
       } else if (
         isRunningPose &&
@@ -5638,6 +6057,7 @@ export function stepStickmanPhysics(
     // 5. Alternating Constraint & Solid Collision Loop
     const allowLimbUncross =
       isIdleGrounded &&
+      !inMoonwalk &&
       stickman.attackTimer <= 0 &&
       stickman.swordSwingTimer <= 0 &&
       stickman.swordThrowAnimTimer <= 0 &&
@@ -6026,7 +6446,7 @@ export function stepStickmanPhysics(
     stickman.wallNearLedge = false;
     stickman.wallTopY = 0;
     stickman.wallExhaustedSide = 0;
-    if (moveDir !== 0 && stickman.wallJumpLockTimer <= 0) {
+    if (!inMoonwalk && moveDir !== 0 && stickman.wallJumpLockTimer <= 0) {
       stickman.facing = moveDir as 1 | -1;
     }
     if (pelvisVy >= -40) {

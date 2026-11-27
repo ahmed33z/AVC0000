@@ -95,6 +95,8 @@ export type StickPoseState =
   | 'attack'
   | 'hurt';
 
+export type MoonwalkPhase = 'none' | 'draw' | 'active' | 'tuck';
+
 export type WindowSurfaceKind =
   | 'top'
   | 'inner'
@@ -355,6 +357,23 @@ export interface Stickman {
   turnVisualFacing?: number;
   turnAnimTimer?: number;
   turnAnimDuration?: number;
+  moonwalkPhase?: MoonwalkPhase;
+  moonwalkTimer?: number;
+  moonwalkDuration?: number;
+  moonwalkGlidePhase?: number;
+  moonwalkGlideDir?: -1 | 0 | 1;
+  moonwalkFacing?: 1 | -1;
+  moonwalkHandSide?: 'left' | 'right';
+  moonwalkHatProgress?: number;
+  moonwalkHatVisible?: boolean;
+  moonwalkHatBehindBack?: boolean;
+  moonwalkHatX?: number;
+  moonwalkHatY?: number;
+  moonwalkHatAngle?: number;
+  moonwalkHatScale?: number;
+  moonwalkHeadTilt?: number;
+  moonwalkLeftHeelLift?: number;
+  moonwalkRightHeelLift?: number;
   cursorGrabbed: boolean;
   hp: number;
   maxHp: number;

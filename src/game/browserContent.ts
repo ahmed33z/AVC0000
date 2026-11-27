@@ -911,8 +911,11 @@ export function stepSecretBrushPhysics(
       ctrl.pressed &&
       !activeStickman.hasBrush &&
       !activeStickman.hasWarningBanner &&
+      !activeStickman.hasLetter &&
+      !activeStickman.swordPickupReach?.active &&
       !activeStickman.brushPickupReach?.active &&
       !activeStickman.warningPickupReach?.active &&
+      !activeStickman.letterPickupReach?.active &&
       activeStickman.hurtTimer <= 0 &&
       !activeStickman.cursorGrabbed &&
       minStickmanDistToPoint(activeStickman, brush.x, brush.y) <= 68
@@ -981,8 +984,11 @@ export function stepSecretBrushPhysics(
       ctrl.pressed &&
       !activeStickman.hasBrush &&
       !activeStickman.hasWarningBanner &&
+      !activeStickman.hasLetter &&
+      !activeStickman.swordPickupReach?.active &&
       !activeStickman.brushPickupReach?.active &&
       !activeStickman.warningPickupReach?.active &&
+      !activeStickman.letterPickupReach?.active &&
       activeStickman.hurtTimer <= 0 &&
       !activeStickman.cursorGrabbed &&
       minStickmanDistToPoint(activeStickman, brush.x, brush.y) <= 68
