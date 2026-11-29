@@ -11,14 +11,19 @@ import {
 } from './desktopState';
 import {
   computePaintLayout,
+  erasePaintCanvasPixelsAt,
+  meltPaintCanvasPixelsAt,
   PAINT_TOOL_ORDER,
   restorePaintThicknessIfNoActiveReinforcedBox,
+  worldToCanvasPoint,
 } from './paintEngine';
 import {
   AppId,
   CursorEnemyState,
   DesktopWorld,
   DrawnCreatureState,
+  PaintGapSpan,
+  PaintMeltSpot,
   PaintToolEntity,
   PaintToolId,
   PaintTrapBoxState,
@@ -29,6 +34,9 @@ import {
 } from './types';
 import { spawnMeltedInkDrips } from './paintInkEffects';
 import { getOpenWindowSurfaces, INNER_FLOOR_INSET, resolveInsideWindowId } from './windowLayers';
+
+export const EYEDROPPER_MAX_WATER = 100;
+export const EYEDROPPER_WATER_COST_PER_SPRAY = 2.0;
 
 let nextWaterDropletId = 1;
 
@@ -84,17 +92,39 @@ export function createDefaultPaintTools(): PaintToolEntity[] {
     justPickedThisPress: false,
     throwArmed: false,
     throwHoldTime: 0,
+    ...(id === 'eyedropper'
+      ? { waterLevel: EYEDROPPER_MAX_WATER, maxWaterLevel: EYEDROPPER_MAX_WATER }
+      : {}),
   }));
 }
 
 export function ensurePaintToolsInitialized(world: DesktopWorld): PaintToolEntity[] {
   if (!world.paintTools || world.paintTools.length !== PAINT_TOOL_ORDER.length) {
     world.paintTools = createDefaultPaintTools();
+  } else {
+    const dropper = world.paintTools.find((t) => t.id === 'eyedropper');
+    if (dropper) {
+      if (dropper.maxWaterLevel == null || dropper.maxWaterLevel <= 0) {
+        dropper.maxWaterLevel = EYEDROPPER_MAX_WATER;
+      }
+      if (dropper.waterLevel == null) {
+        dropper.waterLevel = dropper.maxWaterLevel;
+      }
+    }
   }
   if (!world.paintWaterDroplets) {
     world.paintWaterDroplets = [];
   }
   return world.paintTools;
+}
+
+export function refillEyedropperWater(world: DesktopWorld): void {
+  const tools = ensurePaintToolsInitialized(world);
+  const dropper = tools.find((t) => t.id === 'eyedropper');
+  if (dropper) {
+    dropper.maxWaterLevel = EYEDROPPER_MAX_WATER;
+    dropper.waterLevel = EYEDROPPER_MAX_WATER;
+  }
 }
 
 export function syncPaintToolsDockLayout(world: DesktopWorld): void {
@@ -133,6 +163,7 @@ export function resetPaintToolsToDock(
   actors: Stickman[] = []
 ): void {
   const tools = ensurePaintToolsInitialized(world);
+  refillEyedropperWater(world);
   for (const tool of tools) {
     if (!includeCarried && tool.status === 'carried') continue;
     tool.status = 'docked';
@@ -293,6 +324,109 @@ function distSegmentToSegment(
   return { dist: bestDist, hitX, hitY };
 }
 
+function segmentParamAtPoint(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 0.0001) return 0.5;
+  return clamp(((px - ax) * dx + (py - ay) * dy) / lenSq, 0, 1);
+}
+
+export function mergeGapSpans(spans: PaintGapSpan[]): PaintGapSpan[] {
+  if (spans.length === 0) return [];
+  const sorted = spans
+    .map((s) => ({ u0: clamp(Math.min(s.u0, s.u1), 0, 1), u1: clamp(Math.max(s.u0, s.u1), 0, 1) }))
+    .filter((s) => s.u1 - s.u0 > 0.005)
+    .sort((a, b) => a.u0 - b.u0);
+  if (sorted.length === 0) return [];
+  const merged: PaintGapSpan[] = [sorted[0]];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = merged[merged.length - 1];
+    const cur = sorted[i];
+    if (cur.u0 <= prev.u1 + 0.025) {
+      prev.u1 = Math.max(prev.u1, cur.u1);
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged;
+}
+
+export function totalGapCoverage(gaps: PaintGapSpan[] | undefined): number {
+  if (!gaps || gaps.length === 0) return 0;
+  let sum = 0;
+  for (const g of gaps) {
+    sum += Math.max(0, Math.min(1, g.u1) - Math.max(0, g.u0));
+  }
+  return sum;
+}
+
+function maxSingleGapSpan(gaps: PaintGapSpan[] | undefined): number {
+  if (!gaps || gaps.length === 0) return 0;
+  let best = 0;
+  for (const g of gaps) {
+    best = Math.max(best, Math.max(0, Math.min(1, g.u1) - Math.max(0, g.u0)));
+  }
+  return best;
+}
+
+function addLocalMeltSpot(
+  spots: PaintMeltSpot[],
+  gaps: PaintGapSpan[],
+  u: number,
+  radiusU: number,
+  meltInc: number,
+  gapThreshold: number
+): PaintGapSpan[] {
+  const cu = clamp(u, 0, 1);
+  let target = spots.find((s) => Math.abs(s.u - cu) <= radiusU * 0.85);
+  if (!target) {
+    target = { u: cu, radius: radiusU, depth: 0, flow: 0 };
+    spots.push(target);
+    if (spots.length > 10) spots.shift();
+  } else {
+    target.u = clamp((target.u * 2 + cu) / 3, 0, 1);
+    target.radius = Math.max(target.radius, radiusU);
+  }
+  target.depth = Math.min(1.45, target.depth + meltInc);
+  target.flow = Math.min(1, target.flow + meltInc * 0.85);
+
+  if (target.depth >= gapThreshold) {
+    const excess = target.depth - gapThreshold;
+    const halfGap = target.radius * (0.58 + excess * 0.85);
+    gaps.push({
+      u0: clamp(target.u - halfGap, 0, 1),
+      u1: clamp(target.u + halfGap, 0, 1),
+    });
+    return mergeGapSpans(gaps);
+  }
+  return gaps;
+}
+
+function getSolidRemainingIntervals(gaps: PaintGapSpan[] | undefined): PaintGapSpan[] {
+  const merged = gaps && gaps.length > 0 ? mergeGapSpans(gaps) : [];
+  if (merged.length === 0) return [{ u0: 0, u1: 1 }];
+  const res: PaintGapSpan[] = [];
+  let cursorU = 0;
+  for (const g of merged) {
+    if (g.u0 > cursorU + 0.01) {
+      res.push({ u0: cursorU, u1: g.u0 });
+    }
+    cursorU = Math.max(cursorU, g.u1);
+  }
+  if (cursorU < 1 - 0.01) {
+    res.push({ u0: cursorU, u1: 1 });
+  }
+  return res;
+}
+
 function recomputeCreatureMaskFromSegments(creature: DrawnCreatureState): void {
   const keepHead = creature.drawnPointMask[creature.headPointIndex] && !creature.headErased;
   const mask = new Array<boolean>(creature.points.length).fill(false);
@@ -391,6 +525,8 @@ export function erodeCreaturePart(
   creature.drawnSegments.splice(idx, 1);
   creature.constraints = creature.constraints.filter((c) => paintSegKey(c.a, c.b) !== key);
   delete creature.segmentMelt[key];
+  if (creature.segmentGaps) delete creature.segmentGaps[key];
+  if (creature.segmentMeltSpots) delete creature.segmentMeltSpots[key];
 
   if (creature.kind === 'blackSwordsman' && (target.a === 12 || target.b === 12)) {
     creature.hasSword = false;
@@ -517,18 +653,26 @@ function applyWaterDropletImpact(
       }
     }
 
-    // 2. Check drawn permanent segments (swept trajectory)
+    // 2. Check drawn permanent segments (only against remaining un-erased intervals!)
     for (const seg of c.drawnSegments) {
       const pA = c.points[seg.a];
       const pB = c.points[seg.b];
       if (!pA || !pB) continue;
-      const res = distSegmentToSegment(px0, py0, droplet.x, droplet.y, pA.x, pA.y, pB.x, pB.y);
-      if (res.dist <= hitPad && res.dist < bestDist) {
-        bestDist = res.dist;
-        bestType = 'segment';
-        bestSeg = seg;
-        bestHitX = res.hitX;
-        bestHitY = res.hitY;
+      const key = paintSegKey(seg.a, seg.b);
+      const solidSpans = getSolidRemainingIntervals(c.segmentGaps?.[key]);
+      for (const span of solidSpans) {
+        const ax = pA.x + (pB.x - pA.x) * span.u0;
+        const ay = pA.y + (pB.y - pA.y) * span.u0;
+        const bx = pA.x + (pB.x - pA.x) * span.u1;
+        const by = pA.y + (pB.y - pA.y) * span.u1;
+        const res = distSegmentToSegment(px0, py0, droplet.x, droplet.y, ax, ay, bx, by);
+        if (res.dist <= hitPad && res.dist < bestDist) {
+          bestDist = res.dist;
+          bestType = 'segment';
+          bestSeg = seg;
+          bestHitX = res.hitX;
+          bestHitY = res.hitY;
+        }
       }
     }
 
@@ -582,6 +726,17 @@ function applyWaterDropletImpact(
 
     if (bestType === 'head') {
       c.headMelt = (c.headMelt ?? 0) + 0.44;
+      if (!c.headMeltSpots) c.headMeltSpots = [];
+      const hPt = c.points[c.headPointIndex];
+      const hAng = hPt ? Math.atan2(bestHitY - hPt.y, bestHitX - hPt.x) : 0;
+      let hSpot = c.headMeltSpots.find((s) => Math.abs(Math.atan2(Math.sin(s.angle - hAng), Math.cos(s.angle - hAng))) < 0.75);
+      if (!hSpot) {
+        hSpot = { angle: hAng, depth: 0, flow: 0 };
+        c.headMeltSpots.push(hSpot);
+        if (c.headMeltSpots.length > 6) c.headMeltSpots.shift();
+      }
+      hSpot.depth = Math.min(1.3, hSpot.depth + 0.48);
+      hSpot.flow = Math.min(1, hSpot.flow + 0.42);
       c.hitFlash = Math.max(c.hitFlash, 0.35);
       if (c.headMelt >= 1) {
         erodeCreaturePart(c, { type: 'head' }, 'melt');
@@ -597,9 +752,17 @@ function applyWaterDropletImpact(
       }
     } else if (bestType === 'segment' && bestSeg) {
       const key = paintSegKey(bestSeg.a, bestSeg.b);
+      const pA = c.points[bestSeg.a];
+      const pB = c.points[bestSeg.b];
+      const hitU = pA && pB ? segmentParamAtPoint(bestHitX, bestHitY, pA.x, pA.y, pB.x, pB.y) : 0.5;
+      if (!c.segmentMeltSpots) c.segmentMeltSpots = {};
+      if (!c.segmentGaps) c.segmentGaps = {};
+      const spots = c.segmentMeltSpots[key] ?? (c.segmentMeltSpots[key] = []);
+      const gaps = c.segmentGaps[key] ?? [];
+      c.segmentGaps[key] = addLocalMeltSpot(spots, gaps, hitU, 0.2, 0.48, 0.68);
       c.segmentMelt[key] = (c.segmentMelt[key] ?? 0) + 0.44;
       c.hitFlash = Math.max(c.hitFlash, 0.35);
-      if (c.segmentMelt[key] >= 1) {
+      if (c.segmentMelt[key] >= 1 || totalGapCoverage(c.segmentGaps[key]) >= 0.55) {
         erodeCreaturePart(c, { type: 'segment', a: bestSeg.a, b: bestSeg.b }, 'melt');
         events.meltedPart = true;
         events.hitParticles.push({
@@ -626,7 +789,7 @@ function applyWaterDropletImpact(
     return true;
   }
 
-  // Also check PaintTrapBox walls for water spray melting + colored ink drips
+  // Also check PaintTrapBox walls for localized water spray melting + colored ink drips
   const trapBoxes = world.paintTrapBoxes;
   if (trapBoxes && trapBoxes.length > 0) {
     const ownerActor = droplet.ownerId
@@ -651,26 +814,52 @@ function applyWaterDropletImpact(
       const wallHitPad = droplet.radius + Math.max(7, box.wallThickness * 0.7);
       let bestWall: PaintTrapWallState | null = null;
       let bestSide: 'top' | 'right' | 'bottom' | 'left' | null = null;
+      let bestSegSpec: { ax: number; ay: number; bx: number; by: number } | null = null;
       let bestDist = Infinity;
       let hitX = droplet.x;
       let hitY = droplet.y;
 
       for (const seg of getTrapBoxWallSegments(box)) {
-        if (!seg.wall.intact) continue;
-        const res = distSegmentToSegment(px0, py0, droplet.x, droplet.y, seg.ax, seg.ay, seg.bx, seg.by);
-        if (res.dist <= wallHitPad && res.dist < bestDist) {
-          bestDist = res.dist;
-          bestWall = seg.wall;
-          bestSide = seg.side;
-          hitX = res.hitX;
-          hitY = res.hitY;
+        const solidSpans = getSolidRemainingIntervals(seg.wall.gaps);
+        if (!seg.wall.intact && solidSpans.length === 0) continue;
+        for (const span of solidSpans) {
+          const ax = seg.ax + (seg.bx - seg.ax) * span.u0;
+          const ay = seg.ay + (seg.by - seg.ay) * span.u0;
+          const bx = seg.ax + (seg.bx - seg.ax) * span.u1;
+          const by = seg.ay + (seg.by - seg.ay) * span.u1;
+          const res = distSegmentToSegment(px0, py0, droplet.x, droplet.y, ax, ay, bx, by);
+          if (res.dist <= wallHitPad && res.dist < bestDist) {
+            bestDist = res.dist;
+            bestWall = seg.wall;
+            bestSide = seg.side;
+            bestSegSpec = seg;
+            hitX = res.hitX;
+            hitY = res.hitY;
+          }
         }
       }
 
-      if (!bestWall || !bestSide) continue;
+      if (!bestWall || !bestSide || !bestSegSpec) continue;
 
-      const meltStep = box.isReinforced ? 0.36 : 0.52;
-      bestWall.melt = Math.min(1, bestWall.melt + meltStep);
+      const hitU = segmentParamAtPoint(
+        hitX,
+        hitY,
+        bestSegSpec.ax,
+        bestSegSpec.ay,
+        bestSegSpec.bx,
+        bestSegSpec.by
+      );
+      if (!bestWall.meltSpots) bestWall.meltSpots = [];
+      const meltInc = box.isReinforced ? 0.36 : 0.52;
+      bestWall.gaps = addLocalMeltSpot(
+        bestWall.meltSpots,
+        bestWall.gaps ?? [],
+        hitU,
+        0.19,
+        meltInc,
+        0.72
+      );
+      bestWall.melt = Math.min(1, bestWall.melt + meltInc);
       bestWall.hitFlash = 0.75;
       box.hitFlash = Math.max(box.hitFlash, 0.55);
       events.impactX = hitX;
@@ -685,9 +874,16 @@ function applyWaterDropletImpact(
         kind: 'spark',
       });
 
-      if (bestWall.melt >= 1) {
+      const breachedByGap = maxSingleGapSpan(bestWall.gaps) >= 0.34;
+      if (bestWall.intact && (bestWall.melt >= 1 || breachedByGap)) {
         bestWall.intact = false;
         bestWall.erased = true;
+        if (!breachedByGap) {
+          bestWall.gaps = mergeGapSpans([
+            ...(bestWall.gaps ?? []),
+            { u0: clamp(hitU - 0.19, 0, 1), u1: clamp(hitU + 0.19, 0, 1) },
+          ]);
+        }
         events.meltedPart = true;
         events.hitParticles.push({
           x: hitX,
@@ -708,6 +904,41 @@ function applyWaterDropletImpact(
         }
       }
       return true;
+    }
+  }
+
+  // Also check Paint Studio canvas pixels for true pixel-by-pixel water melting when Paint is open
+  const paintApp = world.apps.find((a) => a.id === 'paint');
+  if (
+    paintApp &&
+    (paintApp.status === 'open' || paintApp.status === 'opening') &&
+    paintApp.animProgress > 0.65 &&
+    pointInRect(droplet.x, droplet.y, world.paint.layout.canvasRect, 0) &&
+    !isPointOccludedByFrontWindow(world, 'paint', droplet.x, droplet.y)
+  ) {
+    const cpt = worldToCanvasPoint(world.paint, droplet.x, droplet.y, false);
+    if (
+      cpt.x >= 0 &&
+      cpt.x < world.paint.canvasWidth &&
+      cpt.y >= 0 &&
+      cpt.y < world.paint.canvasHeight
+    ) {
+      const meltedColor = meltPaintCanvasPixelsAt(world.paint, cpt.x, cpt.y, 7);
+      if (meltedColor) {
+        events.impactX = droplet.x;
+        events.impactY = droplet.y;
+        events.meltedPart = true;
+        spawnMeltedInkDrips(world, droplet.x, droplet.y, meltedColor, 'paint', 1);
+        events.hitParticles.push({
+          x: droplet.x,
+          y: droplet.y,
+          color: '#38BDF8',
+          count: 3,
+          speed: 95,
+          kind: 'spark',
+        });
+        return true;
+      }
     }
   }
   return false;
@@ -742,7 +973,7 @@ function applyEraserSweepToTrapBoxes(
 ): void {
   const boxes = world.paintTrapBoxes;
   if (!boxes || boxes.length === 0) return;
-  const eraserHitR = 16;
+  const eraserHitR = 13.5;
   for (let bi = boxes.length - 1; bi >= 0; bi--) {
     const box = boxes[bi];
     if (!box.active || box.isDrawing) continue;
@@ -758,24 +989,49 @@ function applyEraserSweepToTrapBoxes(
     }
 
     let bestWall: PaintTrapWallState | null = null;
+    let bestSegSpec: { ax: number; ay: number; bx: number; by: number } | null = null;
     let bestDist = Infinity;
     let hitX = ax;
     let hitY = ay;
     const hitPad = eraserHitR + box.wallThickness * 0.5;
     for (const seg of getTrapBoxWallSegments(box)) {
-      if (!seg.wall.intact) continue;
-      const res = distSegmentToSegment(ax, ay, bx, by, seg.ax, seg.ay, seg.bx, seg.by);
-      if (res.dist <= hitPad && res.dist < bestDist) {
-        bestDist = res.dist;
-        bestWall = seg.wall;
-        hitX = res.hitX;
-        hitY = res.hitY;
+      const solidSpans = getSolidRemainingIntervals(seg.wall.gaps);
+      if (!seg.wall.intact && solidSpans.length === 0) continue;
+      for (const span of solidSpans) {
+        const sax = seg.ax + (seg.bx - seg.ax) * span.u0;
+        const say = seg.ay + (seg.by - seg.ay) * span.u0;
+        const sbx = seg.ax + (seg.bx - seg.ax) * span.u1;
+        const sby = seg.ay + (seg.by - seg.ay) * span.u1;
+        const res = distSegmentToSegment(ax, ay, bx, by, sax, say, sbx, sby);
+        if (res.dist <= hitPad && res.dist < bestDist) {
+          bestDist = res.dist;
+          bestWall = seg.wall;
+          bestSegSpec = seg;
+          hitX = res.hitX;
+          hitY = res.hitY;
+        }
       }
     }
-    if (!bestWall) continue;
+    if (!bestWall || !bestSegSpec) continue;
 
-    bestWall.intact = false;
-    bestWall.erased = true;
+    const wallLen = Math.max(20, Math.hypot(bestSegSpec.bx - bestSegSpec.ax, bestSegSpec.by - bestSegSpec.ay));
+    const uStart = segmentParamAtPoint(ax, ay, bestSegSpec.ax, bestSegSpec.ay, bestSegSpec.bx, bestSegSpec.by);
+    const uEnd = segmentParamAtPoint(bx, by, bestSegSpec.ax, bestSegSpec.ay, bestSegSpec.bx, bestSegSpec.by);
+    const uHit = segmentParamAtPoint(hitX, hitY, bestSegSpec.ax, bestSegSpec.ay, bestSegSpec.bx, bestSegSpec.by);
+    const padU = clamp(16 / wallLen, 0.12, 0.24);
+    const gapU0 = clamp(Math.min(uHit, uStart, uEnd) - padU * 0.65, 0, 1);
+    const gapU1 = clamp(Math.max(uHit, uStart, uEnd) + padU * 0.65, 0, 1);
+    const minSpanU0 = clamp(uHit - padU, 0, 1);
+    const minSpanU1 = clamp(uHit + padU, 0, 1);
+    bestWall.gaps = mergeGapSpans([
+      ...(bestWall.gaps ?? []),
+      { u0: Math.min(gapU0, minSpanU0), u1: Math.max(gapU1, minSpanU1) },
+    ]);
+
+    if (maxSingleGapSpan(bestWall.gaps) >= 0.30 || totalGapCoverage(bestWall.gaps) >= 0.40) {
+      bestWall.intact = false;
+      bestWall.erased = true;
+    }
     bestWall.hitFlash = 1;
     box.hitCooldown = 0.12;
     box.hitFlash = 1;
@@ -804,6 +1060,62 @@ function applyEraserSweepToTrapBoxes(
   }
 }
 
+function applyEraserSweepToPaintCanvas(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  world: DesktopWorld,
+  events: PaintToolStepEvents
+): void {
+  const paintApp = world.apps.find((a) => a.id === 'paint');
+  if (
+    !paintApp ||
+    (paintApp.status !== 'open' && paintApp.status !== 'opening') ||
+    paintApp.animProgress <= 0.65
+  ) {
+    return;
+  }
+  const cr = world.paint.layout.canvasRect;
+  if (cr.width <= 4 || cr.height <= 4) return;
+  let erasedAny = false;
+  let hitX = (ax + bx) * 0.5;
+  let hitY = (ay + by) * 0.5;
+  for (let i = 0; i <= 2; i++) {
+    const t = i / 2;
+    const wx = ax + (bx - ax) * t;
+    const wy = ay + (by - ay) * t;
+    if (!pointInRect(wx, wy, cr, 0)) continue;
+    if (isPointOccludedByFrontWindow(world, 'paint', wx, wy)) continue;
+    const cpt = worldToCanvasPoint(world.paint, wx, wy, false);
+    if (
+      cpt.x >= 0 &&
+      cpt.x < world.paint.canvasWidth &&
+      cpt.y >= 0 &&
+      cpt.y < world.paint.canvasHeight
+    ) {
+      if (erasePaintCanvasPixelsAt(world.paint, cpt.x, cpt.y, 9)) {
+        erasedAny = true;
+        hitX = wx;
+        hitY = wy;
+      }
+    }
+  }
+  if (erasedAny) {
+    events.erasedStroke = true;
+    events.impactX = hitX;
+    events.impactY = hitY;
+    events.hitParticles.push({
+      x: hitX,
+      y: hitY,
+      color: '#F8FAFC',
+      count: 4,
+      speed: 95,
+      kind: 'dust',
+    });
+  }
+}
+
 function applyEraserSweepToCreatures(
   ax: number,
   ay: number,
@@ -814,7 +1126,7 @@ function applyEraserSweepToCreatures(
   creatures: DrawnCreatureState[],
   events: PaintToolStepEvents
 ): void {
-  const eraserHitR = 16;
+  const eraserHitR = 12.5;
   for (let ci = creatures.length - 1; ci >= 0; ci--) {
     const c = creatures[ci];
     if ((c.eraserHitCooldown ?? 0) > 0) continue;
@@ -823,6 +1135,8 @@ function applyEraserSweepToCreatures(
       dist: number;
       hitX: number;
       hitY: number;
+      hitU: number;
+      segLen: number;
       part: { type: 'head' } | { type: 'segment'; a: number; b: number };
     }> = [];
 
@@ -835,6 +1149,8 @@ function applyEraserSweepToCreatures(
           dist: hDist,
           hitX: headPt.x,
           hitY: headPt.y,
+          hitU: 0.5,
+          segLen: headPt.radius * 2,
           part: { type: 'head' },
         });
       }
@@ -844,14 +1160,25 @@ function applyEraserSweepToCreatures(
       const pA = c.points[seg.a];
       const pB = c.points[seg.b];
       if (!pA || !pB) continue;
-      const res = distSegmentToSegment(ax, ay, bx, by, pA.x, pA.y, pB.x, pB.y);
-      if (res.dist <= eraserHitR) {
-        candidates.push({
-          dist: res.dist,
-          hitX: res.hitX,
-          hitY: res.hitY,
-          part: { type: 'segment', a: seg.a, b: seg.b },
-        });
+      const key = paintSegKey(seg.a, seg.b);
+      const segLen = Math.hypot(pB.x - pA.x, pB.y - pA.y);
+      const solidSpans = getSolidRemainingIntervals(c.segmentGaps?.[key]);
+      for (const span of solidSpans) {
+        const sax = pA.x + (pB.x - pA.x) * span.u0;
+        const say = pA.y + (pB.y - pA.y) * span.u0;
+        const sbx = pA.x + (pB.x - pA.x) * span.u1;
+        const sby = pA.y + (pB.y - pA.y) * span.u1;
+        const res = distSegmentToSegment(ax, ay, bx, by, sax, say, sbx, sby);
+        if (res.dist <= eraserHitR) {
+          candidates.push({
+            dist: res.dist,
+            hitX: res.hitX,
+            hitY: res.hitY,
+            hitU: segmentParamAtPoint(res.hitX, res.hitY, pA.x, pA.y, pB.x, pB.y),
+            segLen,
+            part: { type: 'segment', a: seg.a, b: seg.b },
+          });
+        }
       }
     }
 
@@ -883,14 +1210,39 @@ function applyEraserSweepToCreatures(
     if (candidates.length === 0 && !hitLiveStroke) continue;
 
     c.eraserHitCooldown = 0.095;
-    // Sort closest first so eraser removes up to 2 locally contacted strokes per scrub pass
-    // (preserving partial erasure instead of deleting the entire body from one touch)
     candidates.sort((u, v) => u.dist - v.dist);
-    const maxPartsPerSwipe = 2;
+    // Erase strictly the contacted stroke (or 2 only if essentially overlapping at a joint)
+    const maxPartsPerSwipe =
+      candidates.length >= 2 && candidates[1].dist <= 6.0 ? 2 : 1;
     let erasedAny = false;
     for (let k = 0; k < Math.min(maxPartsPerSwipe, candidates.length); k++) {
       const hit = candidates[k];
-      if (erodeCreaturePart(c, hit.part, 'erase')) {
+      if (hit.part.type === 'segment' && hit.segLen >= 22 && hit.dist > 7.5) {
+        // Grazing contact on a longer segment erases ONLY the contacted sub-span first!
+        const key = paintSegKey(hit.part.a, hit.part.b);
+        if (!c.segmentGaps) c.segmentGaps = {};
+        const halfU = clamp(9.5 / Math.max(16, hit.segLen), 0.16, 0.34);
+        c.segmentGaps[key] = mergeGapSpans([
+          ...(c.segmentGaps[key] ?? []),
+          { u0: clamp(hit.hitU - halfU, 0, 1), u1: clamp(hit.hitU + halfU, 0, 1) },
+        ]);
+        c.hitFlash = Math.max(c.hitFlash, 0.45);
+        erasedAny = true;
+        events.erasedStroke = true;
+        events.impactX = hit.hitX;
+        events.impactY = hit.hitY;
+        events.hitParticles.push({
+          x: hit.hitX,
+          y: hit.hitY,
+          color: '#F8FAFC',
+          count: 4,
+          speed: 110,
+          kind: 'dust',
+        });
+        if (totalGapCoverage(c.segmentGaps[key]) >= 0.48) {
+          erodeCreaturePart(c, hit.part, 'erase');
+        }
+      } else if (erodeCreaturePart(c, hit.part, 'erase')) {
         erasedAny = true;
         events.erasedStroke = true;
         events.impactX = hit.hitX;
@@ -1152,14 +1504,16 @@ export function stepPaintToolPhysics(
     const isActiveCarrier =
       carrier === activeStickman && carrier.hurtTimer <= 0 && !carrier.cursorGrabbed;
 
-    // 4a. Active Tool Usage on Attack input (Eyedropper sprays water, Eraser wipes cursor strokes)
+    // 4a. Active Tool Usage on Attack input (Eyedropper sprays finite water, Eraser wipes cursor strokes)
     if (isActiveCarrier && !carrier.paintToolThrowAiming) {
       if (tool.id === 'eyedropper') {
         const wantsSpray = ctrl.attackUsePressed || ctrl.attackUseHeld;
-        if (wantsSpray && (carrier.paintToolSprayCooldown ?? 0) <= 0) {
+        const currentWater = tool.waterLevel ?? EYEDROPPER_MAX_WATER;
+        if (wantsSpray && currentWater > 0.01 && (carrier.paintToolSprayCooldown ?? 0) <= 0) {
+          tool.waterLevel = Math.max(0, currentWater - EYEDROPPER_WATER_COST_PER_SPRAY);
           carrier.paintToolSprayCooldown = 0.085;
           carrier.paintToolUseTimer = 0.16;
-          const nozzleOffset = 14;
+          const nozzleOffset = 5;
           const aimX = Math.abs(ctrl.aimX) > 0.12 ? ctrl.aimX : carrier.facing;
           const aimY = Math.abs(ctrl.aimY) > 0.12 ? ctrl.aimY : -0.1;
           const mag = Math.hypot(aimX, aimY) || 1;
@@ -1173,7 +1527,7 @@ export function stepPaintToolPhysics(
           const droplets = world.paintWaterDroplets ?? (world.paintWaterDroplets = []);
           const originTrapId =
             findContainingTrapBoxId(world, carrier.points.pelvis.x, carrier.points.pelvis.y) ??
-            findContainingTrapBoxId(world, nozzleX, nozzleY);
+            findContainingTrapBoxId(world, carrier.points.chest.x, carrier.points.chest.y);
           const fanOffsets = [-0.09, 0, 0.09];
           for (const spreadA of fanOffsets) {
             const baseA = Math.atan2(ny, nx) + spreadA;
@@ -1241,6 +1595,14 @@ export function stepPaintToolPhysics(
             events,
             carrier.id,
             { x: carrier.points.pelvis.x, y: carrier.points.pelvis.y }
+          );
+          applyEraserSweepToPaintCanvas(
+            sweepStartX,
+            sweepStartY,
+            sweepEndX,
+            sweepEndY,
+            world,
+            events
           );
         }
       } else if (ctrl.attackUsePressed && (carrier.paintToolUseTimer ?? 0) <= 0.02) {
@@ -1426,7 +1788,7 @@ export function stepPaintToolPhysics(
             tool.lastThrowerId ?? activeStickman.id,
             { x: tool.x - tool.vx * dt, y: tool.y - tool.vy * dt }
           );
-        } else if (tool.id === 'eyedropper') {
+        } else if (tool.id === 'eyedropper' && (tool.waterLevel ?? EYEDROPPER_MAX_WATER) > 0.01) {
           let hitSplash = false;
           for (let ci = creatures.length - 1; ci >= 0; ci--) {
             const c = creatures[ci];
@@ -1446,7 +1808,9 @@ export function stepPaintToolPhysics(
                 originInsideTrapBoxId: throwOriginTrapId,
                 insideWindowId: tool.insideWindowId,
               };
-              applyWaterDropletImpact(fakeDrop, world, cursor, creatures, events, actors);
+              if (applyWaterDropletImpact(fakeDrop, world, cursor, creatures, events, actors)) {
+                tool.waterLevel = Math.max(0, (tool.waterLevel ?? EYEDROPPER_MAX_WATER) - 4);
+              }
               tool.vx = -tool.vx * 0.35;
               tool.vy = -170;
               hitSplash = true;
@@ -1471,6 +1835,7 @@ export function stepPaintToolPhysics(
               insideWindowId: tool.insideWindowId,
             };
             if (applyWaterDropletImpact(fakeDrop, world, cursor, creatures, events, actors)) {
+              tool.waterLevel = Math.max(0, (tool.waterLevel ?? EYEDROPPER_MAX_WATER) - 4);
               tool.vx = -tool.vx * 0.35;
               tool.vy = -170;
             }

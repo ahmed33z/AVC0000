@@ -286,8 +286,19 @@ function computeDirectPaintTrapRect(
   const boxW = 96;
   const boxH = 104;
 
-  if (target.insideWindowId) {
-    const win = world.apps.find((a) => a.id === target.insideWindowId && a.status === 'open');
+  const openPaint = world.apps.find((a) => a.id === 'paint' && a.status === 'open');
+  const insideAppId: AppId | null =
+    target.insideWindowId ??
+    (openPaint &&
+    tPelvis.x >= openPaint.currentRect.x &&
+    tPelvis.x <= openPaint.currentRect.x + openPaint.currentRect.width &&
+    tPelvis.y >= openPaint.currentRect.y &&
+    tPelvis.y <= openPaint.currentRect.y + openPaint.currentRect.height + 6
+      ? 'paint'
+      : null);
+
+  if (insideAppId) {
+    const win = world.apps.find((a) => a.id === insideAppId && a.status === 'open');
     if (win) {
       let innerLeft = win.currentRect.x + 12;
       let innerRight = win.currentRect.x + win.currentRect.width - 12;
@@ -346,6 +357,103 @@ function computeDirectPaintTrapRect(
     height: Math.max(74, boxBottom - boxTop),
     insideWindowId: null,
   };
+}
+
+type TrapBoxCorner = 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight';
+
+function getTrapBoxCornerCoords(rect: { x: number; y: number; width: number; height: number }, corner: TrapBoxCorner): { x: number; y: number } {
+  switch (corner) {
+    case 'topLeft':
+      return { x: rect.x, y: rect.y };
+    case 'topRight':
+      return { x: rect.x + rect.width, y: rect.y };
+    case 'bottomLeft':
+      return { x: rect.x, y: rect.y + rect.height };
+    case 'bottomRight':
+      return { x: rect.x + rect.width, y: rect.y + rect.height };
+  }
+}
+
+function selectTrapTightenCorner(
+  cursor: CursorEnemyState,
+  box: PaintTrapBoxState
+): TrapBoxCorner {
+  if (cursor.trapGrabbedCorner) {
+    return cursor.trapGrabbedCorner;
+  }
+  const corners: TrapBoxCorner[] = ['topRight', 'bottomLeft', 'topLeft', 'bottomRight'];
+  const idx = Math.abs((cursor.paintTrapTotalCount ?? 0) + box.id) % corners.length;
+  return corners[idx];
+}
+
+function computeTightenedTrapRect(
+  startRect: { x: number; y: number; width: number; height: number },
+  corner: TrapBoxCorner,
+  target?: Stickman
+): { x: number; y: number; width: number; height: number } {
+  const minW = 72;
+  const minH = 88;
+  const shrinkX = Math.min(16, Math.max(8, startRect.width - minW));
+  const shrinkY = Math.min(12, Math.max(6, startRect.height - minH));
+  const nextW = Math.max(minW, startRect.width - shrinkX);
+  const nextH = Math.max(minH, startRect.height - shrinkY);
+  const dx = startRect.width - nextW;
+  const dy = startRect.height - nextH;
+
+  let x = startRect.x;
+  let y = startRect.y;
+  if (corner === 'topLeft' || corner === 'bottomLeft') {
+    x = startRect.x + dx;
+  }
+  if (corner === 'topLeft' || corner === 'topRight') {
+    y = startRect.y + dy;
+  }
+
+  // Keep tightened box safely centered around the trapped player if off-center
+  if (target) {
+    const px = target.points.pelvis.x;
+    const marginX = 14;
+    if (px < x + marginX) {
+      x = Math.max(startRect.x, px - marginX);
+    } else if (px > x + nextW - marginX) {
+      x = Math.min(startRect.x + startRect.width - nextW, px + marginX - nextW);
+    }
+  }
+
+  return {
+    x: Math.round(x * 10) / 10,
+    y: Math.round(y * 10) / 10,
+    width: Math.round(nextW * 10) / 10,
+    height: Math.round(nextH * 10) / 10,
+  };
+}
+
+function nudgeStickmanInsideBoxRect(box: PaintTrapBoxState, target: Stickman): void {
+  const tr = box.rect;
+  const marginX = Math.max(7.5, box.wallThickness * 0.45 + 3.5);
+  const marginY = Math.max(7.5, box.wallThickness * 0.45 + 3.5);
+  const minX = tr.x + marginX;
+  const maxX = Math.max(minX + 4, tr.x + tr.width - marginX);
+  const minY = tr.y + marginY;
+  const maxY = Math.max(minY + 4, tr.y + tr.height - marginY);
+  const pts = target.points;
+  for (const k of Object.keys(pts) as Array<keyof typeof pts>) {
+    const pt = pts[k];
+    if (pt.x < minX) {
+      pt.x = minX;
+      if (pt.prevX < minX) pt.prevX = minX;
+    } else if (pt.x > maxX) {
+      pt.x = maxX;
+      if (pt.prevX > maxX) pt.prevX = maxX;
+    }
+    if (pt.y < minY) {
+      pt.y = minY;
+      if (pt.prevY < minY) pt.prevY = minY;
+    } else if (pt.y > maxY) {
+      pt.y = maxY;
+      if (pt.prevY > maxY) pt.prevY = maxY;
+    }
+  }
 }
 
 function stepCursorResizeOrMaximizePaint(
@@ -1469,12 +1577,43 @@ function stepActiveDrawnCreature(
   };
 
   const erasedSet = new Set(creature.erasedSegmentKeys ?? []);
-  const hasSeg = (a: number, b: number) => !erasedSet.has(a <= b ? `${a}-${b}` : `${b}-${a}`);
-  const hasLeftLeg = mask[9] && hasSeg(0, 8) && hasSeg(8, 9);
-  const hasRightLeg = mask[11] && hasSeg(0, 10) && hasSeg(10, 11);
-  const hasBothLegs = hasLeftLeg && hasRightLeg;
-  const hasOneLeg = hasLeftLeg || hasRightLeg;
+  const segKey = (a: number, b: number) => (a <= b ? `${a}-${b}` : `${b}-${a}`);
+  const hasSeg = (a: number, b: number) => !erasedSet.has(segKey(a, b));
+  const isSegImpaired = (a: number, b: number): boolean => {
+    const key = segKey(a, b);
+    if (erasedSet.has(key)) return true;
+    if ((creature.segmentMelt?.[key] ?? 0) >= 0.42) return true;
+    const gaps = creature.segmentGaps?.[key];
+    if (gaps && gaps.some((g) => g.u1 - g.u0 >= 0.22)) return true;
+    return false;
+  };
+  const isHound = creature.kind === 'inkHound';
   const isColossus = creature.kind === 'inkColossus';
+  const hasLeftLeg = isHound
+    ? mask[8] && !isSegImpaired(0, 8) && mask[10] && !isSegImpaired(2, 10)
+    : mask[9] && !isSegImpaired(0, 8) && !isSegImpaired(8, 9);
+  const hasRightLeg = isHound
+    ? mask[9] && !isSegImpaired(0, 9) && mask[11] && !isSegImpaired(2, 11)
+    : mask[11] && !isSegImpaired(0, 10) && !isSegImpaired(10, 11);
+  const houndAnyLegLost = isHound
+    ? isSegImpaired(0, 8) || isSegImpaired(0, 9) || isSegImpaired(2, 10) || isSegImpaired(2, 11)
+    : false;
+  const bipedAnyLegLost = !isHound
+    ? isSegImpaired(0, 8) || isSegImpaired(8, 9) || isSegImpaired(0, 10) || isSegImpaired(10, 11)
+    : false;
+  const hasBothLegs = hasLeftLeg && hasRightLeg && !houndAnyLegLost && !bipedAnyLegLost;
+  const hasOneLeg = isHound
+    ? (mask[8] && !isSegImpaired(0, 8)) ||
+      (mask[9] && !isSegImpaired(0, 9)) ||
+      (mask[10] && !isSegImpaired(2, 10)) ||
+      (mask[11] && !isSegImpaired(2, 11))
+    : (mask[9] && !isSegImpaired(0, 8) && !isSegImpaired(8, 9)) ||
+      (mask[11] && !isSegImpaired(0, 10) && !isSegImpaired(10, 11));
+  const legStepThreshold = isColossus ? 4 : isHound ? 4 : 2;
+  const legImpaired =
+    houndAnyLegLost ||
+    bipedAnyLegLost ||
+    ((creature.isComplete || creature.completedSteps > legStepThreshold) && !hasBothLegs);
   const scaleM = isColossus ? 1.48 : 1;
   const canUseSword = Boolean(creature.hasSword && !creature.swordDisarmedByTool && hasSeg(6, 7) && hasSeg(7, 12));
   const canUseHeavyWeapon = Boolean(
@@ -1669,20 +1808,30 @@ function stepActiveDrawnCreature(
     }
     clampCreatureToViewport(creature, world.width, world.height);
   } else {
-    // Speed scales cleanly with drawn parts: incomplete / legless enemies move slower & limp
-    const baseMoveSpeed = isColossus ? 162 : 205;
-    const moveSpeed = creature.isComplete
-      ? baseMoveSpeed
-      : hasBothLegs
-        ? Math.round(baseMoveSpeed * 0.8)
-        : hasOneLeg
-          ? Math.round(baseMoveSpeed * 0.58)
-          : Math.round(baseMoveSpeed * 0.42);
+    // Speed scales cleanly with drawn parts: incomplete / legless / leg-melted enemies slide instead of striding
+    const baseMoveSpeed = isColossus ? 162 : isHound ? 224 : 205;
+    const moveSpeed = hasBothLegs
+      ? creature.isComplete
+        ? baseMoveSpeed
+        : Math.round(baseMoveSpeed * 0.8)
+      : hasOneLeg
+        ? Math.round(baseMoveSpeed * 0.64)
+        : Math.round(baseMoveSpeed * 0.48);
 
-    const halfW = isColossus ? 18 : 13;
-    // Ground contact height is based strictly on the lowest actually drawn part (so head-only rests on the floor)
-    const footOffset = hasOneLeg ? 35.5 * scaleM : mask[0] ? 6 : -24 * scaleM;
-    const headOffset = 38.5 * scaleM;
+    const halfW = isColossus ? 18 : isHound ? 20 : 13;
+    // Ground contact height drops when supporting legs are erased/melted away
+    const footOffset = isHound
+      ? hasOneLeg
+        ? (legImpaired ? 18 : 24)
+        : mask[0]
+          ? 7
+          : -14
+      : hasOneLeg
+        ? (legImpaired ? 31.0 * scaleM : 35.5 * scaleM)
+        : mask[0]
+          ? 6
+          : -24 * scaleM;
+    const headOffset = isHound ? 20 : 38.5 * scaleM;
     const floorY = world.height - TASKBAR_HEIGHT;
 
     // Smart route-finding & anti-stacking spacing across desktop floor, window tops, and inner window floors
@@ -1714,15 +1863,27 @@ function stepActiveDrawnCreature(
     let vx = clamp((core.x - core.prevX) / Math.max(0.001, clampedDt), -420, 420);
     let vy = clamp((core.y - core.prevY) / Math.max(0.001, clampedDt), -760, 760);
 
-    // 1. Horizontal acceleration toward planned route target + anti-stacking separation
+    // 1. Horizontal acceleration toward planned route target + low-traction sliding when legs are erased/melted
     const sameSurfaceAsPlayer = Math.abs(core.y - player.points.pelvis.y) <= (isColossus ? 72 : 58);
     const stopRange = sameSurfaceAsPlayer ? (canUseWeapon ? (isColossus ? 46 : 36) : (isColossus ? 34 : 26)) : 8;
     let desiredVx = Math.abs(dxToGoal) > stopRange ? chaseDir * moveSpeed : 0;
     if (Math.abs(spread.separationPushVx) > 1) {
       desiredVx = clamp(desiredVx + spread.separationPushVx, -moveSpeed, moveSpeed);
     }
-    const accel = creature.grounded ? 1900 : 950;
     const diffVx = desiredVx - vx;
+    const isSkidBraking =
+      legImpaired && creature.grounded && (desiredVx === 0 || Math.sign(desiredVx) !== Math.sign(vx));
+    const accel = creature.grounded
+      ? legImpaired
+        ? isSkidBraking
+          ? hasOneLeg
+            ? 175
+            : 110
+          : hasOneLeg
+            ? 620
+            : 430
+        : 1900
+      : 950;
     vx += Math.sign(diffVx) * Math.min(Math.abs(diffVx), accel * clampedDt);
 
     // 2. Strict natural gravity (falls straight down until feet touch floor or a window top/inner floor)
@@ -1897,11 +2058,17 @@ function stepActiveDrawnCreature(
       (blockedAhead || nav.shouldJump) &&
       creature.hopCooldown <= 0
     ) {
-      vy = -900;
+      vy = hasBothLegs ? -900 : hasOneLeg ? -620 : -260;
       creature.standingSurface = null;
       creature.grounded = false;
       creature.hopCooldown = 0.62;
     }
+
+    // Track grounded sliding state whenever supporting leg is erased/melted
+    const isSlidingNow =
+      creature.grounded && legImpaired && (Math.abs(vx) > 18 || Math.abs(desiredVx) > 18);
+    creature.isSliding = isSlidingNow;
+    creature.skidTimer = isSlidingNow ? (creature.skidTimer ?? 0) + clampedDt : 0;
 
     // Store updated pelvis position & velocity
     core.x = nextX;
@@ -1923,82 +2090,124 @@ function stepActiveDrawnCreature(
           null
         );
 
-    // 6. Player-grade Alan Becker 2-bone IK animation for all stickman points
+    // 6. Pose animation (Alan Becker 2-bone IK for bipeds, quadruped for inkHound, sliding posture on leg loss)
     const f = creature.facing;
     const speedRatio = clamp(Math.abs(vx) / Math.max(1, moveSpeed), 0, 1);
     const isMoving = creature.grounded && Math.abs(vx) > 20;
-    if (isMoving) {
+    if (isMoving && !isSlidingNow) {
       creature.inkPhase += Math.abs(vx) * clampedDt * (isColossus ? 0.044 : 0.058);
     }
     const s = Math.sin(creature.inkPhase);
     const c = Math.cos(creature.inkPhase);
-    const limpBob = !creature.isComplete && isMoving ? Math.abs(s) * 3.2 * scaleM : 0;
+    const limpBob = !creature.isComplete && isMoving && !isSlidingNow ? Math.abs(s) * 3.2 * scaleM : 0;
     const poseSurfaceY = creature.standingSurface ? creature.standingSurface.surfaceY : floorY;
-    const runFlight = isMoving
-      ? Math.pow(Math.abs(s), 1.35) * 4.5 * speedRatio * scaleM
-      : 0;
+    const runFlight =
+      isMoving && !isSlidingNow
+        ? Math.pow(Math.abs(s), 1.35) * 4.5 * speedRatio * scaleM
+        : 0;
 
-    let spineAngle = f * 0.02;
-    if (creature.swordSwingTimer > 0) {
-      const sp = 1 - clamp(creature.swordSwingTimer / 0.26, 0, 1);
-      spineAngle = sp < 0.28 ? -f * 0.14 * (sp / 0.28) : f * 0.34 * Math.sin(((sp - 0.28) / 0.72) * Math.PI);
-    } else if (isMoving) {
-      spineAngle = f * (0.09 + speedRatio * 0.11);
-    }
+    if (isHound) {
+      const pelvisX = core.x;
+      const crouchDrop = isSlidingNow ? (hasOneLeg ? 4 : 7) : 0;
+      const pelvisY = core.y - runFlight * 0.45 + crouchDrop;
+      const skidTilt = isSlidingNow ? -f * 0.12 : 0;
+      const chestX = pelvisX + f * 15;
+      const chestY = pelvisY - 1 + skidTilt * 8;
+      const neckX = chestX + f * 11;
+      const neckY = chestY - 7;
+      const headX = neckX + f * 8;
+      const headY = neckY - 6;
+      setPt(1, chestX, chestY);
+      setPt(2, neckX, neckY);
+      setPt(3, headX, headY);
+      setPt(4, headX - f * 3, headY - 9);
+      setPt(5, headX - f * 7, headY - 8);
+      setPt(6, pelvisX - f * 12, pelvisY - 5);
+      setPt(7, pelvisX - f * 22, pelvisY - 11 + Math.sin(creature.activeTime * 8) * 2.5);
 
-    // Articulated Spine & Head (matching player proportions & natural forward lean)
-    const pelvisX = core.x;
-    const pelvisY = core.y - runFlight + limpBob;
-    const chestX = pelvisX + Math.sin(spineAngle) * 15 * scaleM;
-    const chestY = pelvisY - Math.cos(spineAngle) * 15 * scaleM;
-    const neckX = chestX + Math.sin(spineAngle * 1.05) * 13 * scaleM;
-    const neckY = chestY - Math.cos(spineAngle * 1.05) * 13 * scaleM;
-    const headX = neckX + Math.sin(spineAngle * 0.82) * 10.5 * scaleM;
-    const headY = neckY - Math.cos(spineAngle * 0.82) * 10.5 * scaleM;
-    setPt(1, chestX, chestY);
-    setPt(2, neckX, neckY);
-    setPt(3, headX, headY);
-    syncColossusHorns(headX, headY);
+      const standPawY = creature.grounded ? poseSurfaceY - 3.5 : pelvisY + 21;
+      const stride = isMoving && !isSlidingNow ? s * 9 : 0;
+      const slideBackDrag = isSlidingNow ? -f * (5 + speedRatio * 5) : 0;
+      const slideFrontDrag = isSlidingNow ? f * (5 + speedRatio * 4) : 0;
+      setPt(8, pelvisX - f * 4 + stride + slideBackDrag, standPawY);
+      setPt(9, pelvisX + f * 3 - stride + slideBackDrag * 0.6, standPawY);
+      setPt(10, neckX - f * 2 - stride + slideFrontDrag, standPawY);
+      setPt(11, neckX + f * 5 + stride + slideFrontDrag * 0.8, standPawY);
+      clampCreatureToViewport(creature, world.width, world.height);
+    } else {
+      let spineAngle = f * 0.02;
+      if (creature.swordSwingTimer > 0) {
+        const sp = 1 - clamp(creature.swordSwingTimer / 0.26, 0, 1);
+        spineAngle = sp < 0.28 ? -f * 0.14 * (sp / 0.28) : f * 0.34 * Math.sin(((sp - 0.28) / 0.72) * Math.PI);
+      } else if (isSlidingNow) {
+        spineAngle = -f * (0.12 + speedRatio * 0.14);
+      } else if (isMoving) {
+        spineAngle = f * (0.09 + speedRatio * 0.11);
+      }
 
-    // Legs (Alan Becker 2-bone IK run stride / idle / airborne)
-    if (creature.grounded) {
-      const standFootY = poseSurfaceY - (isColossus ? 5.5 : 4.5);
-      if (isMoving) {
-        const strideAmp = (13.0 + speedRatio * 11.0) * scaleM;
-        const lLift = c > 0 ? c * (10 + speedRatio * 6) * scaleM : 0;
-        const rLift = c < 0 ? -c * (10 + speedRatio * 6) * scaleM : 0;
-        const lCurl = s < -0.2 ? (-s - 0.2) * 7 * speedRatio * scaleM : 0;
-        const rCurl = s > 0.2 ? (s - 0.2) * 7 * speedRatio * scaleM : 0;
-        const lLeg = solveTwoBone(pelvisX, pelvisY, pelvisX + f * (s * strideAmp), standFootY - lLift - lCurl, 18 * scaleM, 18 * scaleM, f, 0);
-        const rLeg = solveTwoBone(pelvisX, pelvisY, pelvisX - f * (s * strideAmp), standFootY - rLift - rCurl, 18 * scaleM, 18 * scaleM, f, 0);
-        setPt(8, lLeg.x, lLeg.y);
-        setPt(9, lLeg.endX, lLeg.endY);
-        setPt(10, rLeg.x, rLeg.y);
-        setPt(11, rLeg.endX, rLeg.endY);
+      // Articulated Spine & Head (matching player proportions & natural forward lean / skid tilt)
+      const pelvisX = core.x;
+      const pelvisY = core.y - runFlight + limpBob;
+      const chestX = pelvisX + Math.sin(spineAngle) * 15 * scaleM;
+      const chestY = pelvisY - Math.cos(spineAngle) * 15 * scaleM;
+      const neckX = chestX + Math.sin(spineAngle * 1.05) * 13 * scaleM;
+      const neckY = chestY - Math.cos(spineAngle * 1.05) * 13 * scaleM;
+      const headX = neckX + Math.sin(spineAngle * 0.82) * 10.5 * scaleM;
+      const headY = neckY - Math.cos(spineAngle * 0.82) * 10.5 * scaleM;
+      setPt(1, chestX, chestY);
+      setPt(2, neckX, neckY);
+      setPt(3, headX, headY);
+      syncColossusHorns(headX, headY);
+
+      // Legs (Alan Becker 2-bone IK run stride / flat ground skid when leg-impaired / idle / airborne)
+      if (creature.grounded) {
+        const standFootY = poseSurfaceY - (isColossus ? 5.5 : 4.5);
+        if (isSlidingNow || (legImpaired && !hasBothLegs)) {
+          // Flat skidding stance: intact leg braces flat on ground, missing/damaged leg trails back cleanly
+          const lFootX = hasLeftLeg ? pelvisX + f * 9.5 * scaleM : pelvisX - f * 9.5 * scaleM;
+          const rFootX = hasRightLeg ? pelvisX + f * 6.5 * scaleM : pelvisX - f * 10.5 * scaleM;
+          const lLeg = solveTwoBone(pelvisX, pelvisY, lFootX, standFootY, 18 * scaleM, 18 * scaleM, f, 0);
+          const rLeg = solveTwoBone(pelvisX, pelvisY, rFootX, standFootY, 18 * scaleM, 18 * scaleM, f, 0);
+          setPt(8, lLeg.x, lLeg.y);
+          setPt(9, lLeg.endX, lLeg.endY);
+          setPt(10, rLeg.x, rLeg.y);
+          setPt(11, rLeg.endX, rLeg.endY);
+        } else if (isMoving) {
+          const strideAmp = (13.0 + speedRatio * 11.0) * scaleM;
+          const lLift = c > 0 ? c * (10 + speedRatio * 6) * scaleM : 0;
+          const rLift = c < 0 ? -c * (10 + speedRatio * 6) * scaleM : 0;
+          const lCurl = s < -0.2 ? (-s - 0.2) * 7 * speedRatio * scaleM : 0;
+          const rCurl = s > 0.2 ? (s - 0.2) * 7 * speedRatio * scaleM : 0;
+          const lLeg = solveTwoBone(pelvisX, pelvisY, pelvisX + f * (s * strideAmp), standFootY - lLift - lCurl, 18 * scaleM, 18 * scaleM, f, 0);
+          const rLeg = solveTwoBone(pelvisX, pelvisY, pelvisX - f * (s * strideAmp), standFootY - rLift - rCurl, 18 * scaleM, 18 * scaleM, f, 0);
+          setPt(8, lLeg.x, lLeg.y);
+          setPt(9, lLeg.endX, lLeg.endY);
+          setPt(10, rLeg.x, rLeg.y);
+          setPt(11, rLeg.endX, rLeg.endY);
+        } else {
+          const lLeg = solveTwoBone(pelvisX, pelvisY, pelvisX - f * 4.5 * scaleM, standFootY, 18 * scaleM, 18 * scaleM, f, 0);
+          const rLeg = solveTwoBone(pelvisX, pelvisY, pelvisX + f * 4.5 * scaleM, standFootY, 18 * scaleM, 18 * scaleM, f, 0);
+          setPt(8, lLeg.x, lLeg.y);
+          setPt(9, lLeg.endX, lLeg.endY);
+          setPt(10, rLeg.x, rLeg.y);
+          setPt(11, rLeg.endX, rLeg.endY);
+        }
       } else {
-        const lLeg = solveTwoBone(pelvisX, pelvisY, pelvisX - f * 4.5 * scaleM, standFootY, 18 * scaleM, 18 * scaleM, f, 0);
-        const rLeg = solveTwoBone(pelvisX, pelvisY, pelvisX + f * 4.5 * scaleM, standFootY, 18 * scaleM, 18 * scaleM, f, 0);
+        const lLeg = solveTwoBone(pelvisX, pelvisY, pelvisX + f * 7.5 * scaleM, pelvisY + 31.5 * scaleM, 18 * scaleM, 18 * scaleM, f, 0);
+        const rLeg = solveTwoBone(pelvisX, pelvisY, pelvisX - f * 6.5 * scaleM, pelvisY + 32.5 * scaleM, 18 * scaleM, 18 * scaleM, f, 0);
         setPt(8, lLeg.x, lLeg.y);
         setPt(9, lLeg.endX, lLeg.endY);
         setPt(10, rLeg.x, rLeg.y);
         setPt(11, rLeg.endX, rLeg.endY);
       }
-    } else {
-      const lLeg = solveTwoBone(pelvisX, pelvisY, pelvisX + f * 7.5 * scaleM, pelvisY + 31.5 * scaleM, 18 * scaleM, 18 * scaleM, f, 0);
-      const rLeg = solveTwoBone(pelvisX, pelvisY, pelvisX - f * 6.5 * scaleM, pelvisY + 32.5 * scaleM, 18 * scaleM, 18 * scaleM, f, 0);
-      setPt(8, lLeg.x, lLeg.y);
-      setPt(9, lLeg.endX, lLeg.endY);
-      setPt(10, rLeg.x, rLeg.y);
-      setPt(11, rLeg.endX, rLeg.endY);
-    }
 
-    // Arms & Weapon (2-bone IK matching player's fluid arm swing & slash arc)
-    const armAmp = isMoving ? (12 + speedRatio * 7) * scaleM : 0;
-    const offHandX = neckX - f * (isMoving ? s * armAmp + 1.5 * scaleM : 5.5 * scaleM);
-    const offHandY = neckY + (isMoving ? 15.5 * scaleM + s * 4.8 * speedRatio * scaleM : 19.5 * scaleM);
-    const offArm = solveTwoBone(neckX, neckY, offHandX, offHandY, 13.5 * scaleM, 13.5 * scaleM, -f, 0.72);
-    setPt(4, offArm.x, offArm.y);
-    setPt(5, offArm.endX, offArm.endY);
+      // Arms & Weapon (2-bone IK matching player's fluid arm swing & slash arc)
+      const armAmp = isMoving && !isSlidingNow ? (12 + speedRatio * 7) * scaleM : 0;
+      const offHandX = neckX - f * (isMoving && !isSlidingNow ? s * armAmp + 1.5 * scaleM : isSlidingNow ? 10.5 * scaleM : 5.5 * scaleM);
+      const offHandY = neckY + (isMoving && !isSlidingNow ? 15.5 * scaleM + s * 4.8 * speedRatio * scaleM : 19.5 * scaleM);
+      const offArm = solveTwoBone(neckX, neckY, offHandX, offHandY, 13.5 * scaleM, 13.5 * scaleM, -f, 0.72);
+      setPt(4, offArm.x, offArm.y);
+      setPt(5, offArm.endX, offArm.endY);
 
     if (creature.swordSwingTimer > 0 && canUseWeapon) {
       const sp = 1 - clamp(creature.swordSwingTimer / 0.26, 0, 1);
@@ -2013,8 +2222,8 @@ function stepActiveDrawnCreature(
         setPt(12, swArm.endX + f * Math.cos(swingAngle) * wLen, swArm.endY + Math.sin(swingAngle) * wLen);
       }
     } else {
-      const swHandX = neckX + f * (isMoving ? s * armAmp + 2.5 * scaleM : 8.5 * scaleM);
-      const swHandY = neckY + (isMoving ? 15.5 * scaleM - s * 4.8 * speedRatio * scaleM : 17.5 * scaleM);
+      const swHandX = neckX + f * (isMoving && !isSlidingNow ? s * armAmp + 2.5 * scaleM : 8.5 * scaleM);
+      const swHandY = neckY + (isMoving && !isSlidingNow ? 15.5 * scaleM - s * 4.8 * speedRatio * scaleM : 17.5 * scaleM);
       const swArm = solveTwoBone(neckX, neckY, swHandX, swHandY, 13.5 * scaleM, 13.5 * scaleM, -f, 0.72);
       setPt(6, swArm.x, swArm.y);
       setPt(7, swArm.endX, swArm.endY);
@@ -2022,7 +2231,8 @@ function stepActiveDrawnCreature(
         setPt(12, swArm.endX + f * (isColossus ? 28 : 22), swArm.endY - (isColossus ? 25 : 19));
       }
     }
-    clampCreatureToViewport(creature, world.width, world.height);
+      clampCreatureToViewport(creature, world.width, world.height);
+    }
   }
 
   // Player melee / sword / dash / hanging-kick attacks hitting the creature
@@ -2716,6 +2926,8 @@ export function stepCursorAndCreatures(
       cursor.mode === 'trapMoveToTarget' ||
       cursor.mode === 'trapDrawBox' ||
       cursor.mode === 'trapUpgradeThickness' ||
+      cursor.mode === 'trapGrabCorner' ||
+      cursor.mode === 'trapLowerThickness' ||
       cursor.mode === 'drawMoveToPaint' ||
       cursor.mode === 'windowGrab' ||
       cursor.mode === 'windowSmash' ||
@@ -4285,7 +4497,7 @@ export function stepCursorAndCreatures(
             world.paint.tool = 'rect';
             cursor.trapRectSelected = true;
             cursor.modeTimer = 0;
-            setActivePaintSize(world.paint, wantReinforced ? 6 : 4);
+            setActivePaintSize(world.paint, 4);
             addClickRipple(cursor, tx, ty, world.paint.color);
           }
         } else if (
@@ -4368,9 +4580,10 @@ export function stepCursorAndCreatures(
           isDrawing: true,
           targetStickmanId: target.id,
           insideWindowId: directRect.insideWindowId,
+          attachedWindowId: directRect.insideWindowId,
           stage: nextStage,
           isReinforced: false,
-          wallThickness: nextStage >= 2 ? 5.5 : 3.5,
+          wallThickness: 3.5,
           targetWallThickness: nextStage >= 2 ? 11.5 : 3.5,
           upgradeProgress: 0,
           color: boxColor,
@@ -4388,6 +4601,10 @@ export function stepCursorAndCreatures(
             bottom: { intact: true, melt: 0, erased: false, hitFlash: 0 },
             left: { intact: true, melt: 0, erased: false, hitFlash: 0 },
           },
+          tightened: false,
+          tightenCorner: null,
+          tightenProgress: 0,
+          cornerHandlesVisible: nextStage >= 2,
           hitCooldown: 0,
           hitFlash: 0,
           shakeTimer: 0,
@@ -4454,6 +4671,7 @@ export function stepCursorAndCreatures(
           width: Math.abs(box.endX - box.startX),
           height: Math.abs(box.endY - box.startY),
         };
+        box.wallThickness = 3.5;
         box.hitCooldown = 0.22;
         cursor.paintTrapTotalCount = (cursor.paintTrapTotalCount ?? 0) + 1;
         cursor.trapRectSelected = false;
@@ -4466,10 +4684,14 @@ export function stepCursorAndCreatures(
           box.stage >= 2 &&
           !(world.paintTrapBoxes ?? []).some((other) => other.id !== box.id && other.active && other.isReinforced);
         if (canUpgradeThick) {
+          box.cornerHandlesVisible = true;
+          box.tightened = false;
+          box.tightenProgress = 0;
           cursor.mode = 'trapUpgradeThickness';
           cursor.visual = 'pointer';
           cursor.modeTimer = 0;
         } else {
+          box.cornerHandlesVisible = false;
           cursor.activeTrapBoxId = null;
           cursor.paintTrapCooldown = 9.0;
           cursor.decisionCooldown = 0.9;
@@ -4494,6 +4716,7 @@ export function stepCursorAndCreatures(
       (b) => b.id !== box?.id && b.active && b.isReinforced
     );
     if (!box || !paint || anotherReinforcedExists) {
+      if (box) box.cornerHandlesVisible = false;
       cursor.activeTrapBoxId = null;
       if (cursor.postTrapResumeDraw) {
         cursor.drawBrushSelected = false;
@@ -4517,36 +4740,190 @@ export function stepCursorAndCreatures(
       const sliderW = sliderValid ? sr.width : 80;
       const sy = sliderValid ? sr.y + sr.height * 0.5 : paint.currentRect.y + WINDOW_TITLEBAR_HEIGHT + 18;
 
-      if ((box.upgradeProgress ?? 0) <= 0.001 && cursor.modeTimer < 0.25) {
+      if ((box.upgradeProgress ?? 0) <= 0.001 && cursor.modeTimer < 0.22) {
+        // Box stays un-thickened (3.5) until Cursor actually reaches and starts dragging Thickness
+        box.wallThickness = 3.5;
         const startRatio = 0.14;
         const startSliderX = baseSliderX + sliderW * startRatio;
-        const reachDist = steerCursorToward(cursor, startSliderX, sy, world, clampedDt, 1950, 12000);
-        if (reachDist < 16 || cursor.modeTimer >= 0.22) {
+        const reachDist = steerCursorToward(cursor, startSliderX, sy, world, clampedDt, 2400, 15000);
+        if (reachDist < 18 || cursor.modeTimer >= 0.18) {
           box.upgradeProgress = 0.01;
           addClickRipple(cursor, startSliderX, sy, '#F59E0B');
         }
       } else {
-        box.upgradeProgress = Math.min(1, (box.upgradeProgress || 0.01) + clampedDt / 0.46);
+        box.upgradeProgress = Math.min(1, (box.upgradeProgress || 0.01) + clampedDt / 0.34);
         const ratio = 0.14 + box.upgradeProgress * 0.64; // 0.14 -> 0.78
         const dragX = baseSliderX + sliderW * ratio;
-        steerCursorToward(cursor, dragX, sy, world, clampedDt, 920, 6200);
-        setActivePaintSize(world.paint, Math.round(6 + box.upgradeProgress * 30));
-        box.wallThickness = 5.5 + box.upgradeProgress * 6.0;
+        steerCursorToward(cursor, dragX, sy, world, clampedDt, 1450, 8800);
+        setActivePaintSize(world.paint, Math.round(4 + box.upgradeProgress * 32));
+        box.wallThickness = 3.5 + box.upgradeProgress * 8.0;
 
         if (box.upgradeProgress >= 1) {
           setActivePaintSize(world.paint, 36);
           box.isReinforced = true;
           box.wallThickness = 11.5;
           box.targetWallThickness = 11.5;
+          box.cornerHandlesVisible = true;
+          box.tightened = false;
+          box.tightenProgress = 0;
+
+          const target = findStickmanById(stickmen, box.targetStickmanId);
+          const corner = selectTrapTightenCorner(cursor, box);
+          box.tightenCorner = corner;
+          box.tightenStartRect = { ...box.rect };
+          box.tightenTargetRect = computeTightenedTrapRect(box.rect, corner, target);
+          cursor.trapGrabbedCorner = corner;
+
           events.paintBoxReinforced = true;
           events.impactX = box.rect.x + box.rect.width * 0.5;
           events.impactY = box.rect.y + box.rect.height * 0.5;
           addClickRipple(cursor, dragX, sy, '#F59E0B');
           addClickRipple(cursor, events.impactX, events.impactY, box.color);
 
+          cursor.mode = 'trapGrabCorner';
+          cursor.visual = 'pointer';
+          cursor.modeTimer = 0;
+        }
+      }
+    }
+  } else if (cursor.mode === 'trapGrabCorner') {
+    const box = (world.paintTrapBoxes ?? []).find((b) => b.id === cursor.activeTrapBoxId && b.active);
+    const target = box ? findStickmanById(stickmen, box.targetStickmanId) : undefined;
+    if (!box) {
+      cursor.visual = 'pointer';
+      cursor.grabReachProgress = 0;
+      cursor.trapGrabbedCorner = null;
+      if (world.paint.brushSize > 6) {
+        cursor.trapLowerStartBrushSize = world.paint.brushSize;
+        cursor.trapLowerProgress = 0;
+        cursor.mode = 'trapLowerThickness';
+        cursor.modeTimer = 0;
+      } else {
+        cursor.activeTrapBoxId = null;
+        cursor.mode = cursor.postTrapResumeDraw ? 'drawMoveToPaint' : 'stalk';
+        cursor.decisionCooldown = 0.5;
+      }
+    } else {
+      const corner: TrapBoxCorner =
+        box.tightenCorner ?? cursor.trapGrabbedCorner ?? selectTrapTightenCorner(cursor, box);
+      box.tightenCorner = corner;
+      const startRect = box.tightenStartRect ?? { ...box.rect };
+      if (!box.tightenStartRect) box.tightenStartRect = startRect;
+      const targetRect =
+        box.tightenTargetRect ?? computeTightenedTrapRect(startRect, corner, target);
+      if (!box.tightenTargetRect) box.tightenTargetRect = targetRect;
+
+      if ((box.tightenProgress ?? 0) <= 0.001) {
+        const cornerPt = getTrapBoxCornerCoords(box.rect, corner);
+        const dist = steerCursorToward(cursor, cornerPt.x, cornerPt.y, world, clampedDt, 2400, 15000);
+        cursor.visual = dist < 34 ? 'grab' : 'pointer';
+        cursor.grabReachProgress = dist < 44 ? 1 : 0;
+        if (dist < 14 || cursor.modeTimer >= 0.22) {
+          box.tightenProgress = 0.01;
+          box.tightenStartRect = { ...box.rect };
+          box.tightenTargetRect = computeTightenedTrapRect(box.rect, corner, target);
+          cursor.visual = 'grab';
+          cursor.grabReachProgress = 1;
+          addClickRipple(cursor, cornerPt.x, cornerPt.y, box.color);
+        }
+      } else {
+        cursor.visual = 'grab';
+        cursor.grabReachProgress = 1;
+        box.tightenProgress = Math.min(1, (box.tightenProgress ?? 0.01) + clampedDt / 0.26);
+        const ease = 1 - Math.pow(1 - box.tightenProgress, 2);
+        box.rect = {
+          x: startRect.x + (targetRect.x - startRect.x) * ease,
+          y: startRect.y + (targetRect.y - startRect.y) * ease,
+          width: startRect.width + (targetRect.width - startRect.width) * ease,
+          height: startRect.height + (targetRect.height - startRect.height) * ease,
+        };
+        box.startX = box.rect.x;
+        box.startY = box.rect.y;
+        box.endX = box.rect.x + box.rect.width;
+        box.endY = box.rect.y + box.rect.height;
+        if (target) {
+          nudgeStickmanInsideBoxRect(box, target);
+        }
+        const liveCornerPt = getTrapBoxCornerCoords(box.rect, corner);
+        steerCursorToward(cursor, liveCornerPt.x, liveCornerPt.y, world, clampedDt, 2200, 14000);
+
+        if (box.tightenProgress >= 1) {
+          box.rect = { ...targetRect };
+          box.startX = box.rect.x;
+          box.startY = box.rect.y;
+          box.endX = box.rect.x + box.rect.width;
+          box.endY = box.rect.y + box.rect.height;
+          if (target) {
+            nudgeStickmanInsideBoxRect(box, target);
+          }
+          box.tightened = true;
+          box.cornerHandlesVisible = false;
+          box.tightenCorner = null;
+          cursor.visual = 'pointer';
+          cursor.grabReachProgress = 0;
+          cursor.trapGrabbedCorner = null;
+          cursor.trapLowerStartBrushSize = world.paint.brushSize;
+          cursor.trapLowerProgress = 0;
+          cursor.mode = 'trapLowerThickness';
+          cursor.modeTimer = 0;
+          addClickRipple(cursor, liveCornerPt.x, liveCornerPt.y, box.color);
+        }
+      }
+    }
+  } else if (cursor.mode === 'trapLowerThickness') {
+    cursor.visual = 'pointer';
+    cursor.grabReachProgress = 0;
+    const paint = world.apps.find((a) => a.id === 'paint');
+    if (!paint || paint.status === 'closed' || paint.status === 'minimized') {
+      world.paint.brushSize = 6;
+      cursor.activeTrapBoxId = null;
+      cursor.trapLowerProgress = 0;
+      cursor.paintTrapCooldown = 13.0;
+      cursor.decisionCooldown = 0.8;
+      cursor.modeTimer = 0;
+      if (cursor.postTrapResumeDraw) {
+        cursor.drawBrushSelected = false;
+        cursor.mode = 'drawMoveToPaint';
+        cursor.targetAppId = 'paint';
+      } else {
+        cursor.mode = 'stalk';
+      }
+    } else {
+      bringWindowToFront(world, 'paint');
+      computePaintLayout(paint.currentRect, world.paint);
+      const sr = world.paint.layout.sizeSliderRect;
+      const sliderValid = sr.width > 8;
+      const baseSliderX = sliderValid
+        ? sr.x
+        : paint.currentRect.x + paint.currentRect.width * 0.48;
+      const sliderW = sliderValid ? sr.width : 80;
+      const sy = sliderValid ? sr.y + sr.height * 0.5 : paint.currentRect.y + WINDOW_TITLEBAR_HEIGHT + 18;
+      const startSize = cursor.trapLowerStartBrushSize ?? Math.max(6, world.paint.brushSize);
+
+      if ((cursor.trapLowerProgress ?? 0) <= 0.001 && cursor.modeTimer < 0.2) {
+        const startRatio = clamp(0.14 + ((startSize - 6) / 30) * 0.64, 0.14, 0.88);
+        const startSliderX = baseSliderX + sliderW * startRatio;
+        const reachDist = steerCursorToward(cursor, startSliderX, sy, world, clampedDt, 2400, 15000);
+        if (reachDist < 18 || cursor.modeTimer >= 0.16) {
+          cursor.trapLowerProgress = 0.01;
+          addClickRipple(cursor, startSliderX, sy, '#94A3B8');
+        }
+      } else {
+        cursor.trapLowerProgress = Math.min(1, (cursor.trapLowerProgress || 0.01) + clampedDt / 0.22);
+        const p = cursor.trapLowerProgress;
+        const startRatio = clamp(0.14 + ((startSize - 6) / 30) * 0.64, 0.14, 0.88);
+        const ratio = startRatio + (0.14 - startRatio) * p;
+        const dragX = baseSliderX + sliderW * ratio;
+        steerCursorToward(cursor, dragX, sy, world, clampedDt, 1800, 11000);
+        world.paint.brushSize = clamp(Math.round(startSize + (6 - startSize) * p), 1, 48);
+
+        if (cursor.trapLowerProgress >= 1) {
+          world.paint.brushSize = 6;
+          addClickRipple(cursor, dragX, sy, '#94A3B8');
           cursor.activeTrapBoxId = null;
+          cursor.trapLowerProgress = 0;
           cursor.paintTrapCooldown = 13.0;
-          cursor.decisionCooldown = 1.0;
+          cursor.decisionCooldown = 0.9;
           cursor.modeTimer = 0;
           if (cursor.postTrapResumeDraw) {
             cursor.drawBrushSelected = false;

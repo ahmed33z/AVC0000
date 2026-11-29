@@ -5,6 +5,7 @@ export interface PaintToolIconOptions {
   isSpraying?: boolean;
   activeInUi?: boolean;
   accentColor?: string;
+  waterRatio?: number;
 }
 
 function roundedBoxPath(
@@ -44,7 +45,13 @@ export function drawSharedPaintToolIcon(
   angle = 0,
   opts: PaintToolIconOptions = {}
 ): void {
-  const { highlighted = false, isSpraying = false, activeInUi = false, accentColor } = opts;
+  const {
+    highlighted = false,
+    isSpraying = false,
+    activeInUi = false,
+    accentColor,
+    waterRatio = 1,
+  } = opts;
 
   ctx.save();
   ctx.translate(cx, cy);
@@ -117,8 +124,10 @@ export function drawSharedPaintToolIcon(
     ctx.lineTo(0, 5.2);
     ctx.stroke();
   } else if (toolId === 'eyedropper') {
-    // Glass pipette with cyan squeeze bulb & water chamber
-    ctx.fillStyle = isSpraying ? '#0284C7' : '#0EA5E9';
+    const wRatio = Math.max(0, Math.min(1, waterRatio));
+    const isEmpty = wRatio <= 0.01;
+    // Glass pipette with cyan squeeze bulb & finite water chamber
+    ctx.fillStyle = isEmpty ? '#64748B' : isSpraying ? '#0284C7' : '#0EA5E9';
     ctx.strokeStyle = '#0F172A';
     ctx.lineWidth = 1.35;
     roundedBoxPath(ctx, -11.5, -4.0, 8.2, 8.0, 3.4);
@@ -128,7 +137,7 @@ export function drawSharedPaintToolIcon(
     ctx.fillStyle = '#334155';
     ctx.fillRect(-4.3, -4.4, 3.0, 8.8);
 
-    ctx.fillStyle = '#E0F2FE';
+    ctx.fillStyle = isEmpty ? '#F8FAFC' : '#E0F2FE';
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 1.25;
     ctx.beginPath();
@@ -142,10 +151,13 @@ export function drawSharedPaintToolIcon(
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = '#38BDF8';
-    ctx.fillRect(0.4, -1.6, 7.6, 3.2);
+    if (!isEmpty) {
+      const fillW = Math.max(0.8, 7.6 * wRatio);
+      ctx.fillStyle = wRatio < 0.28 ? '#0284C7' : '#38BDF8';
+      ctx.fillRect(0.4 + (7.6 - fillW), -1.6, fillW, 3.2);
+    }
 
-    if (isSpraying) {
+    if (isSpraying && !isEmpty) {
       ctx.fillStyle = '#38BDF8';
       ctx.beginPath();
       ctx.arc(15.6, 0, 2.1, 0, Math.PI * 2);

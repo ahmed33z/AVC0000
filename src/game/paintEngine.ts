@@ -256,12 +256,12 @@ export function setActivePaintSize(paint: PaintStudioState, nextSize: number): v
 }
 
 export function restorePaintThicknessIfNoActiveReinforcedBox(
-  world: Pick<DesktopWorld, 'paint' | 'paintTrapBoxes'>,
+  world: Pick<DesktopWorld, 'paint' | 'paintTrapBoxes' | 'savedPaintTraps'>,
   defaultThickness = 6
 ): boolean {
-  const hasActiveReinforced = (world.paintTrapBoxes ?? []).some(
-    (b) => b.active && b.isReinforced
-  );
+  const hasActiveReinforced =
+    (world.paintTrapBoxes ?? []).some((b) => b.active && b.isReinforced) ||
+    (world.savedPaintTraps ?? []).some((s) => s.isReinforced);
   if (hasActiveReinforced) {
     return false;
   }
@@ -1203,3 +1203,117 @@ export function handlePaintPointerUp(paint: PaintStudioState): boolean {
   paint.activeDrag = 'none';
   return true;
 }
+
+export function meltPaintCanvasPixelsAt(
+  paint: PaintStudioState,
+  cx: number,
+  cy: number,
+  radius: number
+): string | null {
+  const w = paint.canvasWidth;
+  const h = paint.canvasHeight;
+  if (w <= 0 || h <= 0) return null;
+  const r = Math.max(2, radius);
+  const minX = Math.max(0, Math.floor(cx - r));
+  const maxX = Math.min(w - 1, Math.ceil(cx + r));
+  const minY = Math.max(0, Math.floor(cy - r));
+  const maxY = Math.min(h - 1, Math.ceil(cy + r));
+  const pxBuf = paint.pixels;
+
+  let touched = false;
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let sampleCount = 0;
+
+  // Iterate bottom-up so downward ink-melt smear flows naturally into pixels below
+  for (let py = maxY; py >= minY; py--) {
+    const dy = py + 0.5 - cy;
+    for (let px = minX; px <= maxX; px++) {
+      const dx = px + 0.5 - cx;
+      const dist = Math.hypot(dx, dy);
+      if (dist > r) continue;
+
+      const idx = (py * w + px) * 4;
+      const pr = pxBuf[idx];
+      const pg = pxBuf[idx + 1];
+      const pb = pxBuf[idx + 2];
+      if (pr >= 248 && pg >= 248 && pb >= 248) continue;
+
+      touched = true;
+      sumR += pr;
+      sumG += pg;
+      sumB += pb;
+      sampleCount++;
+
+      const strength = clampNum(1 - dist / r, 0.18, 1);
+      // Dissolve contacted pigment toward white + dilute cyan tint
+      const dissolve = clampNum(0.45 + strength * 0.45, 0.35, 0.92);
+      pxBuf[idx] = Math.round(pr + (255 - pr) * dissolve);
+      pxBuf[idx + 1] = Math.round(pg + (255 - pg) * dissolve);
+      pxBuf[idx + 2] = Math.round(pb + (255 - pb) * dissolve);
+      pxBuf[idx + 3] = 255;
+
+      // Smear a faint trace downward below the melt zone (within canvas bounds)
+      const dripLen = Math.round(1 + strength * 3);
+      for (let dOff = 1; dOff <= dripLen; dOff++) {
+        const ny = py + dOff;
+        if (ny >= h) break;
+        const nIdx = (ny * w + px) * 4;
+        if (pxBuf[nIdx] >= 246 && pxBuf[nIdx + 1] >= 246 && pxBuf[nIdx + 2] >= 246) {
+          const stain = 0.28 * (1 - dOff / (dripLen + 1));
+          pxBuf[nIdx] = Math.round(255 + (pr - 255) * stain);
+          pxBuf[nIdx + 1] = Math.round(255 + (pg - 255) * stain);
+          pxBuf[nIdx + 2] = Math.round(255 + (pb - 255) * stain);
+          pxBuf[nIdx + 3] = 255;
+        }
+      }
+    }
+  }
+
+  if (!touched) return null;
+  paint.revision += 1;
+  if (sampleCount > 0) {
+    return rgbToHex(sumR / sampleCount, sumG / sampleCount, sumB / sampleCount);
+  }
+  return null;
+}
+
+export function erasePaintCanvasPixelsAt(
+  paint: PaintStudioState,
+  cx: number,
+  cy: number,
+  radius: number
+): boolean {
+  const w = paint.canvasWidth;
+  const h = paint.canvasHeight;
+  if (w <= 0 || h <= 0) return false;
+  const r = Math.max(2, radius);
+  const minX = Math.max(0, Math.floor(cx - r));
+  const maxX = Math.min(w - 1, Math.ceil(cx + r));
+  const minY = Math.max(0, Math.floor(cy - r));
+  const maxY = Math.min(h - 1, Math.ceil(cy + r));
+  const pxBuf = paint.pixels;
+
+  let modified = false;
+  for (let py = minY; py <= maxY; py++) {
+    const dy = py + 0.5 - cy;
+    for (let px = minX; px <= maxX; px++) {
+      const dx = px + 0.5 - cx;
+      if (Math.hypot(dx, dy) > r) continue;
+      const idx = (py * w + px) * 4;
+      if (pxBuf[idx] !== 255 || pxBuf[idx + 1] !== 255 || pxBuf[idx + 2] !== 255) {
+        pxBuf[idx] = 255;
+        pxBuf[idx + 1] = 255;
+        pxBuf[idx + 2] = 255;
+        pxBuf[idx + 3] = 255;
+        modified = true;
+      }
+    }
+  }
+  if (modified) {
+    paint.revision += 1;
+  }
+  return modified;
+}
+

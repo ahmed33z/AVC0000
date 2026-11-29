@@ -31,6 +31,7 @@ import {
 } from './paintEngine';
 import {
   createDefaultPaintTools,
+  refillEyedropperWater,
   resetPaintToolsToDock,
   syncPaintToolsDockLayout,
 } from './paintToolCombat';
@@ -46,7 +47,10 @@ import {
   DesktopWorld,
   InteractReachState,
   PaintToolId,
+  PaintTrapBoxState,
+  PaintTrapWallState,
   Rect,
+  SavedPaintTrapSnapshot,
   Stickman,
   TaskbarApp,
 } from './types';
@@ -1018,6 +1022,280 @@ function clampPushedWindowAgainstObstacles(
   return x - base.x;
 }
 
+function clonePaintTrapWall(w: PaintTrapWallState): PaintTrapWallState {
+  return {
+    intact: w.intact,
+    melt: w.melt,
+    erased: w.erased,
+    hitFlash: w.hitFlash,
+    gaps: w.gaps ? w.gaps.map((g) => ({ ...g })) : undefined,
+    meltSpots: w.meltSpots ? w.meltSpots.map((s) => ({ ...s })) : undefined,
+  };
+}
+
+function isTrapBoxAnchoredToPaint(box: PaintTrapBoxState, prevPaintRect: Rect): boolean {
+  if (box.attachedWindowId === 'paint' || box.insideWindowId === 'paint') {
+    box.attachedWindowId = 'paint';
+    return true;
+  }
+  if (prevPaintRect.width > 40 && prevPaintRect.height > 40) {
+    const cx = box.rect.x + box.rect.width * 0.5;
+    const cy = box.rect.y + box.rect.height * 0.5;
+    if (
+      cx >= prevPaintRect.x - 2 &&
+      cx <= prevPaintRect.x + prevPaintRect.width + 2 &&
+      cy >= prevPaintRect.y &&
+      cy <= prevPaintRect.y + prevPaintRect.height + 6
+    ) {
+      box.attachedWindowId = 'paint';
+      box.insideWindowId = 'paint';
+      return true;
+    }
+  }
+  return false;
+}
+
+function syncPaintTrapBoxesToPaintRect(
+  world: DesktopWorld,
+  prevRect: Rect,
+  nextRect: Rect,
+  nextStatus: TaskbarApp['status']
+): void {
+  const boxes = world.paintTrapBoxes;
+  if (!boxes || boxes.length === 0) return;
+  if (prevRect.width <= 40 || prevRect.height <= 40 || nextRect.width <= 40 || nextRect.height <= 40) {
+    return;
+  }
+  const dx = nextRect.x - prevRect.x;
+  const dy = nextRect.y - prevRect.y;
+  const dw = nextRect.width - prevRect.width;
+  const dh = nextRect.height - prevRect.height;
+  if (
+    Math.abs(dx) < 0.01 &&
+    Math.abs(dy) < 0.01 &&
+    Math.abs(dw) < 0.01 &&
+    Math.abs(dh) < 0.01
+  ) {
+    return;
+  }
+
+  for (const box of boxes) {
+    if (!box.active) continue;
+    if (!isTrapBoxAnchoredToPaint(box, prevRect)) continue;
+
+    let nextBoxX = box.rect.x + dx;
+    let nextBoxY = box.rect.y + dy;
+    let nextBoxW = box.rect.width;
+    let nextBoxH = box.rect.height;
+
+    if (Math.abs(dw) >= 0.5 || Math.abs(dh) >= 0.5) {
+      if (nextStatus === 'closing' || nextStatus === 'minimizing') {
+        const prevCx = prevRect.x + prevRect.width * 0.5;
+        const prevCy = prevRect.y + prevRect.height * 0.5;
+        const nextCx = nextRect.x + nextRect.width * 0.5;
+        const nextCy = nextRect.y + nextRect.height * 0.5;
+        nextBoxX = box.rect.x + (nextCx - prevCx);
+        nextBoxY = box.rect.y + (nextCy - prevCy);
+      } else {
+        const prevInnerTop = prevRect.y + WINDOW_TITLEBAR_HEIGHT + 4;
+        const prevInnerBot = Math.min(world.height - TASKBAR_HEIGHT, prevRect.y + prevRect.height - 2);
+        const nextInnerTop = nextRect.y + WINDOW_TITLEBAR_HEIGHT + 4;
+        const nextInnerBot = Math.min(world.height - TASKBAR_HEIGHT, nextRect.y + nextRect.height - 2);
+        const nextInnerH = Math.max(40, nextInnerBot - nextInnerTop);
+
+        nextBoxW = Math.min(box.rect.width, Math.max(60, nextRect.width - 16));
+        nextBoxH = Math.min(box.rect.height, Math.max(64, nextInnerH - 2));
+
+        const relCx = clamp(
+          (box.rect.x + box.rect.width * 0.5 - prevRect.x) / Math.max(1, prevRect.width),
+          0.1,
+          0.9
+        );
+        nextBoxX = clamp(
+          nextRect.x + relCx * nextRect.width - nextBoxW * 0.5,
+          nextRect.x + 6,
+          Math.max(nextRect.x + 6, nextRect.x + nextRect.width - nextBoxW - 6)
+        );
+
+        const prevSpanY = Math.max(1, prevInnerBot - prevInnerTop - box.rect.height);
+        const relTop = clamp((box.rect.y - prevInnerTop) / prevSpanY, 0, 1);
+        const nextSpanY = Math.max(0, nextInnerBot - nextInnerTop - nextBoxH);
+        nextBoxY = clamp(
+          nextInnerTop + relTop * nextSpanY,
+          nextInnerTop,
+          Math.max(nextInnerTop, nextInnerBot - nextBoxH)
+        );
+      }
+    }
+
+    const shiftX = nextBoxX - box.rect.x;
+    const shiftY = nextBoxY - box.rect.y;
+    box.rect.x = nextBoxX;
+    box.rect.y = nextBoxY;
+    box.rect.width = nextBoxW;
+    box.rect.height = nextBoxH;
+    box.startX += shiftX;
+    box.endX += shiftX;
+    box.startY += shiftY;
+    box.endY += shiftY;
+    box.pendingShiftX = (box.pendingShiftX ?? 0) + shiftX;
+    box.pendingShiftY = (box.pendingShiftY ?? 0) + shiftY;
+  }
+}
+
+function snapshotAndSuspendPaintTraps(world: DesktopWorld, refPaintRect: Rect): void {
+  const boxes = world.paintTrapBoxes;
+  if (!boxes || boxes.length === 0) return;
+
+  const paintApp = world.apps.find((a) => a.id === 'paint');
+  const fallbackRect =
+    refPaintRect.width > 40 && refPaintRect.height > 40
+      ? refPaintRect
+      : paintApp && paintApp.currentRect.width > 40
+        ? paintApp.currentRect
+        : paintApp
+          ? resolveBaseWindowRect(paintApp, world.width, world.height)
+          : { x: 400, y: 320, width: 396, height: 180 };
+
+  const innerTop = fallbackRect.y + WINDOW_TITLEBAR_HEIGHT + 4;
+  const innerBot = Math.min(world.height - TASKBAR_HEIGHT, fallbackRect.y + fallbackRect.height - 2);
+  const innerW = Math.max(1, fallbackRect.width - 12);
+  const innerH = Math.max(1, innerBot - innerTop);
+
+  if (!world.savedPaintTraps) world.savedPaintTraps = [];
+
+  for (let i = boxes.length - 1; i >= 0; i--) {
+    const box = boxes[i];
+    if (!box.active) continue;
+    if (!isTrapBoxAnchoredToPaint(box, fallbackRect)) continue;
+
+    const spanX = Math.max(1, innerW - box.rect.width);
+    const spanY = Math.max(1, innerH - box.rect.height);
+    const snap: SavedPaintTrapSnapshot = {
+      id: box.id,
+      targetStickmanId: box.targetStickmanId,
+      stage: box.stage,
+      isReinforced: box.isReinforced,
+      wallThickness: box.wallThickness,
+      targetWallThickness: box.targetWallThickness,
+      upgradeProgress: box.upgradeProgress,
+      color: box.color,
+      relX: clamp((box.rect.x - (fallbackRect.x + 6)) / spanX, 0, 1),
+      relY: clamp((box.rect.y - innerTop) / spanY, 0, 1),
+      width: box.rect.width,
+      height: box.rect.height,
+      soloHits: box.soloHits,
+      soloHitsRequired: box.soloHitsRequired,
+      walls: {
+        top: clonePaintTrapWall(box.walls.top),
+        right: clonePaintTrapWall(box.walls.right),
+        bottom: clonePaintTrapWall(box.walls.bottom),
+        left: clonePaintTrapWall(box.walls.left),
+      },
+      tightened: box.tightened,
+      cornerHandlesVisible: box.cornerHandlesVisible,
+      savedBrushSize: world.paint.brushSize,
+    };
+    const existingIdx = world.savedPaintTraps.findIndex(
+      (s) => s.targetStickmanId === snap.targetStickmanId
+    );
+    if (existingIdx >= 0) {
+      world.savedPaintTraps[existingIdx] = snap;
+    } else {
+      world.savedPaintTraps.push(snap);
+    }
+    boxes.splice(i, 1);
+  }
+}
+
+function restoreSavedPaintTraps(world: DesktopWorld): void {
+  const saved = world.savedPaintTraps;
+  if (!saved || saved.length === 0) return;
+
+  const paintApp = world.apps.find((a) => a.id === 'paint');
+  if (!paintApp) return;
+
+  const targetRect = resolveTargetWindowRect(paintApp, world.width, world.height);
+  const innerLeft = targetRect.x + 6;
+  const innerRight = targetRect.x + targetRect.width - 6;
+  const innerTop = targetRect.y + WINDOW_TITLEBAR_HEIGHT + 4;
+  const innerBot = Math.min(world.height - TASKBAR_HEIGHT, targetRect.y + targetRect.height - 2);
+  const innerW = Math.max(64, innerRight - innerLeft);
+  const innerH = Math.max(72, innerBot - innerTop);
+
+  if (!world.paintTrapBoxes) world.paintTrapBoxes = [];
+  let hasReinforced = false;
+  let restoredBrushSize: number | undefined;
+
+  for (const snap of saved) {
+    // Replace any existing box targeting the same stickman
+    for (let i = world.paintTrapBoxes.length - 1; i >= 0; i--) {
+      if (world.paintTrapBoxes[i].targetStickmanId === snap.targetStickmanId) {
+        world.paintTrapBoxes.splice(i, 1);
+      }
+    }
+
+    const boxW = Math.min(snap.width, Math.max(64, innerW - 4));
+    const boxH = Math.min(snap.height, Math.max(72, innerH - 2));
+    const spanX = Math.max(0, innerW - boxW);
+    const spanY = Math.max(0, innerH - boxH);
+    const boxX = innerLeft + clamp(snap.relX, 0, 1) * spanX;
+    const boxY = innerTop + clamp(snap.relY, 0, 1) * spanY;
+
+    if (snap.isReinforced) {
+      hasReinforced = true;
+      if (snap.savedBrushSize !== undefined) {
+        restoredBrushSize = snap.savedBrushSize;
+      }
+    }
+
+    const restored: PaintTrapBoxState = {
+      id: snap.id,
+      active: true,
+      isDrawing: false,
+      targetStickmanId: snap.targetStickmanId,
+      insideWindowId: 'paint',
+      attachedWindowId: 'paint',
+      stage: snap.stage,
+      isReinforced: snap.isReinforced,
+      wallThickness: snap.wallThickness,
+      targetWallThickness: snap.targetWallThickness,
+      upgradeProgress: snap.upgradeProgress,
+      color: snap.color,
+      rect: { x: boxX, y: boxY, width: boxW, height: boxH },
+      startX: boxX,
+      startY: boxY,
+      endX: boxX + boxW,
+      endY: boxY + boxH,
+      drawProgress: 1,
+      soloHits: snap.soloHits,
+      soloHitsRequired: snap.soloHitsRequired,
+      walls: {
+        top: clonePaintTrapWall(snap.walls.top),
+        right: clonePaintTrapWall(snap.walls.right),
+        bottom: clonePaintTrapWall(snap.walls.bottom),
+        left: clonePaintTrapWall(snap.walls.left),
+      },
+      tightened: snap.tightened,
+      cornerHandlesVisible: snap.cornerHandlesVisible,
+      hitCooldown: 0,
+      hitFlash: 0,
+      shakeTimer: 0,
+      pendingShiftX: 0,
+      pendingShiftY: 0,
+      pendingRestoreStickman: true,
+    };
+    world.paintTrapBoxes.push(restored);
+  }
+
+  world.savedPaintTraps = [];
+  if (restoredBrushSize !== undefined) {
+    world.paint.brushSize = restoredBrushSize;
+  } else if (hasReinforced) {
+    world.paint.brushSize = 36;
+  }
+}
+
 export function moveWindowByCursor(
   world: DesktopWorld,
   appId: AppId,
@@ -1068,6 +1346,7 @@ export function moveWindowByCursor(
   if (app.id === 'browser') {
     updateBrowserLayoutRects(world);
   } else if (app.id === 'paint') {
+    syncPaintTrapBoxesToPaintRect(world, app.prevRect, app.currentRect, app.status);
     updatePaintLayoutRects(world);
   }
 
@@ -1111,6 +1390,7 @@ export function applyWindowPushFromStickman(
   if (app.id === 'browser') {
     updateBrowserLayoutRects(world);
   } else if (app.id === 'paint') {
+    syncPaintTrapBoxesToPaintRect(world, app.prevRect, app.currentRect, app.status);
     updatePaintLayoutRects(world);
   }
   return moved;
@@ -1124,6 +1404,10 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
     if (app.maximizeHitFlash > 0) app.maximizeHitFlash = Math.max(0, app.maximizeHitFlash - dt * 5);
     if (app.openBounce > 0) app.openBounce = Math.max(0, app.openBounce - dt * 4);
     if (app.interactionPulse > 0) app.interactionPulse = Math.max(0, app.interactionPulse - dt * 3);
+
+    const prevStatus = app.status;
+    const prevPaintSnapshotRect =
+      app.id === 'paint' ? { ...app.currentRect } : null;
 
     if (app.status === 'open' || app.status === 'opening') {
       const targetMax = app.isMaximized ? 1 : 0;
@@ -1153,6 +1437,9 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
     } else if (app.status === 'closing') {
       app.animProgress = Math.max(0, app.animProgress - dt * 5.2);
       if (app.animProgress <= 0) {
+        if (app.id === 'paint' && prevPaintSnapshotRect) {
+          snapshotAndSuspendPaintTraps(world, prevPaintSnapshotRect);
+        }
         app.status = 'closed';
         app.isMaximized = false;
         app.maximizeProgress = 0;
@@ -1165,12 +1452,16 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
         if (app.id === 'paint' && world.paint.pendingFreshReset) {
           resetPaintStudioInPlace(world.paint);
           resetPaintToolsToDock(world, false);
+          refillEyedropperWater(world);
         }
       }
       updateAppCurrentRect(app, world.width, world.height);
     } else if (app.status === 'minimizing') {
       app.animProgress = Math.max(0, app.animProgress - dt * 5.2);
       if (app.animProgress <= 0) {
+        if (app.id === 'paint' && prevPaintSnapshotRect) {
+          snapshotAndSuspendPaintTraps(world, prevPaintSnapshotRect);
+        }
         app.status = 'minimized';
         app.pushVx = 0;
         app.dragVy = 0;
@@ -1188,6 +1479,15 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
         app.pushVx = 0;
       }
       updateAppCurrentRect(app, world.width, world.height);
+    }
+
+    if (
+      app.id === 'paint' &&
+      prevPaintSnapshotRect &&
+      (prevStatus === 'open' || prevStatus === 'closing' || prevStatus === 'minimizing') &&
+      (app.status === 'open' || app.status === 'closing' || app.status === 'minimizing')
+    ) {
+      syncPaintTrapBoxesToPaintRect(world, prevPaintSnapshotRect, app.currentRect, app.status);
     }
 
     if (app.status === 'open' || app.status === 'opening') {
@@ -1510,9 +1810,13 @@ export function openAppFromStickman(world: DesktopWorld, appId: AppId): boolean 
   ) {
     if (appId === 'browser' && world.browser.pendingFreshReset) {
       resetBrowserToFreshSessionInPlace(world);
-    } else if (appId === 'paint' && world.paint.pendingFreshReset) {
-      resetPaintStudioInPlace(world.paint);
-      resetPaintToolsToDock(world, false);
+    } else if (appId === 'paint') {
+      if (world.paint.pendingFreshReset) {
+        snapshotAndSuspendPaintTraps(world, app.currentRect);
+        resetPaintStudioInPlace(world.paint);
+        resetPaintToolsToDock(world, false);
+      }
+      refillEyedropperWater(world);
     }
     app.status = 'opening';
     app.interactionPulse = 1;
@@ -1522,6 +1826,7 @@ export function openAppFromStickman(world: DesktopWorld, appId: AppId): boolean 
       browserRefresh(world);
     } else if (appId === 'paint') {
       updatePaintLayoutRects(world);
+      restoreSavedPaintTraps(world);
     }
     return true;
   }
@@ -1566,6 +1871,7 @@ export function closeAppFromStickman(world: DesktopWorld, appId: AppId): boolean
       world.paint.hoverCanvasPos = null;
       world.paint.hoverWorldPos = null;
       world.paint.hoverUiTarget = null;
+      refillEyedropperWater(world);
     }
     return true;
   }

@@ -539,11 +539,25 @@ export interface SelectionCageState {
   shakeTimer: number;
 }
 
+export interface PaintMeltSpot {
+  u: number;
+  radius: number;
+  depth: number;
+  flow: number;
+}
+
+export interface PaintGapSpan {
+  u0: number;
+  u1: number;
+}
+
 export interface PaintTrapWallState {
   intact: boolean;
   melt: number;
   erased: boolean;
   hitFlash: number;
+  gaps?: PaintGapSpan[];
+  meltSpots?: PaintMeltSpot[];
 }
 
 export interface PaintTrapBoxState {
@@ -564,6 +578,10 @@ export interface PaintTrapBoxState {
   endX: number;
   endY: number;
   insideWindowId: AppId | null;
+  attachedWindowId?: AppId | null;
+  pendingShiftX?: number;
+  pendingShiftY?: number;
+  pendingRestoreStickman?: boolean;
   soloHits: number;
   soloHitsRequired: number;
   hitCooldown: number;
@@ -575,6 +593,38 @@ export interface PaintTrapBoxState {
     bottom: PaintTrapWallState;
     left: PaintTrapWallState;
   };
+  tightened?: boolean;
+  tightenCorner?: 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight' | null;
+  tightenProgress?: number;
+  cornerHandlesVisible?: boolean;
+  tightenStartRect?: Rect;
+  tightenTargetRect?: Rect;
+}
+
+export interface SavedPaintTrapSnapshot {
+  id: number;
+  stage: 1 | 2;
+  isReinforced: boolean;
+  wallThickness: number;
+  targetWallThickness: number;
+  upgradeProgress: number;
+  color: string;
+  targetStickmanId: 'player' | 'red' | 'partner';
+  relX: number;
+  relY: number;
+  width: number;
+  height: number;
+  soloHits: number;
+  soloHitsRequired: number;
+  walls: {
+    top: PaintTrapWallState;
+    right: PaintTrapWallState;
+    bottom: PaintTrapWallState;
+    left: PaintTrapWallState;
+  };
+  tightened?: boolean;
+  cornerHandlesVisible?: boolean;
+  savedBrushSize?: number;
 }
 
 export interface FallingInkDripState {
@@ -1026,6 +1076,8 @@ export interface PaintToolEntity {
   justPickedThisPress: boolean;
   throwArmed: boolean;
   throwHoldTime: number;
+  waterLevel?: number;
+  maxWaterLevel?: number;
 }
 
 export interface WaterSprayDroplet {
@@ -1065,6 +1117,7 @@ export interface DesktopWorld {
   paintWaterDroplets?: WaterSprayDroplet[];
   hoveredPaintToolId?: PaintToolId | null;
   paintTrapBoxes?: PaintTrapBoxState[];
+  savedPaintTraps?: SavedPaintTrapSnapshot[];
   fallingInkDrips?: FallingInkDripState[];
   inkPuddles?: InkPuddleState[];
   inkFootprints?: InkFootprintState[];
@@ -1195,7 +1248,9 @@ export type CursorActionMode =
   | 'trapMoveToTarget'
   | 'trapEdgeSlam'
   | 'trapDrawBox'
-  | 'trapUpgradeThickness';
+  | 'trapUpgradeThickness'
+  | 'trapGrabCorner'
+  | 'trapLowerThickness';
 
 export type CursorVisualMode = 'pointer' | 'grab' | 'pen';
 
@@ -1283,6 +1338,9 @@ export interface CursorEnemyState {
   drawBrushSelected?: boolean;
   trapRectSelected?: boolean;
   paintEdgeDragging?: boolean;
+  trapGrabbedCorner?: 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight' | null;
+  trapLowerStartBrushSize?: number;
+  trapLowerProgress?: number;
 }
 
 export type DrawnCreatureKind = 'blackSwordsman' | 'inkHound' | 'inkColossus';
@@ -1360,9 +1418,14 @@ export interface DrawnCreatureState {
   dropThroughTimer?: number;
   pinnedByTriangleId?: number | null;
   segmentMelt?: Record<string, number>;
+  segmentGaps?: Record<string, PaintGapSpan[]>;
+  segmentMeltSpots?: Record<string, PaintMeltSpot[]>;
   headMelt?: number;
+  headMeltSpots?: Array<{ angle: number; depth: number; flow: number }>;
   erasedSegmentKeys?: string[];
   headErased?: boolean;
+  isSliding?: boolean;
+  skidTimer?: number;
   swordDisarmedByTool?: boolean;
   eraserHitCooldown?: number;
   footInkColor?: string | null;

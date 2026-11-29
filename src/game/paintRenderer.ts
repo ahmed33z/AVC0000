@@ -70,7 +70,8 @@ function drawToolIcon(
   tool: PaintToolId,
   r: Rect,
   active: boolean,
-  accentColor?: string
+  accentColor?: string,
+  waterRatio?: number
 ): void {
   const cx = r.x + r.width * 0.5;
   const cy = r.y + r.height * 0.5;
@@ -82,6 +83,7 @@ function drawToolIcon(
   drawSharedPaintToolIcon(ctx, tool, cx, cy, iconScale, iconAngle, {
     activeInUi: active,
     accentColor,
+    waterRatio,
   });
 }
 
@@ -687,7 +689,11 @@ export function renderPaintStudioBody(
       ctx.fill();
     }
 
-    drawToolIcon(ctx, tb.id, tb.rect, active || isGrabHovered, paint.color);
+    const toolWaterRatio =
+      toolEnt && toolEnt.id === 'eyedropper' && (toolEnt.maxWaterLevel ?? 0) > 0
+        ? (toolEnt.waterLevel ?? 0) / toolEnt.maxWaterLevel!
+        : 1;
+    drawToolIcon(ctx, tb.id, tb.rect, active || isGrabHovered, paint.color, toolWaterRatio);
   }
 
   // Top-bar Outline vs Filled Shape Toggle

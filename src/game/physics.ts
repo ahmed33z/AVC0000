@@ -15,6 +15,8 @@ import {
   AppId,
   DesktopWorld,
   InputState,
+  PaintGapSpan,
+  PaintTrapBoxState,
   Rect,
   StickConstraint,
   Stickman,
@@ -560,6 +562,8 @@ export interface CollisionInfo {
   hitRightEdgeX: number;
   hitRisingBottom: boolean;
   hitCeiling: boolean;
+  leftWallIsBox?: boolean;
+  rightWallIsBox?: boolean;
 }
 
 export function resolvePointAgainstRect(
@@ -659,7 +663,8 @@ export function resolvePointAgainstRect(
 
 function resolveSegmentMidpointsAgainstRects(
   stickman: Stickman,
-  solidRects: SolidBarrierRect[]
+  solidRects: SolidBarrierRect[],
+  extraSolidRects: SolidBarrierRect[] = []
 ): void {
   const pts = stickman.points;
   const reach = stickman.interactReach;
@@ -676,6 +681,9 @@ function resolveSegmentMidpointsAgainstRects(
         : 'lElbow'
       : null;
 
+  const combinedRects =
+    extraSolidRects.length > 0 ? [...solidRects, ...extraSolidRects] : solidRects;
+
   for (const c of stickman.constraints) {
     const pA = pts[c.a];
     const pB = pts[c.b];
@@ -683,7 +691,7 @@ function resolveSegmentMidpointsAgainstRects(
     const midY = (pA.y + pB.y) * 0.5;
     const r = 3.5;
 
-    for (const rect of solidRects) {
+    for (const rect of combinedRects) {
       // Desktop windows are always enterable/traversable 2D layers and never solidify into closed boxes.
       if (rect.appId) {
         continue;
@@ -744,14 +752,28 @@ export function solveStickmanCollisions(
     moveDir?: number;
     leadingCrushEdge?: { appId: AppId; dir: -1 | 1 };
     shortcutSurfaces?: WindowSurface[];
+    externalTrapBoxes?: PaintTrapBoxState[];
   }
 ): CollisionInfo {
   const floorY = worldHeight - TASKBAR_HEIGHT;
   const leadingCrushEdge = options?.leadingCrushEdge;
   const moveDir = options?.moveDir ?? 0;
   const shortcutSurfaces = options?.shortcutSurfaces ?? [];
+  const externalTrapBoxes = options?.externalTrapBoxes ?? [];
   const browserSolid =
     shortcutSurfaces.length > 0 ? solidRects.find((s) => s.appId === 'browser') ?? null : null;
+
+  const externalBoxCollisions = externalTrapBoxes.map((b) => getExternalTrapBoxSolids(b));
+  const externalBoxMidpointRects: SolidBarrierRect[] = [];
+  for (const entry of externalBoxCollisions) {
+    if (entry.fullRect) {
+      externalBoxMidpointRects.push(entry.fullRect);
+    } else {
+      for (const wr of entry.wallRects) {
+        externalBoxMidpointRects.push(wr);
+      }
+    }
+  }
 
   const info: CollisionInfo = {
     grounded: false,
@@ -772,10 +794,16 @@ export function solveStickmanCollisions(
     hitRightEdgeX: 0,
     hitRisingBottom: false,
     hitCeiling: false,
+    leftWallIsBox: false,
+    rightWallIsBox: false,
   };
 
-  if (!stickman.dropToTaskbar) {
-    resolveSegmentMidpointsAgainstRects(stickman, solidRects);
+  if (!stickman.dropToTaskbar || externalBoxMidpointRects.length > 0) {
+    resolveSegmentMidpointsAgainstRects(
+      stickman,
+      stickman.dropToTaskbar ? [] : solidRects,
+      externalBoxMidpointRects
+    );
   }
 
   const reach = stickman.interactReach;
@@ -1178,6 +1206,117 @@ export function solveStickmanCollisions(
     }
     }
 
+    // 1b. External Paint trap boxes: block entry completely for non-trapped players,
+    // allow standing on intact top wall & wall-clinging onto intact outer side walls.
+    if (externalBoxCollisions.length > 0) {
+      const isBoxWallGripKey =
+        key === 'lHand' ||
+        key === 'rHand' ||
+        key === 'chest' ||
+        key === 'pelvis' ||
+        key === 'lKnee' ||
+        key === 'rKnee' ||
+        key === 'lFoot' ||
+        key === 'rFoot';
+      for (const boxCol of externalBoxCollisions) {
+        if (boxCol.fullRect) {
+          const bRect = boxCol.fullRect;
+          const res = resolvePointAgainstRect(pt, bRect, groundFriction);
+          const onTopBand =
+            pt.x >= bRect.x - 4 &&
+            pt.x <= bRect.x + bRect.width + 4 &&
+            pt.y >= bRect.y - r - 2.2 &&
+            pt.y <= bRect.y - r + 2.0;
+
+          if ((res.hitTop || onTopBand) && (key === 'lFoot' || key === 'rFoot' || key === 'pelvis')) {
+            info.grounded = true;
+            if (bRect.y <= info.groundSurfaceY) {
+              info.groundSurfaceY = bRect.y;
+              info.standingWindowId = null;
+              info.standingSurfaceKind = null;
+              info.standingSurfaceKey = undefined;
+              info.standingSurfaceY = bRect.y;
+            }
+          }
+
+          const inVertSpan = pt.y > bRect.y - 4 && pt.y < bRect.y + bRect.height - 2;
+          const lowerOk =
+            key !== 'lKnee' &&
+            key !== 'rKnee' &&
+            key !== 'lFoot' &&
+            key !== 'rFoot'
+              ? true
+              : pt.y <= bRect.y + 44 && stickman.points.pelvis.y >= bRect.y - 34;
+
+          if (
+            isBoxWallGripKey &&
+            lowerOk &&
+            (res.hitRight || (inVertSpan && Math.abs(pt.x - (bRect.x + bRect.width + r)) <= 3.5))
+          ) {
+            info.touchingLeftWall = true;
+            info.leftWallX = bRect.x + bRect.width;
+            info.leftWallTopY = bRect.y;
+            info.leftWallIsBox = true;
+          }
+          if (
+            isBoxWallGripKey &&
+            lowerOk &&
+            (res.hitLeft || (inVertSpan && Math.abs(pt.x - (bRect.x - r)) <= 3.5))
+          ) {
+            info.touchingRightWall = true;
+            info.rightWallX = bRect.x;
+            info.rightWallTopY = bRect.y;
+            info.rightWallIsBox = true;
+          }
+        } else {
+          for (const wr of boxCol.wallRects) {
+            const res = resolvePointAgainstRect(pt, wr, groundFriction);
+            if (wr.side === 'top') {
+              const onTopBand =
+                pt.x >= wr.x - 4 &&
+                pt.x <= wr.x + wr.width + 4 &&
+                pt.y >= wr.y - r - 2.2 &&
+                pt.y <= wr.y - r + 2.0;
+              if ((res.hitTop || onTopBand) && (key === 'lFoot' || key === 'rFoot' || key === 'pelvis')) {
+                info.grounded = true;
+                if (wr.y <= info.groundSurfaceY) {
+                  info.groundSurfaceY = wr.y;
+                  info.standingWindowId = null;
+                  info.standingSurfaceKind = null;
+                  info.standingSurfaceKey = undefined;
+                  info.standingSurfaceY = wr.y;
+                }
+              }
+            }
+            if (wr.side === 'right') {
+              const inVertSpan = pt.y > boxCol.extTop - 4 && pt.y < boxCol.extBottom - 2;
+              if (
+                isBoxWallGripKey &&
+                (res.hitRight || (inVertSpan && Math.abs(pt.x - (boxCol.extRight + r)) <= 3.5))
+              ) {
+                info.touchingLeftWall = true;
+                info.leftWallX = boxCol.extRight;
+                info.leftWallTopY = boxCol.extTop;
+                info.leftWallIsBox = true;
+              }
+            }
+            if (wr.side === 'left') {
+              const inVertSpan = pt.y > boxCol.extTop - 4 && pt.y < boxCol.extBottom - 2;
+              if (
+                isBoxWallGripKey &&
+                (res.hitLeft || (inVertSpan && Math.abs(pt.x - (boxCol.extLeft - r)) <= 3.5))
+              ) {
+                info.touchingRightWall = true;
+                info.rightWallX = boxCol.extLeft;
+                info.rightWallTopY = boxCol.extTop;
+                info.rightWallIsBox = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
     // 2. Screen boundaries (Left, Right, Top)
     if (pt.x <= SCREEN_MARGIN + r + 3) {
       if (pt.x < SCREEN_MARGIN + r) {
@@ -1532,7 +1671,8 @@ function hasWallStillBeside(
   world: DesktopWorld,
   solidRects: SolidBarrierRect[],
   side: -1 | 1,
-  wallEdgeX: number
+  wallEdgeX: number,
+  externalTrapBoxes: PaintTrapBoxState[] = []
 ): boolean {
   const pts = stickman.points;
   if (Math.abs(pts.pelvis.x - wallEdgeX) > 36) {
@@ -1558,6 +1698,21 @@ function hasWallStillBeside(
       }
     }
   }
+  for (const box of externalTrapBoxes) {
+    const col = getExternalTrapBoxSolids(box);
+    const edge = side === -1 ? col.extRight : col.extLeft;
+    if (Math.abs(edge - wallEdgeX) <= 10) {
+      const wall = side === -1 ? box.walls.right : box.walls.left;
+      if (
+        wall.intact &&
+        !isPointInTrapWallGap(pts.pelvis.y, box.rect.y, box.rect.height, wall) &&
+        bodyBottom > col.extTop + 2 &&
+        bodyTop < col.extBottom - 4
+      ) {
+        return true;
+      }
+    }
+  }
   return false;
 }
 
@@ -1565,7 +1720,8 @@ function getWallTopYBeside(
   solidRects: SolidBarrierRect[],
   side: -1 | 1,
   wallEdgeX: number,
-  pelvisY: number
+  pelvisY: number,
+  externalTrapBoxes: PaintTrapBoxState[] = []
 ): number {
   let bestTopY = 0;
   for (const rect of solidRects) {
@@ -1577,6 +1733,22 @@ function getWallTopYBeside(
       if (pelvisY + 24 >= rect.y && pelvisY - 48 <= rect.y + rect.height) {
         if (bestTopY === 0 || rect.y < bestTopY) {
           bestTopY = rect.y;
+        }
+      }
+    }
+  }
+  for (const box of externalTrapBoxes) {
+    const col = getExternalTrapBoxSolids(box);
+    const edge = side === -1 ? col.extRight : col.extLeft;
+    if (Math.abs(edge - wallEdgeX) <= 12) {
+      const wall = side === -1 ? box.walls.right : box.walls.left;
+      if (
+        wall.intact &&
+        pelvisY + 24 >= col.extTop &&
+        pelvisY - 48 <= col.extBottom
+      ) {
+        if (bestTopY === 0 || col.extTop < bestTopY) {
+          bestTopY = col.extTop;
         }
       }
     }
@@ -1711,7 +1883,188 @@ function findBackflipLandingSurfaceY(
   for (const s of getBrowserShortcutSurfaces(world)) {
     checkSurface(s, true);
   }
+  for (const box of world.paintTrapBoxes ?? []) {
+    if (!box.active || box.isDrawing || box.targetStickmanId === stickman.id) continue;
+    if (!box.walls.top.intact || hasPassableTrapWallGap(box.walls.top)) continue;
+    const col = getExternalTrapBoxSolids(box);
+    checkSurface(
+      {
+        appId: box.insideWindowId ?? 'paint',
+        kind: 'top',
+        rect: {
+          x: col.extLeft,
+          y: col.extTop,
+          width: col.extRight - col.extLeft,
+          height: col.extBottom - col.extTop,
+        },
+        surfaceY: col.extTop,
+        hangY: col.extTop,
+        minX: col.extLeft,
+        maxX: col.extRight,
+      },
+      false
+    );
+  }
   return bestY;
+}
+
+function isPointInTrapWallGap(
+  coord: number,
+  wallStart: number,
+  wallLen: number,
+  wall: { intact: boolean; gaps?: PaintGapSpan[] }
+): boolean {
+  if (!wall.intact) return true;
+  if (!wall.gaps || wall.gaps.length === 0 || wallLen <= 1) return false;
+  const u = clamp((coord - wallStart) / wallLen, 0, 1);
+  for (const g of wall.gaps) {
+    if (g.u1 - g.u0 >= 0.2 && u >= g.u0 && u <= g.u1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasPassableTrapWallGap(wall: { intact: boolean; gaps?: PaintGapSpan[] }): boolean {
+  if (!wall.intact) return true;
+  return Boolean(wall.gaps && wall.gaps.some((g) => g.u1 - g.u0 >= 0.2));
+}
+
+function getTrapWallRemainingIntervals(gaps?: PaintGapSpan[]): Array<{ u0: number; u1: number }> {
+  if (!gaps || gaps.length === 0) return [{ u0: 0, u1: 1 }];
+  const passable = gaps
+    .filter((g) => g.u1 - g.u0 >= 0.2)
+    .map((g) => ({ u0: clamp(g.u0, 0, 1), u1: clamp(g.u1, 0, 1) }))
+    .sort((a, b) => a.u0 - b.u0);
+  if (passable.length === 0) return [{ u0: 0, u1: 1 }];
+  const out: Array<{ u0: number; u1: number }> = [];
+  let cur = 0;
+  for (const g of passable) {
+    if (g.u0 - cur > 0.02) {
+      out.push({ u0: cur, u1: g.u0 });
+    }
+    cur = Math.max(cur, g.u1);
+  }
+  if (1 - cur > 0.02) {
+    out.push({ u0: cur, u1: 1 });
+  }
+  return out;
+}
+
+function getExternalTrapBoxSolids(box: PaintTrapBoxState): {
+  extLeft: number;
+  extTop: number;
+  extRight: number;
+  extBottom: number;
+  fullRect: SolidBarrierRect | null;
+  wallRects: Array<SolidBarrierRect & { side: 'top' | 'right' | 'bottom' | 'left' }>;
+} {
+  const halfThick = Math.max(1.75, box.wallThickness * 0.45);
+  const extLeft = box.rect.x - halfThick;
+  const extTop = box.rect.y - halfThick;
+  const extRight = box.rect.x + box.rect.width + halfThick;
+  const extBottom = box.rect.y + box.rect.height + halfThick;
+  const wTop = box.walls.top;
+  const wRight = box.walls.right;
+  const wBottom = box.walls.bottom;
+  const wLeft = box.walls.left;
+
+  const allClosed =
+    wTop.intact &&
+    wRight.intact &&
+    wBottom.intact &&
+    wLeft.intact &&
+    !hasPassableTrapWallGap(wTop) &&
+    !hasPassableTrapWallGap(wRight) &&
+    !hasPassableTrapWallGap(wBottom) &&
+    !hasPassableTrapWallGap(wLeft);
+
+  if (allClosed) {
+    return {
+      extLeft,
+      extTop,
+      extRight,
+      extBottom,
+      fullRect: {
+        x: extLeft,
+        y: extTop,
+        width: extRight - extLeft,
+        height: extBottom - extTop,
+        risingVelocityY: 0,
+      },
+      wallRects: [],
+    };
+  }
+
+  const wallRects: Array<SolidBarrierRect & { side: 'top' | 'right' | 'bottom' | 'left' }> = [];
+  const stripThick = Math.max(5.5, halfThick * 2);
+
+  if (wTop.intact) {
+    for (const iv of getTrapWallRemainingIntervals(wTop.gaps)) {
+      const x0 = box.rect.x + iv.u0 * box.rect.width - (iv.u0 <= 0.02 ? halfThick : 0);
+      const x1 = box.rect.x + iv.u1 * box.rect.width + (iv.u1 >= 0.98 ? halfThick : 0);
+      if (x1 - x0 > 2) {
+        wallRects.push({
+          side: 'top',
+          x: x0,
+          y: extTop,
+          width: x1 - x0,
+          height: stripThick,
+          risingVelocityY: 0,
+        });
+      }
+    }
+  }
+  if (wBottom.intact) {
+    for (const iv of getTrapWallRemainingIntervals(wBottom.gaps)) {
+      const x0 = box.rect.x + iv.u0 * box.rect.width - (iv.u0 <= 0.02 ? halfThick : 0);
+      const x1 = box.rect.x + iv.u1 * box.rect.width + (iv.u1 >= 0.98 ? halfThick : 0);
+      if (x1 - x0 > 2) {
+        wallRects.push({
+          side: 'bottom',
+          x: x0,
+          y: extBottom - stripThick,
+          width: x1 - x0,
+          height: stripThick,
+          risingVelocityY: 0,
+        });
+      }
+    }
+  }
+  if (wLeft.intact) {
+    for (const iv of getTrapWallRemainingIntervals(wLeft.gaps)) {
+      const y0 = box.rect.y + iv.u0 * box.rect.height - (iv.u0 <= 0.02 ? halfThick : 0);
+      const y1 = box.rect.y + iv.u1 * box.rect.height + (iv.u1 >= 0.98 ? halfThick : 0);
+      if (y1 - y0 > 2) {
+        wallRects.push({
+          side: 'left',
+          x: extLeft,
+          y: y0,
+          width: stripThick,
+          height: y1 - y0,
+          risingVelocityY: 0,
+        });
+      }
+    }
+  }
+  if (wRight.intact) {
+    for (const iv of getTrapWallRemainingIntervals(wRight.gaps)) {
+      const y0 = box.rect.y + iv.u0 * box.rect.height - (iv.u0 <= 0.02 ? halfThick : 0);
+      const y1 = box.rect.y + iv.u1 * box.rect.height + (iv.u1 >= 0.98 ? halfThick : 0);
+      if (y1 - y0 > 2) {
+        wallRects.push({
+          side: 'right',
+          x: extRight - stripThick,
+          y: y0,
+          width: stripThick,
+          height: y1 - y0,
+          risingVelocityY: 0,
+        });
+      }
+    }
+  }
+
+  return { extLeft, extTop, extRight, extBottom, fullRect: null, wallRects };
 }
 
 export function stepStickmanPhysics(
@@ -1860,6 +2213,94 @@ export function stepStickmanPhysics(
     return events;
   }
 
+  // If trapped inside Paint Studio while Paint is closed/minimized, keep stickman suspended cleanly inside Paint
+  const paintAppPre = world.apps.find((a) => a.id === 'paint');
+  const suspendedPaintTrap =
+    paintAppPre &&
+    (paintAppPre.status === 'closed' || paintAppPre.status === 'minimized') &&
+    (world.savedPaintTraps ?? []).find((t) => t.targetStickmanId === stickman.id);
+  if (suspendedPaintTrap && paintAppPre) {
+    const tr = paintAppPre.taskbarRect;
+    const cx = tr.x + tr.width * 0.5;
+    const cy = tr.y + tr.height * 0.5;
+    const ptsSusp = stickman.points;
+    const dxS = cx - ptsSusp.pelvis.x;
+    const dyS = cy - ptsSusp.pelvis.y;
+    for (const k of Object.keys(ptsSusp) as StickPointKey[]) {
+      ptsSusp[k].x += dxS;
+      ptsSusp[k].y += dyS;
+      ptsSusp[k].prevX = ptsSusp[k].x;
+      ptsSusp[k].prevY = ptsSusp[k].y;
+    }
+    stickman.grounded = false;
+    stickman.cursorGrabbed = false;
+    stickman.wallClingSide = 0;
+    stickman.hangState = null;
+    stickman.standingSurface = null;
+    stickman.insideWindowId = null;
+    return events;
+  }
+
+  // Apply downward/resize window shifts or reopen restoration to a Paint-trapped stickman before integration
+  const pendingTrapBox = (world.paintTrapBoxes ?? []).find(
+    (b) => b.active && !b.isDrawing && b.targetStickmanId === stickman.id
+  );
+  if (pendingTrapBox) {
+    const ptsTrap = stickman.points;
+    if (pendingTrapBox.pendingRestoreStickman) {
+      const tr = pendingTrapBox.rect;
+      const targetPelvisX = tr.x + tr.width * 0.5;
+      const targetPelvisY = tr.y + tr.height - Math.max(24, Math.min(38, tr.height * 0.36));
+      const dxR = targetPelvisX - ptsTrap.pelvis.x;
+      const dyR = targetPelvisY - ptsTrap.pelvis.y;
+      for (const k of Object.keys(ptsTrap) as StickPointKey[]) {
+        ptsTrap[k].x += dxR;
+        ptsTrap[k].y += dyR;
+        ptsTrap[k].prevX = ptsTrap[k].x;
+        ptsTrap[k].prevY = ptsTrap[k].y;
+      }
+      stickman.insideWindowId = pendingTrapBox.insideWindowId ?? 'paint';
+      stickman.grounded = false;
+      stickman.hangState = null;
+      stickman.wallClingSide = 0;
+      stickman.wallClingTimer = 0;
+      stickman.standingSurface = null;
+      pendingTrapBox.pendingRestoreStickman = false;
+      pendingTrapBox.pendingShiftX = 0;
+      pendingTrapBox.pendingShiftY = 0;
+    } else if (
+      Math.abs(pendingTrapBox.pendingShiftX ?? 0) > 0.001 ||
+      Math.abs(pendingTrapBox.pendingShiftY ?? 0) > 0.001
+    ) {
+      const sx = pendingTrapBox.pendingShiftX ?? 0;
+      const sy = pendingTrapBox.pendingShiftY ?? 0;
+      for (const k of Object.keys(ptsTrap) as StickPointKey[]) {
+        ptsTrap[k].x += sx;
+        ptsTrap[k].y += sy;
+        ptsTrap[k].prevX += sx;
+        ptsTrap[k].prevY += sy;
+      }
+      const tr = pendingTrapBox.rect;
+      const margin = Math.max(6, pendingTrapBox.wallThickness * 0.45 + 3.5);
+      const minPx = tr.x + margin;
+      const maxPx = Math.max(minPx + 2, tr.x + tr.width - margin);
+      const minPy = tr.y + margin;
+      const maxPy = Math.max(minPy + 2, tr.y + tr.height - margin);
+      if (ptsTrap.pelvis.x < minPx || ptsTrap.pelvis.x > maxPx || ptsTrap.pelvis.y < minPy || ptsTrap.pelvis.y > maxPy) {
+        const cx = clamp(ptsTrap.pelvis.x, minPx, maxPx) - ptsTrap.pelvis.x;
+        const cy = clamp(ptsTrap.pelvis.y, minPy, maxPy) - ptsTrap.pelvis.y;
+        for (const k of Object.keys(ptsTrap) as StickPointKey[]) {
+          ptsTrap[k].x += cx;
+          ptsTrap[k].y += cy;
+          ptsTrap[k].prevX += cx;
+          ptsTrap[k].prevY += cy;
+        }
+      }
+      pendingTrapBox.pendingShiftX = 0;
+      pendingTrapBox.pendingShiftY = 0;
+    }
+  }
+
   const downJustPressed = Boolean(input.downPressed) || (input.down && !stickman.prevDownHeld);
   stickman.prevDownHeld = input.down;
   const rawHorizDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
@@ -1871,7 +2312,16 @@ export function stepStickmanPhysics(
     (world.paintTrapBoxes ?? []).find(
       (b) => b.active && !b.isDrawing && b.targetStickmanId === stickman.id
     ) ?? null;
-  const trapBottomBlockedPre = Boolean(activeTrapBoxPre && activeTrapBoxPre.walls.bottom.intact);
+  const trapBottomBlockedPre = Boolean(
+    activeTrapBoxPre &&
+      activeTrapBoxPre.walls.bottom.intact &&
+      !isPointInTrapWallGap(
+        stickman.points.pelvis.x,
+        activeTrapBoxPre.rect.x,
+        activeTrapBoxPre.rect.width,
+        activeTrapBoxPre.walls.bottom
+      )
+  );
   const onTaskbarFloorNow =
     stickman.grounded &&
     !stickman.standingSurface &&
@@ -2089,9 +2539,22 @@ export function stepStickmanPhysics(
       activeTrapBox.walls.left.intact &&
       activeTrapBox.walls.right.intact &&
       activeTrapBox.walls.top.intact &&
-      activeTrapBox.walls.bottom.intact
+      activeTrapBox.walls.bottom.intact &&
+      !hasPassableTrapWallGap(activeTrapBox.walls.left) &&
+      !hasPassableTrapWallGap(activeTrapBox.walls.right) &&
+      !hasPassableTrapWallGap(activeTrapBox.walls.top) &&
+      !hasPassableTrapWallGap(activeTrapBox.walls.bottom)
   );
-  const trapTopBlocked = Boolean(activeTrapBox && activeTrapBox.walls.top.intact);
+  const trapTopBlocked = Boolean(
+    activeTrapBox &&
+      activeTrapBox.walls.top.intact &&
+      !isPointInTrapWallGap(
+        stickman.points.pelvis.x,
+        activeTrapBox.rect.x,
+        activeTrapBox.rect.width,
+        activeTrapBox.walls.top
+      )
+  );
   if (activeCage || trapAllWallsIntact) {
     stickman.hangState = null;
     stickman.hangPullUpTimer = 0;
@@ -6392,9 +6855,31 @@ export function stepStickmanPhysics(
       !stickman.cursorGrabbed;
     const floorFriction = isIdleGrounded ? 0.04 : wasGrounded ? 0.996 : 0.78;
     const shortcutSurfaces = getBrowserShortcutSurfaces(world);
+    const externalTrapBoxes = (world.paintTrapBoxes ?? []).filter(
+      (b) => b.active && !b.isDrawing && b.targetStickmanId !== stickman.id
+    );
+    const otherActiveTrapBox = otherStickman
+      ? (world.paintTrapBoxes ?? []).find(
+          (b) => b.active && !b.isDrawing && b.targetStickmanId === otherStickman.id
+        ) ?? null
+      : null;
+    const separatedByClosedTrapBox = Boolean(
+      otherStickman &&
+        ((activeTrapBox &&
+          !hasPassableTrapWallGap(activeTrapBox.walls.left) &&
+          !hasPassableTrapWallGap(activeTrapBox.walls.right) &&
+          !hasPassableTrapWallGap(activeTrapBox.walls.top) &&
+          !hasPassableTrapWallGap(activeTrapBox.walls.bottom)) ||
+          (otherActiveTrapBox &&
+            !hasPassableTrapWallGap(otherActiveTrapBox.walls.left) &&
+            !hasPassableTrapWallGap(otherActiveTrapBox.walls.right) &&
+            !hasPassableTrapWallGap(otherActiveTrapBox.walls.top) &&
+            !hasPassableTrapWallGap(otherActiveTrapBox.walls.bottom)))
+    );
+
     for (let iter = 0; iter < CONSTRAINT_ITERS; iter++) {
       solveConstraints(stickman, iter % 2 === 1, allowLimbUncross);
-      if (otherStickman) {
+      if (otherStickman && !separatedByClosedTrapBox) {
         resolveStickmanVsStickman(stickman, otherStickman);
       }
       const iterCol = solveStickmanCollisions(
@@ -6403,7 +6888,7 @@ export function stepStickmanPhysics(
         world.height,
         solidRects,
         floorFriction,
-        { moveDir, shortcutSurfaces }
+        { moveDir, shortcutSurfaces, externalTrapBoxes }
       );
       if (iterCol.grounded) {
         lastCollision.grounded = true;
@@ -6429,6 +6914,12 @@ export function stepStickmanPhysics(
       if (iterCol.touchingLeftWall) {
         lastCollision.touchingLeftWall = true;
         lastCollision.leftWallX = iterCol.leftWallX;
+        if (iterCol.leftWallTopY > 0) {
+          lastCollision.leftWallTopY = iterCol.leftWallTopY;
+        }
+        if (iterCol.leftWallIsBox) {
+          lastCollision.leftWallIsBox = true;
+        }
         if (iterCol.hitLeftAppId) {
           lastCollision.hitLeftAppId = iterCol.hitLeftAppId;
           lastCollision.hitLeftEdgeX = iterCol.hitLeftEdgeX;
@@ -6438,6 +6929,12 @@ export function stepStickmanPhysics(
       if (iterCol.touchingRightWall) {
         lastCollision.touchingRightWall = true;
         lastCollision.rightWallX = iterCol.rightWallX;
+        if (iterCol.rightWallTopY > 0) {
+          lastCollision.rightWallTopY = iterCol.rightWallTopY;
+        }
+        if (iterCol.rightWallIsBox) {
+          lastCollision.rightWallIsBox = true;
+        }
         if (iterCol.hitRightAppId) {
           lastCollision.hitRightAppId = iterCol.hitRightAppId;
           lastCollision.hitRightEdgeX = iterCol.hitRightEdgeX;
@@ -6486,15 +6983,18 @@ export function stepStickmanPhysics(
         const boxMinY = tr.y + wallMargin;
         const boxFloorY = Math.min(world.height - TASKBAR_HEIGHT, tr.y + tr.height);
         const boxMaxY = Math.max(boxMinY + 4, boxFloorY - wallMargin);
-        const allIntact =
-          tw.left.intact && tw.right.intact && tw.top.intact && tw.bottom.intact;
+        const leftOpen = hasPassableTrapWallGap(tw.left);
+        const rightOpen = hasPassableTrapWallGap(tw.right);
+        const topOpen = hasPassableTrapWallGap(tw.top);
+        const bottomOpen = hasPassableTrapWallGap(tw.bottom);
+        const allIntact = !leftOpen && !rightOpen && !topOpen && !bottomOpen;
         const px = pts.pelvis.x;
         const py = pts.pelvis.y;
         if (
-          (!tw.left.intact && px < tr.x - 8) ||
-          (!tw.right.intact && px > tr.x + tr.width + 8) ||
-          (!tw.top.intact && py < tr.y - 10) ||
-          (!tw.bottom.intact && py > tr.y + tr.height + 12) ||
+          (leftOpen && px < tr.x - 8) ||
+          (rightOpen && px > tr.x + tr.width + 8) ||
+          (topOpen && py < tr.y - 10) ||
+          (bottomOpen && py > tr.y + tr.height + 12) ||
           (!tw.left.intact && !tw.right.intact && !tw.top.intact && !tw.bottom.intact)
         ) {
           activeTrapBox.active = false;
@@ -6504,17 +7004,37 @@ export function stepStickmanPhysics(
             const pt = pts[k];
             const insideVert = allIntact || (pt.y >= tr.y - 4 && pt.y <= tr.y + tr.height + 4);
             const insideHoriz = allIntact || (pt.x >= tr.x - 4 && pt.x <= tr.x + tr.width + 4);
-            if (tw.left.intact && insideVert && pt.x < boxMinX) {
+            if (
+              tw.left.intact &&
+              insideVert &&
+              pt.x < boxMinX &&
+              !isPointInTrapWallGap(pt.y, tr.y, tr.height, tw.left)
+            ) {
               pt.x = boxMinX;
               if (pt.prevX < boxMinX) pt.prevX = boxMinX;
-            } else if (tw.right.intact && insideVert && pt.x > boxMaxX) {
+            } else if (
+              tw.right.intact &&
+              insideVert &&
+              pt.x > boxMaxX &&
+              !isPointInTrapWallGap(pt.y, tr.y, tr.height, tw.right)
+            ) {
               pt.x = boxMaxX;
               if (pt.prevX > boxMaxX) pt.prevX = boxMaxX;
             }
-            if (tw.top.intact && insideHoriz && pt.y < boxMinY) {
+            if (
+              tw.top.intact &&
+              insideHoriz &&
+              pt.y < boxMinY &&
+              !isPointInTrapWallGap(pt.x, tr.x, tr.width, tw.top)
+            ) {
               pt.y = boxMinY;
               if (pt.prevY < boxMinY) pt.prevY = boxMinY;
-            } else if (tw.bottom.intact && insideHoriz && pt.y > boxMaxY) {
+            } else if (
+              tw.bottom.intact &&
+              insideHoriz &&
+              pt.y > boxMaxY &&
+              !isPointInTrapWallGap(pt.x, tr.x, tr.width, tw.bottom)
+            ) {
               pt.y = boxMaxY;
               if (pt.prevY > boxMaxY) pt.prevY = boxMaxY;
             }
@@ -6524,6 +7044,7 @@ export function stepStickmanPhysics(
           if (
             tw.bottom.intact &&
             footInsideHoriz &&
+            !isPointInTrapWallGap(pts.pelvis.x, tr.x, tr.width, tw.bottom) &&
             (pts.lFoot.y >= boxMaxY - 1.5 || pts.rFoot.y >= boxMaxY - 1.5)
           ) {
             lastCollision.grounded = true;
@@ -6975,6 +7496,12 @@ export function stepStickmanPhysics(
         pts[k].prevY = pts[k].y;
       }
     } else {
+      const externalTrapBoxes = (world.paintTrapBoxes ?? []).filter(
+        (b) => b.active && !b.isDrawing && b.targetStickmanId !== stickman.id
+      );
+      const minStartClingClearance =
+        (lastCollision.leftWallIsBox || lastCollision.rightWallIsBox) ? 54 : 58;
+      const minKeepClingClearance = externalTrapBoxes.length > 0 ? 44 : 48;
       const canStartCling =
         !activeCage &&
         !activeTrapBox &&
@@ -6983,7 +7510,7 @@ export function stepStickmanPhysics(
         !stickman.dropToTaskbar &&
         (!stickman.backflipActive ||
           ((stickman.backflipProgress ?? 0) >= 0.38 && postAirVy >= -320)) &&
-        pelvisFloorClearance > 58;
+        pelvisFloorClearance > minStartClingClearance;
       const blockLeft =
         (stickman.wallRegrabCooldown > 0 && stickman.lastWallClingSide === -1) ||
         (stickman.wallJumpLockTimer > 0 && stickman.lastWallClingSide === -1) ||
@@ -7012,7 +7539,7 @@ export function stepStickmanPhysics(
         stickman.wallTopY =
           lastCollision.leftWallTopY > 0
             ? lastCollision.leftWallTopY
-            : getWallTopYBeside(solidRects, -1, stickman.wallEdgeX, pts.pelvis.y);
+            : getWallTopYBeside(solidRects, -1, stickman.wallEdgeX, pts.pelvis.y, externalTrapBoxes);
       } else if (canStartCling && !blockRight && lastCollision.touchingRightWall && moveDir === 1) {
         const isFreshGrab = stickman.wallClingSide !== 1;
         if (isFreshGrab) {
@@ -7031,18 +7558,26 @@ export function stepStickmanPhysics(
         stickman.wallTopY =
           lastCollision.rightWallTopY > 0
             ? lastCollision.rightWallTopY
-            : getWallTopYBeside(solidRects, 1, stickman.wallEdgeX, pts.pelvis.y);
+            : getWallTopYBeside(solidRects, 1, stickman.wallEdgeX, pts.pelvis.y, externalTrapBoxes);
       } else if (
         stickman.wallClingSide !== 0 &&
         (stickman.wallClingTimer > 0.001 || stickman.wallClingHitchTimer > 0) &&
-        pelvisFloorClearance > 48 &&
-        hasWallStillBeside(stickman, world, solidRects, stickman.wallClingSide, stickman.wallEdgeX)
+        pelvisFloorClearance > minKeepClingClearance &&
+        hasWallStillBeside(
+          stickman,
+          world,
+          solidRects,
+          stickman.wallClingSide,
+          stickman.wallEdgeX,
+          externalTrapBoxes
+        )
       ) {
         stickman.wallTopY = getWallTopYBeside(
           solidRects,
           stickman.wallClingSide,
           stickman.wallEdgeX,
-          pts.pelvis.y
+          pts.pelvis.y,
+          externalTrapBoxes
         );
       } else {
         stickman.wallClingSide = 0;

@@ -16,6 +16,8 @@ import {
   DesktopWorld,
   DrawnCreatureState,
   NotepadLetterEntity,
+  PaintGapSpan,
+  PaintMeltSpot,
   PaintToolId,
   PaintTrapBoxState,
   Particle,
@@ -3424,6 +3426,27 @@ export function renderSelectionCages(
   ctx.restore();
 }
 
+function getSolidRemainingIntervals(gaps?: PaintGapSpan[]): Array<{ u0: number; u1: number }> {
+  if (!gaps || gaps.length === 0) return [{ u0: 0, u1: 1 }];
+  const sorted = [...gaps]
+    .map((g) => ({ u0: Math.max(0, Math.min(1, g.u0)), u1: Math.max(0, Math.min(1, g.u1)) }))
+    .filter((g) => g.u1 > g.u0 + 0.005)
+    .sort((a, b) => a.u0 - b.u0);
+  if (sorted.length === 0) return [{ u0: 0, u1: 1 }];
+  const out: Array<{ u0: number; u1: number }> = [];
+  let cursor = 0;
+  for (const g of sorted) {
+    if (g.u0 > cursor + 0.015) {
+      out.push({ u0: cursor, u1: g.u0 });
+    }
+    cursor = Math.max(cursor, g.u1);
+  }
+  if (1 - cursor > 0.015) {
+    out.push({ u0: cursor, u1: 1 });
+  }
+  return out;
+}
+
 export function renderPaintTrapBoxes(
   ctx: CanvasRenderingContext2D,
   world: DesktopWorld,
@@ -3445,13 +3468,43 @@ export function renderPaintTrapBoxes(
 
     const wallKeys: Array<'top' | 'right' | 'bottom' | 'left'> = ['top', 'right', 'bottom', 'left'];
     const intactCount = wallKeys.reduce((acc, k) => acc + (box.walls[k].intact ? 1 : 0), 0);
-    const maxMelt = wallKeys.reduce(
-      (m, k) => (box.walls[k].intact ? Math.max(m, box.walls[k].melt) : m),
-      0
-    );
+    const maxMelt = wallKeys.reduce((m, k) => {
+      const w = box.walls[k];
+      const spotMax = (w.meltSpots ?? []).reduce((sm, sp) => Math.max(sm, sp.depth), 0);
+      return w.intact ? Math.max(m, w.melt, spotMax) : m;
+    }, 0);
+    const hasAnyGaps = wallKeys.some((k) => (box.walls[k].gaps?.length ?? 0) > 0);
+    const hasAnySpots = wallKeys.some((k) => (box.walls[k].meltSpots?.length ?? 0) > 0);
 
     const baseThick = Math.max(2.5, box.wallThickness);
-    const isUnifiedCleanBox = intactCount === 4 && maxMelt < 0.08 && !box.isDrawing;
+    const isUnifiedCleanBox =
+      intactCount === 4 && maxMelt < 0.08 && !hasAnyGaps && !hasAnySpots && !box.isDrawing;
+
+    const drawCornerHandles = () => {
+      if (!box.cornerHandlesVisible || box.tightened || box.isDrawing) return;
+      const hs = 6;
+      const half = hs * 0.5;
+      const corners: Array<{
+        key: 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight';
+        x: number;
+        y: number;
+      }> = [
+        { key: 'topLeft', x: cx, y: cy },
+        { key: 'topRight', x: cx + r.width, y: cy },
+        { key: 'bottomLeft', x: cx, y: cy + r.height },
+        { key: 'bottomRight', x: cx + r.width, y: cy + r.height },
+      ];
+      ctx.save();
+      for (const c of corners) {
+        const isGrabbedCorner = box.tightenCorner === c.key;
+        ctx.fillStyle = isGrabbedCorner ? '#DBEAFE' : '#FFFFFF';
+        ctx.strokeStyle = isGrabbedCorner ? '#2563EB' : '#1E293B';
+        ctx.lineWidth = isGrabbedCorner ? 1.5 : 1.15;
+        ctx.fillRect(c.x - half, c.y - half, hs, hs);
+        ctx.strokeRect(c.x - half, c.y - half, hs, hs);
+      }
+      ctx.restore();
+    };
 
     if (isUnifiedCleanBox) {
       // Plain, clean, uniform solid Paint box walls (no bevel, gloss, fill, cracks, or flash)
@@ -3462,10 +3515,11 @@ export function renderPaintTrapBoxes(
       ctx.lineWidth = baseThick;
       ctx.strokeRect(cx, cy, r.width, r.height);
       ctx.restore();
+      drawCornerHandles();
       continue;
     }
 
-    // Partial, actively drawing, or melting box: trace contiguous intact un-melted wall chains cleanly
+    // Partial, actively drawing, or locally melting/erased box
     const wallsSpec: Array<{
       key: 'top' | 'right' | 'bottom' | 'left';
       ax: number;
@@ -3483,7 +3537,13 @@ export function renderPaintTrapBoxes(
 
     const solidMask = wallsSpec.map((sp) => {
       const w = box.walls[sp.key];
-      return Boolean(w && w.intact && w.melt <= 0.08);
+      return Boolean(
+        w &&
+          w.intact &&
+          w.melt <= 0.08 &&
+          (w.gaps?.length ?? 0) === 0 &&
+          (w.meltSpots?.length ?? 0) === 0
+      );
     });
 
     if (solidMask.some(Boolean)) {
@@ -3525,41 +3585,90 @@ export function renderPaintTrapBoxes(
       ctx.restore();
     }
 
-    // Individually render any actively melting walls (water drip only)
+    // Render locally melting or partially erased walls (only contacted regions melt/open!)
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     for (let idx = 0; idx < wallsSpec.length; idx++) {
       if (solidMask[idx]) continue;
       const spec = wallsSpec[idx];
       const w = box.walls[spec.key];
-      if (!w || !w.intact) continue;
-      const melt = Math.max(0, Math.min(1, w.melt));
-      const wThick = baseThick * (1 - melt * 0.32);
-      const wallCol = melt > 0.45 ? '#0284C7' : box.color;
-      const midX = (spec.ax + spec.bx) * 0.5 + spec.nx * melt * 5.5;
-      const midY = (spec.ay + spec.by) * 0.5 + (spec.ny * 0.35 + 0.85) * melt * 6.5;
+      if (!w) continue;
+      const hasPartialGaps = Boolean(w.gaps && w.gaps.length > 0);
+      if (!w.intact && !hasPartialGaps) continue;
+      if (w.erased && !hasPartialGaps) continue;
 
-      ctx.save();
-      ctx.globalAlpha = Math.max(0.42, 1 - melt * 0.45);
-      ctx.strokeStyle = wallCol;
-      ctx.lineWidth = wThick;
-      ctx.beginPath();
-      ctx.moveTo(spec.ax, spec.ay);
-      if (melt > 0.08) {
-        ctx.quadraticCurveTo(midX, midY, spec.bx, spec.by);
-      } else {
-        ctx.lineTo(spec.bx, spec.by);
+      const intervals = getSolidRemainingIntervals(w.gaps);
+      const spots: PaintMeltSpot[] = w.meltSpots ?? [];
+      const fallbackMelt = spots.length === 0 ? Math.max(0, Math.min(1, w.melt)) : 0;
+
+      for (const iv of intervals) {
+        const p0x = spec.ax + (spec.bx - spec.ax) * iv.u0;
+        const p0y = spec.ay + (spec.by - spec.ay) * iv.u0;
+        const p1x = spec.ax + (spec.bx - spec.ax) * iv.u1;
+        const p1y = spec.ay + (spec.by - spec.ay) * iv.u1;
+
+        ctx.save();
+        if (fallbackMelt > 0.08) {
+          const wThick = baseThick * (1 - fallbackMelt * 0.32);
+          const wallCol = fallbackMelt > 0.45 ? '#0284C7' : box.color;
+          const midX = (p0x + p1x) * 0.5 + spec.nx * fallbackMelt * 5.5;
+          const midY = (p0y + p1y) * 0.5 + (spec.ny * 0.35 + 0.85) * fallbackMelt * 6.5;
+          ctx.globalAlpha = Math.max(0.42, 1 - fallbackMelt * 0.45);
+          ctx.strokeStyle = wallCol;
+          ctx.lineWidth = wThick;
+          ctx.beginPath();
+          ctx.moveTo(p0x, p0y);
+          ctx.quadraticCurveTo(midX, midY, p1x, p1y);
+          ctx.stroke();
+          if (fallbackMelt > 0.15) {
+            ctx.fillStyle = '#38BDF8';
+            ctx.beginPath();
+            ctx.arc(midX, midY + 2, 2.1 + fallbackMelt * 1.4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else {
+          // Crisp untouched interval in original Paint color
+          ctx.strokeStyle = box.color;
+          ctx.lineWidth = baseThick;
+          ctx.lineCap = hasPartialGaps ? 'butt' : 'square';
+          ctx.beginPath();
+          ctx.moveTo(p0x, p0y);
+          ctx.lineTo(p1x, p1y);
+          ctx.stroke();
+        }
+        ctx.restore();
       }
-      ctx.stroke();
 
-      if (melt > 0.15) {
+      // Draw localized dynamic melt droplets/sag ONLY at contacted meltSpots
+      for (const spot of spots) {
+        const d = Math.max(0, Math.min(1.2, spot.depth));
+        if (d <= 0.05) continue;
+        const sx = spec.ax + (spec.bx - spec.ax) * spot.u;
+        const sy = spec.ay + (spec.by - spec.ay) * spot.u;
+        const sagY = Math.min(8, d * 6.5);
+        ctx.save();
+        ctx.fillStyle = d > 0.42 ? '#0284C7' : box.color;
+        ctx.globalAlpha = Math.max(0.45, 0.92 - d * 0.35);
+        ctx.beginPath();
+        ctx.ellipse(
+          sx + spec.nx * d * 2.5,
+          sy + sagY * 0.45,
+          Math.max(2.2, baseThick * (0.65 - d * 0.15)),
+          Math.max(2.4, baseThick * 0.65 + sagY * 0.5),
+          0,
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
+
         ctx.fillStyle = '#38BDF8';
         ctx.beginPath();
-        ctx.arc(midX, midY + 2, 2.1 + melt * 1.4, 0, Math.PI * 2);
+        ctx.arc(sx, sy + sagY + 1.5, 1.8 + Math.min(1, d) * 1.3, 0, Math.PI * 2);
         ctx.fill();
+        ctx.restore();
       }
-      ctx.restore();
     }
+    drawCornerHandles();
   }
   ctx.restore();
 }
@@ -3659,9 +3768,20 @@ function drawFedoraHat(
 export function renderStickman(
   ctx: CanvasRenderingContext2D,
   stickman: Stickman,
-  _time: number
+  _time: number,
+  world?: DesktopWorld
 ): void {
   if (stickman.eliminated) return;
+  if (world) {
+    const paintApp = world.apps.find((a) => a.id === 'paint');
+    if (
+      paintApp &&
+      (paintApp.status === 'closed' || paintApp.status === 'minimized') &&
+      (world.savedPaintTraps ?? []).some((t) => t.targetStickmanId === stickman.id)
+    ) {
+      return;
+    }
+  }
 
   const p = stickman.points;
   const baseColor = stickman.visualProfile?.color ?? stickman.color;
@@ -4084,6 +4204,16 @@ export function renderStickman(
     } else if (stickman.backflipActive && stickman.backflipAngle != null) {
       toolAngle += stickman.backflipAngle;
     }
+    const carriedDropper =
+      stickman.carriedPaintToolId === 'eyedropper'
+        ? world?.paintTools?.find((t) => t.id === 'eyedropper')
+        : undefined;
+    const carriedWaterRatio = carriedDropper
+      ? Math.max(
+          0,
+          Math.min(1, (carriedDropper.waterLevel ?? 100) / Math.max(1, carriedDropper.maxWaterLevel ?? 100))
+        )
+      : undefined;
     drawPaintToolVector(
       ctx,
       stickman.carriedPaintToolId,
@@ -4092,7 +4222,8 @@ export function renderStickman(
       toolAngle,
       1.08,
       false,
-      isUsingTool
+      isUsingTool,
+      carriedWaterRatio
     );
 
     if (stickman.paintToolThrowAiming) {
@@ -4302,7 +4433,21 @@ export function renderDrawnCreatures(
       }
     }
 
-    // All completed permanent strokes (honoring partial water-melt tint/sag & erased parts)
+    // Subtle skid streaks behind sliding drawn entities missing/melted legs
+    if (isActive && creature.isSliding && creature.grounded && core) {
+      const fDir = creature.facing >= 0 ? 1 : -1;
+      const skidY = core.y + (creature.kind === 'inkHound' ? 16 : isColossus ? 34 : 24);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.34)';
+      ctx.lineWidth = isColossus ? 4.2 : 2.6;
+      ctx.beginPath();
+      ctx.moveTo(core.x - fDir * 6, skidY);
+      ctx.lineTo(core.x - fDir * (22 + Math.min(18, (creature.skidTimer ?? 0) * 28)), skidY);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // All completed permanent strokes (honoring contact-accurate gaps & localized water-melt spots)
     for (const seg of creature.drawnSegments) {
       const pA = creature.points[seg.a];
       const pB = creature.points[seg.b];
@@ -4324,7 +4469,12 @@ export function renderDrawnCreatures(
           by -= (dy / dist) * headR;
         }
       }
-      const melt = Math.max(0, Math.min(1, creature.segmentMelt?.[segKey(seg.a, seg.b)] ?? 0));
+      const key = segKey(seg.a, seg.b);
+      const localSpots = creature.segmentMeltSpots?.[key] ?? [];
+      const gaps = creature.segmentGaps?.[key];
+      const intervals = getSolidRemainingIntervals(gaps);
+      const rawMelt = Math.max(0, Math.min(1, creature.segmentMelt?.[key] ?? 0));
+      const fallbackMelt = localSpots.length === 0 ? rawMelt : 0;
       const isSwordSeg = isSwordsman && (seg.a === 12 || seg.b === 12);
       const isClubSeg = isColossus && (seg.a === 12 || seg.b === 12);
       const isHornSeg = isColossus && (seg.a === 13 || seg.b === 13 || seg.a === 14 || seg.b === 14);
@@ -4339,78 +4489,104 @@ export function renderDrawnCreatures(
             ? '#FCA5A5'
             : '#312E81'
           : col;
-      const strokeCol = melt > 0.52 ? '#0284C7' : melt > 0.12 ? '#1E3A5F' : baseStroke;
+      const baseWidth = isClubSeg
+        ? 7.2
+        : isSwordSeg
+          ? 4.4
+          : isHornSeg
+            ? 6.4
+            : isColossus
+              ? 8.8
+              : isSwordsman
+                ? 4.8
+                : 4.0;
 
-      ctx.save();
-      if (melt > 0.02) {
-        ctx.globalAlpha *= Math.max(0.42, 1 - melt * 0.45);
-      }
-      ctx.strokeStyle = strokeCol;
-      ctx.lineWidth =
-        (isClubSeg
-          ? 7.2
-          : isSwordSeg
-            ? 4.4
-            : isHornSeg
-              ? 6.4
-              : isColossus
-                ? 8.8
-                : isSwordsman
-                  ? 4.8
-                  : 4.0) *
-        (1 - melt * 0.28);
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      if (melt > 0.08) {
-        const midX = (ax + bx) * 0.5;
-        const midY = (ay + by) * 0.5 + melt * 7.5;
-        ctx.quadraticCurveTo(midX, midY, bx, by);
-      } else if (isHornSeg) {
-        const ctrlX = ax + (bx - ax) * 0.35 + (bx >= ax ? 5 : -5);
-        const ctrlY = Math.min(ay, by) + 4;
-        ctx.quadraticCurveTo(ctrlX, ctrlY, bx, by);
-      } else {
-        ctx.lineTo(bx, by);
-      }
-      ctx.stroke();
+      for (const iv of intervals) {
+        const sax = ax + (bx - ax) * iv.u0;
+        const say = ay + (by - ay) * iv.u0;
+        const sbx = ax + (bx - ax) * iv.u1;
+        const sby = ay + (by - ay) * iv.u1;
+        const strokeCol =
+          fallbackMelt > 0.52 ? '#0284C7' : fallbackMelt > 0.12 ? '#1E3A5F' : baseStroke;
 
-      if (isHornSeg && melt < 0.7) {
-        // Tapered bright horn edge crest
-        ctx.strokeStyle = creature.hitFlash > 0.2 ? '#FEF08A' : '#DDD6FE';
-        ctx.lineWidth = 2.0;
+        ctx.save();
+        if (fallbackMelt > 0.02) {
+          ctx.globalAlpha *= Math.max(0.42, 1 - fallbackMelt * 0.45);
+        }
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = baseWidth * (1 - fallbackMelt * 0.28);
         ctx.beginPath();
-        const ctrlX = ax + (bx - ax) * 0.35 + (bx >= ax ? 5 : -5);
-        const ctrlY = Math.min(ay, by) + 4;
-        ctx.moveTo(ax, ay);
-        ctx.quadraticCurveTo(ctrlX, ctrlY, bx, by);
+        ctx.moveTo(sax, say);
+        if (fallbackMelt > 0.08) {
+          const midX = (sax + sbx) * 0.5;
+          const midY = (say + sby) * 0.5 + fallbackMelt * 7.5;
+          ctx.quadraticCurveTo(midX, midY, sbx, sby);
+        } else if (isHornSeg && iv.u0 <= 0.05 && iv.u1 >= 0.95) {
+          const ctrlX = sax + (sbx - sax) * 0.35 + (sbx >= sax ? 5 : -5);
+          const ctrlY = Math.min(say, sby) + 4;
+          ctx.quadraticCurveTo(ctrlX, ctrlY, sbx, sby);
+        } else {
+          ctx.lineTo(sbx, sby);
+        }
         ctx.stroke();
+
+        if (isHornSeg && fallbackMelt < 0.7 && iv.u0 <= 0.05 && iv.u1 >= 0.95) {
+          ctx.strokeStyle = creature.hitFlash > 0.2 ? '#FEF08A' : '#DDD6FE';
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          const ctrlX = sax + (sbx - sax) * 0.35 + (sbx >= sax ? 5 : -5);
+          const ctrlY = Math.min(say, sby) + 4;
+          ctx.moveTo(sax, say);
+          ctx.quadraticCurveTo(ctrlX, ctrlY, sbx, sby);
+          ctx.stroke();
+        }
+
+        if (fallbackMelt > 0.15) {
+          ctx.fillStyle = '#38BDF8';
+          ctx.beginPath();
+          ctx.arc((sax + sbx) * 0.5, (say + sby) * 0.5 + fallbackMelt * 5.2, 1.8 + fallbackMelt * 1.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
       }
 
-      if (melt > 0.15) {
+      // Render localized dynamic water-melt spots right at contacted u positions
+      for (const spot of localSpots) {
+        const d = Math.max(0, Math.min(1.2, spot.depth));
+        if (d <= 0.05) continue;
+        const mx = ax + (bx - ax) * spot.u;
+        const my = ay + (by - ay) * spot.u;
+        ctx.save();
+        ctx.fillStyle = d > 0.45 ? '#0284C7' : baseStroke;
+        ctx.globalAlpha *= Math.max(0.42, 0.92 - d * 0.35);
+        ctx.beginPath();
+        ctx.ellipse(mx, my + d * 3.5, Math.max(1.8, baseWidth * 0.55), Math.max(2.2, baseWidth * 0.65 + d * 4.0), 0, 0, Math.PI * 2);
+        ctx.fill();
         ctx.fillStyle = '#38BDF8';
         ctx.beginPath();
-        ctx.arc((ax + bx) * 0.5, (ay + by) * 0.5 + melt * 5.2, 1.8 + melt * 1.4, 0, Math.PI * 2);
+        ctx.arc(mx, my + d * 5.5 + 1.4, 1.6 + Math.min(1, d) * 1.2, 0, Math.PI * 2);
         ctx.fill();
+        ctx.restore();
       }
-      ctx.restore();
 
-      if (isSwordSeg && melt < 0.75) {
-        ctx.strokeStyle = melt > 0.2 ? '#7DD3FC' : '#94A3B8';
+      const tipIntact = !gaps || gaps.every((g) => g.u1 < 0.85);
+      if (tipIntact && isSwordSeg && rawMelt < 0.75) {
+        ctx.strokeStyle = rawMelt > 0.2 ? '#7DD3FC' : '#94A3B8';
         ctx.lineWidth = 1.1;
         ctx.beginPath();
         ctx.moveTo(pA.x, pA.y);
         ctx.lineTo(pB.x, pB.y);
         ctx.stroke();
-      } else if (isClubSeg && melt < 0.75) {
+      } else if (tipIntact && isClubSeg && rawMelt < 0.75) {
         const clubHead = seg.b === 12 ? pB : pA;
         const shaftFrom = seg.b === 12 ? pA : pB;
         const maceAngle = Math.atan2(clubHead.y - shaftFrom.y, clubHead.x - shaftFrom.x);
-        const cr = 8.4 * (1 - melt * 0.22);
+        const cr = 8.4 * (1 - rawMelt * 0.22);
         ctx.save();
         ctx.translate(clubHead.x, clubHead.y);
         ctx.rotate(maceAngle);
         ctx.fillStyle = creature.hitFlash > 0.2 ? '#EF4444' : '#1E1B4B';
-        ctx.strokeStyle = melt > 0.2 ? '#7DD3FC' : '#A78BFA';
+        ctx.strokeStyle = rawMelt > 0.2 ? '#7DD3FC' : '#A78BFA';
         ctx.lineWidth = 1.6;
         // Spiked flanged war-mace head
         ctx.beginPath();
@@ -4580,6 +4756,20 @@ export function renderDrawnCreatures(
         ctx.beginPath();
         ctx.arc(head.x + creature.facing * 2.4, hy - 1.2, 1.7, 0, Math.PI * 2);
         ctx.fill();
+      }
+      // Localized melt spots on contacted head edge
+      if (creature.headMeltSpots && creature.headMeltSpots.length > 0) {
+        for (const hSpot of creature.headMeltSpots) {
+          const ang = hSpot.angle;
+          const hr = Math.max(7, head.radius - 1);
+          const hx = head.x + Math.cos(ang) * hr;
+          const hSy = hy + Math.sin(ang) * hr;
+          const d = Math.max(0, Math.min(1, hSpot.depth));
+          ctx.fillStyle = d > 0.45 ? '#0284C7' : '#38BDF8';
+          ctx.beginPath();
+          ctx.arc(hx, hSy + d * 3.5, 1.8 + d * 1.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.restore();
     }
@@ -4796,11 +4986,13 @@ function drawPaintToolVector(
   angle = 0,
   scale = 1,
   highlighted = false,
-  isSpraying = false
+  isSpraying = false,
+  waterRatio?: number
 ): void {
   drawSharedPaintToolIcon(ctx, toolId, x, y, scale, angle, {
     highlighted,
     isSpraying,
+    waterRatio,
   });
 }
 
@@ -4814,7 +5006,11 @@ export function renderPaintTools(
   for (const t of tools) {
     if (t.status !== 'thrown') continue;
     if (filter && !filter(t)) continue;
-    drawPaintToolVector(ctx, t.id, t.x, t.y, t.angle, 1.08, false, false);
+    const waterRatio =
+      t.id === 'eyedropper'
+        ? Math.max(0, Math.min(1, (t.waterLevel ?? 100) / Math.max(1, t.maxWaterLevel ?? 100)))
+        : undefined;
+    drawPaintToolVector(ctx, t.id, t.x, t.y, t.angle, 1.08, false, false, waterRatio);
   }
 }
 
