@@ -10,6 +10,7 @@ import {
   SolidBarrierRect,
   TASKBAR_HEIGHT,
 } from './desktopState';
+import { restorePaintThicknessIfNoActiveReinforcedBox } from './paintEngine';
 import {
   AppId,
   DesktopWorld,
@@ -6497,6 +6498,7 @@ export function stepStickmanPhysics(
           (!tw.left.intact && !tw.right.intact && !tw.top.intact && !tw.bottom.intact)
         ) {
           activeTrapBox.active = false;
+          restorePaintThicknessIfNoActiveReinforcedBox(world, 6);
         } else {
           for (const k of allPointKeys) {
             const pt = pts[k];

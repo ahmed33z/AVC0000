@@ -12,6 +12,7 @@ import {
 import {
   computePaintLayout,
   PAINT_TOOL_ORDER,
+  restorePaintThicknessIfNoActiveReinforcedBox,
 } from './paintEngine';
 import {
   AppId,
@@ -463,12 +464,32 @@ function addCreatureWaterDrip(
   }
 }
 
+function isPointInsideTrapBoxInterior(x: number, y: number, box: PaintTrapBoxState): boolean {
+  const r = box.rect;
+  return x > r.x + 2 && x < r.x + r.width - 2 && y > r.y + 2 && y < r.y + r.height - 2;
+}
+
+function findContainingTrapBoxId(
+  world: DesktopWorld,
+  x: number,
+  y: number
+): number | null {
+  for (const box of world.paintTrapBoxes ?? []) {
+    if (!box.active || box.isDrawing) continue;
+    if (isPointInsideTrapBoxInterior(x, y, box)) {
+      return box.id;
+    }
+  }
+  return null;
+}
+
 function applyWaterDropletImpact(
   droplet: WaterSprayDroplet,
   world: DesktopWorld,
   cursor: CursorEnemyState,
   creatures: DrawnCreatureState[],
-  events: PaintToolStepEvents
+  events: PaintToolStepEvents,
+  actors: Stickman[] = []
 ): boolean {
   const hitPad = droplet.radius + 9;
   const px0 = droplet.prevX ?? droplet.x;
@@ -608,9 +629,25 @@ function applyWaterDropletImpact(
   // Also check PaintTrapBox walls for water spray melting + colored ink drips
   const trapBoxes = world.paintTrapBoxes;
   if (trapBoxes && trapBoxes.length > 0) {
+    const ownerActor = droplet.ownerId
+      ? actors.find((a) => a.id === droplet.ownerId)
+      : undefined;
     for (let bi = trapBoxes.length - 1; bi >= 0; bi--) {
       const box = trapBoxes[bi];
       if (!box.active || box.isDrawing) continue;
+
+      // Reinforced thick boxes CANNOT be melted from inside or by the trapped player themselves
+      if (box.isReinforced) {
+        const isSelfOwner = droplet.ownerId != null && droplet.ownerId === box.targetStickmanId;
+        const firedFromInside = droplet.originInsideTrapBoxId === box.id;
+        const ownerStandingInside =
+          ownerActor != null &&
+          isPointInsideTrapBoxInterior(ownerActor.points.pelvis.x, ownerActor.points.pelvis.y, box);
+        if (isSelfOwner || firedFromInside || ownerStandingInside) {
+          continue;
+        }
+      }
+
       const wallHitPad = droplet.radius + Math.max(7, box.wallThickness * 0.7);
       let bestWall: PaintTrapWallState | null = null;
       let bestSide: 'top' | 'right' | 'bottom' | 'left' | null = null;
@@ -667,6 +704,7 @@ function applyWaterDropletImpact(
           box.walls.left.intact;
         if (!anyIntact) {
           box.active = false;
+          restorePaintThicknessIfNoActiveReinforcedBox(world, 6);
         }
       }
       return true;
@@ -698,7 +736,9 @@ function applyEraserSweepToTrapBoxes(
   bx: number,
   by: number,
   world: DesktopWorld,
-  events: PaintToolStepEvents
+  events: PaintToolStepEvents,
+  actorId?: 'player' | 'red' | 'partner',
+  actorOriginPos?: { x: number; y: number }
 ): void {
   const boxes = world.paintTrapBoxes;
   if (!boxes || boxes.length === 0) return;
@@ -706,6 +746,16 @@ function applyEraserSweepToTrapBoxes(
   for (let bi = boxes.length - 1; bi >= 0; bi--) {
     const box = boxes[bi];
     if (!box.active || box.isDrawing) continue;
+
+    // Reinforced thick boxes can only be erased from outside by an ally, NEVER by the trapped player or from inside
+    if (box.isReinforced) {
+      const isSelf = actorId != null && actorId === box.targetStickmanId;
+      const fromInside =
+        actorOriginPos != null && isPointInsideTrapBoxInterior(actorOriginPos.x, actorOriginPos.y, box);
+      if (isSelf || fromInside) {
+        continue;
+      }
+    }
 
     let bestWall: PaintTrapWallState | null = null;
     let bestDist = Infinity;
@@ -749,6 +799,7 @@ function applyEraserSweepToTrapBoxes(
       box.walls.left.intact;
     if (!anyIntact) {
       box.active = false;
+      restorePaintThicknessIfNoActiveReinforcedBox(world, 6);
     }
   }
 }
@@ -1120,6 +1171,9 @@ export function stepPaintToolPhysics(
           const nozzleX = hand.x + nx * nozzleOffset;
           const nozzleY = hand.y + ny * nozzleOffset;
           const droplets = world.paintWaterDroplets ?? (world.paintWaterDroplets = []);
+          const originTrapId =
+            findContainingTrapBoxId(world, carrier.points.pelvis.x, carrier.points.pelvis.y) ??
+            findContainingTrapBoxId(world, nozzleX, nozzleY);
           const fanOffsets = [-0.09, 0, 0.09];
           for (const spreadA of fanOffsets) {
             const baseA = Math.atan2(ny, nx) + spreadA;
@@ -1137,6 +1191,7 @@ export function stepPaintToolPhysics(
               maxLife: 0.72,
               color: '#38BDF8',
               ownerId: carrier.id,
+              originInsideTrapBoxId: originTrapId,
               insideWindowId: carrier.insideWindowId,
             });
           }
@@ -1183,7 +1238,9 @@ export function stepPaintToolPhysics(
             sweepEndX,
             sweepEndY,
             world,
-            events
+            events,
+            carrier.id,
+            { x: carrier.points.pelvis.x, y: carrier.points.pelvis.y }
           );
         }
       } else if (ctrl.attackUsePressed && (carrier.paintToolUseTimer ?? 0) <= 0.02) {
@@ -1347,6 +1404,7 @@ export function stepPaintToolPhysics(
 
       // Thrown Eraser / Eyedropper / Tool hitting Drawn Creatures mid-flight
       if (Math.hypot(tool.vx, tool.vy) > 180) {
+        const throwOriginTrapId = findContainingTrapBoxId(world, tool.x - tool.vx * dt, tool.y - tool.vy * dt);
         if (tool.id === 'eraser') {
           applyEraserSweepToCreatures(
             tool.x - tool.vx * dt,
@@ -1364,7 +1422,9 @@ export function stepPaintToolPhysics(
             tool.x,
             tool.y,
             world,
-            events
+            events,
+            tool.lastThrowerId ?? activeStickman.id,
+            { x: tool.x - tool.vx * dt, y: tool.y - tool.vy * dt }
           );
         } else if (tool.id === 'eyedropper') {
           let hitSplash = false;
@@ -1383,9 +1443,10 @@ export function stepPaintToolPhysics(
                 maxLife: 0.2,
                 color: '#38BDF8',
                 ownerId: tool.lastThrowerId ?? activeStickman.id,
+                originInsideTrapBoxId: throwOriginTrapId,
                 insideWindowId: tool.insideWindowId,
               };
-              applyWaterDropletImpact(fakeDrop, world, cursor, creatures, events);
+              applyWaterDropletImpact(fakeDrop, world, cursor, creatures, events, actors);
               tool.vx = -tool.vx * 0.35;
               tool.vy = -170;
               hitSplash = true;
@@ -1406,9 +1467,10 @@ export function stepPaintToolPhysics(
               maxLife: 0.2,
               color: '#38BDF8',
               ownerId: tool.lastThrowerId ?? activeStickman.id,
+              originInsideTrapBoxId: throwOriginTrapId,
               insideWindowId: tool.insideWindowId,
             };
-            if (applyWaterDropletImpact(fakeDrop, world, cursor, creatures, events)) {
+            if (applyWaterDropletImpact(fakeDrop, world, cursor, creatures, events, actors)) {
               tool.vx = -tool.vx * 0.35;
               tool.vy = -170;
             }
@@ -1486,7 +1548,7 @@ export function stepPaintToolPhysics(
       d.x += d.vx * dt;
       d.y += d.vy * dt;
 
-      if (applyWaterDropletImpact(d, world, cursor, creatures, events)) {
+      if (applyWaterDropletImpact(d, world, cursor, creatures, events, actors)) {
         droplets.splice(i, 1);
         continue;
       }

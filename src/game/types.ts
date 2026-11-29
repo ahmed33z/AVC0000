@@ -453,6 +453,8 @@ export interface TaskbarApp {
   xHitFlash: number;
   openBounce: number;
   interactionPulse: number;
+  customExpandLevel?: number;
+  targetExpandLevel?: number;
 }
 
 export interface StartMenuState {
@@ -1040,6 +1042,7 @@ export interface WaterSprayDroplet {
   color: string;
   ownerId: 'player' | 'red' | 'partner';
   insideWindowId: AppId | null;
+  originInsideTrapBoxId?: number | null;
 }
 
 export interface DesktopWorld {
@@ -1190,6 +1193,7 @@ export type CursorActionMode =
   | 'drawing'
   | 'trapMoveToPaintRect'
   | 'trapMoveToTarget'
+  | 'trapEdgeSlam'
   | 'trapDrawBox'
   | 'trapUpgradeThickness';
 
@@ -1268,12 +1272,21 @@ export interface CursorEnemyState {
   paintTrapTotalCount?: number;
   activeTrapBoxId?: number | null;
   trapTargetStickmanId?: 'player' | 'red' | 'partner' | null;
+  trapWantReinforced?: boolean;
+  trapEdgeSide?: -1 | 1;
+  trapSlammedAtEdge?: boolean;
+  drawEscalationStage?: number;
+  pendingPaintColor?: string | null;
+  pendingDrawYOffset?: number;
+  postTrapResumeDraw?: boolean;
 }
 
 export type DrawnCreatureKind = 'blackSwordsman' | 'inkHound' | 'inkColossus';
 
 export type DrawnPartLabel =
   | 'head'
+  | 'skull'
+  | 'carapace'
   | 'spine'
   | 'armL'
   | 'armR'

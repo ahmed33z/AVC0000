@@ -8,6 +8,7 @@ import {
 } from './desktopState';
 import { NOTEPAD_LINE_HEIGHT } from './notepadLetters';
 import { renderPaintStudioBody } from './paintRenderer';
+import { drawSharedPaintToolIcon } from './paintToolIcons';
 import {
   AppId,
   BrowserPageKind,
@@ -319,12 +320,11 @@ function drawPaintbrushVector(
   scale: number,
   placeholder = false
 ): void {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.scale(scale, scale);
-  ctx.rotate(angle);
-
   if (placeholder) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale);
+    ctx.rotate(angle);
     // Subtle muted grey mark/placeholder left behind once the secret brush is taken
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
     ctx.fillStyle = 'rgba(203, 213, 225, 0.35)';
@@ -348,34 +348,7 @@ function drawPaintbrushVector(
     return;
   }
 
-  // Wooden artist handle
-  ctx.fillStyle = '#B45309';
-  ctx.fillRect(-10, -2, 10.5, 4);
-  // Subtle wood highlight
-  ctx.fillStyle = '#D97706';
-  ctx.fillRect(-9.5, -1.6, 9.5, 1.3);
-  // Metal ferrule
-  ctx.fillStyle = '#CBD5E1';
-  ctx.fillRect(0.5, -2.3, 3.8, 4.6);
-  ctx.fillStyle = '#94A3B8';
-  ctx.fillRect(2.1, -2.3, 1, 4.6);
-  // Bristle tip
-  ctx.fillStyle = '#DC2626';
-  ctx.beginPath();
-  ctx.moveTo(4.3, -2.6);
-  ctx.quadraticCurveTo(8.2, -2.4, 11.2, 0);
-  ctx.quadraticCurveTo(8.2, 2.4, 4.3, 2.6);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = '#F59E0B';
-  ctx.beginPath();
-  ctx.moveTo(8.2, -1.1);
-  ctx.lineTo(11.2, 0);
-  ctx.lineTo(8.2, 1.1);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.restore();
+  drawSharedPaintToolIcon(ctx, 'brush', cx, cy, scale, angle);
 }
 
 function drawAntivirusShieldIcon(
@@ -3474,11 +3447,14 @@ export function renderPaintTrapBoxes(
     const cx = r.x + shakeX;
     const cy = r.y + shakeY;
 
-    const intactCount =
-      (box.walls.top.intact ? 1 : 0) +
-      (box.walls.right.intact ? 1 : 0) +
-      (box.walls.bottom.intact ? 1 : 0) +
-      (box.walls.left.intact ? 1 : 0);
+    const wallKeys: Array<'top' | 'right' | 'bottom' | 'left'> = ['top', 'right', 'bottom', 'left'];
+    const intactCount = wallKeys.reduce((acc, k) => acc + (box.walls[k].intact ? 1 : 0), 0);
+    const maxMelt = wallKeys.reduce(
+      (m, k) => (box.walls[k].intact ? Math.max(m, box.walls[k].melt) : m),
+      0
+    );
+    const anyFlashing =
+      box.hitFlash > 0.12 || wallKeys.some((k) => box.walls[k].intact && box.walls[k].hitFlash > 0.12);
 
     // Subtle colored translucent interior while box encloses target
     if (intactCount >= 2) {
@@ -3490,6 +3466,57 @@ export function renderPaintTrapBoxes(
     }
 
     const baseThick = Math.max(2.5, box.wallThickness);
+    const isUnifiedCleanBox = intactCount === 4 && maxMelt < 0.08 && !box.isDrawing;
+
+    if (isUnifiedCleanBox) {
+      // Render as a single continuous clean Paint Rectangle box (zero corner cap overlap)
+      const unifiedCol = anyFlashing ? '#FACC15' : box.color;
+      ctx.save();
+      ctx.lineJoin = 'miter';
+      ctx.lineCap = 'butt';
+
+      if (box.isReinforced) {
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
+        ctx.lineWidth = baseThick + 3.0;
+        ctx.strokeRect(cx, cy, r.width, r.height);
+      }
+
+      ctx.strokeStyle = unifiedCol;
+      ctx.lineWidth = baseThick;
+      ctx.strokeRect(cx, cy, r.width, r.height);
+
+      if (box.isReinforced) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+        ctx.lineWidth = Math.max(1.2, baseThick * 0.26);
+        ctx.strokeRect(cx, cy, r.width, r.height);
+      }
+
+      if (!box.isReinforced && box.soloHits > 0) {
+        ctx.strokeStyle = '#FEF08A';
+        ctx.lineWidth = 1.4;
+        const crackPoints: Array<[number, number]> = [
+          [cx + r.width * 0.5, cy],
+          [cx + r.width, cy + r.height * 0.5],
+          [cx + r.width * 0.5, cy + r.height],
+          [cx, cy + r.height * 0.5],
+        ];
+        ctx.beginPath();
+        for (const [mx, my] of crackPoints) {
+          ctx.moveTo(mx - 4, my - 3);
+          ctx.lineTo(mx, my);
+          ctx.lineTo(mx + 4, my + 3);
+          if (box.soloHits >= 2) {
+            ctx.moveTo(mx + 4, my - 4);
+            ctx.lineTo(mx - 3, my + 4);
+          }
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    // Partial, actively drawing, or melting box: trace contiguous intact un-melted wall chains as single polylines
     const wallsSpec: Array<{
       key: 'top' | 'right' | 'bottom' | 'left';
       ax: number;
@@ -3501,14 +3528,81 @@ export function renderPaintTrapBoxes(
     }> = [
       { key: 'top', ax: cx, ay: cy, bx: cx + r.width, by: cy, nx: 0, ny: 1 },
       { key: 'right', ax: cx + r.width, ay: cy, bx: cx + r.width, by: cy + r.height, nx: -1, ny: 0 },
-      { key: 'bottom', ax: cx, ay: cy + r.height, bx: cx + r.width, by: cy + r.height, nx: 0, ny: -1 },
-      { key: 'left', ax: cx, ay: cy, bx: cx, by: cy + r.height, nx: 1, ny: 0 },
+      { key: 'bottom', ax: cx + r.width, ay: cy + r.height, bx: cx, by: cy + r.height, nx: 0, ny: -1 },
+      { key: 'left', ax: cx, ay: cy + r.height, bx: cx, by: cy, nx: 1, ny: 0 },
     ];
 
+    const solidMask = wallsSpec.map((sp) => {
+      const w = box.walls[sp.key];
+      return Boolean(w && w.intact && w.melt <= 0.08 && !(w.hitFlash > 0.12));
+    });
+
+    // Build maximal connected chains of non-melting walls so adjacent intact walls share miter joins cleanly
+    if (solidMask.some(Boolean)) {
+      const chains: number[][] = [];
+      let currentChain: number[] = [];
+      for (let idx = 0; idx < 4; idx++) {
+        if (solidMask[idx]) {
+          currentChain.push(idx);
+        } else if (currentChain.length > 0) {
+          chains.push(currentChain);
+          currentChain = [];
+        }
+      }
+      if (currentChain.length > 0) {
+        if (chains.length > 0 && solidMask[0]) {
+          chains[0] = [...currentChain, ...chains[0]];
+        } else {
+          chains.push(currentChain);
+        }
+      }
+
+      const chainCol = box.hitFlash > 0.12 ? '#FACC15' : box.color;
+      ctx.save();
+      ctx.lineJoin = 'miter';
+      ctx.lineCap = 'square';
+
+      const traceChains = () => {
+        ctx.beginPath();
+        for (const chain of chains) {
+          const first = wallsSpec[chain[0]];
+          ctx.moveTo(first.ax, first.ay);
+          for (const wi of chain) {
+            ctx.lineTo(wallsSpec[wi].bx, wallsSpec[wi].by);
+          }
+          if (chain.length === 4) {
+            ctx.closePath();
+          }
+        }
+      };
+
+      if (box.isReinforced) {
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
+        ctx.lineWidth = baseThick + 3.0;
+        traceChains();
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = chainCol;
+      ctx.lineWidth = baseThick;
+      traceChains();
+      ctx.stroke();
+
+      if (box.isReinforced) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+        ctx.lineWidth = Math.max(1.2, baseThick * 0.26);
+        traceChains();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Individually render any actively melting or hit-flashing walls
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-
-    for (const spec of wallsSpec) {
+    for (let idx = 0; idx < wallsSpec.length; idx++) {
+      if (solidMask[idx]) continue;
+      const spec = wallsSpec[idx];
       const w = box.walls[spec.key];
       if (!w || !w.intact) continue;
       const melt = Math.max(0, Math.min(1, w.melt));
@@ -3518,7 +3612,6 @@ export function renderPaintTrapBoxes(
       const midX = (spec.ax + spec.bx) * 0.5 + spec.nx * melt * 5.5;
       const midY = (spec.ay + spec.by) * 0.5 + (spec.ny * 0.35 + 0.85) * melt * 6.5;
 
-      // Reinforced Stage 2 outer contrast bevel for heavy Paint thickness look
       if (box.isReinforced) {
         ctx.save();
         ctx.globalAlpha = Math.max(0.45, 1 - melt * 0.45);
@@ -3535,7 +3628,6 @@ export function renderPaintTrapBoxes(
         ctx.restore();
       }
 
-      // Main colored painted wall stroke
       ctx.save();
       ctx.globalAlpha = Math.max(0.42, 1 - melt * 0.45);
       ctx.strokeStyle = wallCol;
@@ -3549,7 +3641,6 @@ export function renderPaintTrapBoxes(
       }
       ctx.stroke();
 
-      // Inner wet/gloss sheen for reinforced walls or melting paint
       if (box.isReinforced || melt > 0.12) {
         ctx.strokeStyle = melt > 0.12 ? 'rgba(125, 211, 252, 0.85)' : 'rgba(255, 255, 255, 0.28)';
         ctx.lineWidth = Math.max(1.2, wThick * 0.26);
@@ -3563,24 +3654,6 @@ export function renderPaintTrapBoxes(
         ctx.stroke();
       }
 
-      // Stage 1 solo-break crack ticks
-      if (!box.isReinforced && !box.isDrawing && box.soloHits > 0) {
-        const crackMidX = (spec.ax + spec.bx) * 0.5;
-        const crackMidY = (spec.ay + spec.by) * 0.5;
-        ctx.strokeStyle = '#FEF08A';
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.moveTo(crackMidX - 4, crackMidY - 3);
-        ctx.lineTo(crackMidX, crackMidY);
-        ctx.lineTo(crackMidX + 4, crackMidY + 3);
-        if (box.soloHits >= 2) {
-          ctx.moveTo(crackMidX + 4, crackMidY - 4);
-          ctx.lineTo(crackMidX - 3, crackMidY + 4);
-        }
-        ctx.stroke();
-      }
-
-      // Water droplets clinging to melting wall
       if (melt > 0.15) {
         ctx.fillStyle = '#38BDF8';
         ctx.beginPath();
@@ -4240,7 +4313,6 @@ export function renderDrawnCreatures(
     const mask = creature.drawnPointMask;
     const isSwordsman = creature.kind === 'blackSwordsman';
     const isColossus = creature.kind === 'inkColossus';
-    const isHumanoidInk = isSwordsman || isColossus;
     const core = mask[0]
       ? creature.points[0]
       : creature.points[mask.findIndex(Boolean)] ?? creature.points[0];
@@ -4249,12 +4321,90 @@ export function renderDrawnCreatures(
     if (isActive && creature.grounded && core) {
       ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
       ctx.beginPath();
-      ctx.ellipse(core.x, core.y + (isColossus ? 30 : 22), isColossus ? 26 : 18, isColossus ? 5.2 : 4.2, 0, 0, Math.PI * 2);
+      ctx.ellipse(core.x, core.y + (isColossus ? 34 : 22), isColossus ? 28 : 18, isColossus ? 5.8 : 4.2, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // All completed permanent strokes (honoring partial water-melt tint/sag & erased parts)
     const segKey = (a: number, b: number) => (a <= b ? `${a}-${b}` : `${b}-${a}`);
+
+    // Ink Colossus armored carapace torso & heavy beast anatomy (distinct non-stickman silhouette)
+    if (isColossus) {
+      const p0 = creature.points[0];
+      const p1 = creature.points[1];
+      const p2 = creature.points[2];
+      const p4 = creature.points[4];
+      const p6 = creature.points[6];
+      const hasSpineSeg = creature.drawnSegments.some(
+        (s) => (s.a === 1 && s.b === 0) || (s.a === 0 && s.b === 1)
+      );
+      if (p0 && p1 && p2 && mask[0] && mask[1] && mask[2] && hasSpineSeg) {
+        const torsoMelt = Math.max(
+          creature.segmentMelt?.[segKey(1, 0)] ?? 0,
+          creature.segmentMelt?.[segKey(2, 1)] ?? 0
+        );
+        const lShX = mask[4] && p4 ? p4.x : p1.x - 16;
+        const lShY = mask[4] && p4 ? p4.y : p1.y - 4;
+        const rShX = mask[6] && p6 ? p6.x : p1.x + 16;
+        const rShY = mask[6] && p6 ? p6.y : p1.y - 4;
+        const torsoFill =
+          creature.hitFlash > 0.2
+            ? '#DC2626'
+            : torsoMelt > 0.45
+              ? '#1E3A8A'
+              : '#1E1B4B';
+        const carapaceTrim =
+          creature.hitFlash > 0.2 ? '#FCA5A5' : torsoMelt > 0.45 ? '#38BDF8' : col;
+
+        ctx.save();
+        if (torsoMelt > 0.02) ctx.globalAlpha *= Math.max(0.45, 1 - torsoMelt * 0.4);
+
+        // Broad armored beast carapace silhouette
+        ctx.fillStyle = torsoFill;
+        ctx.strokeStyle = carapaceTrim;
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.moveTo(p2.x - 7, p2.y - 2);
+        ctx.lineTo(p2.x + 7, p2.y - 2);
+        ctx.lineTo(rShX + 6, rShY + 2);
+        ctx.lineTo(rShX + 2, p1.y + 8);
+        ctx.lineTo(p0.x + 11, p0.y + 2);
+        ctx.lineTo(p0.x, p0.y + 5);
+        ctx.lineTo(p0.x - 11, p0.y + 2);
+        ctx.lineTo(lShX - 2, p1.y + 8);
+        ctx.lineTo(lShX - 6, lShY + 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Segmented chest chitin rib plates + dorsal ridge spikes
+        ctx.strokeStyle = 'rgba(196, 181, 253, 0.42)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(lShX + 4, p1.y - 1);
+        ctx.lineTo(p1.x, p1.y + 3);
+        ctx.lineTo(rShX - 4, p1.y - 1);
+        ctx.moveTo(p0.x - 7, (p0.y + p1.y) * 0.5);
+        ctx.lineTo(p0.x, (p0.y + p1.y) * 0.5 + 3);
+        ctx.lineTo(p0.x + 7, (p0.y + p1.y) * 0.5);
+        ctx.stroke();
+
+        // Armored shoulder pauldrons when drawn
+        for (const shPt of [mask[4] ? p4 : null, mask[6] ? p6 : null]) {
+          if (!shPt) continue;
+          ctx.fillStyle = carapaceTrim;
+          ctx.beginPath();
+          ctx.ellipse(shPt.x, shPt.y, 7.2, 5.2, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#0F172A';
+          ctx.beginPath();
+          ctx.arc(shPt.x, shPt.y, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+
+    // All completed permanent strokes (honoring partial water-melt tint/sag & erased parts)
     for (const seg of creature.drawnSegments) {
       const pA = creature.points[seg.a];
       const pB = creature.points[seg.b];
@@ -4263,7 +4413,7 @@ export function renderDrawnCreatures(
       let ay = pA.y;
       let bx = pB.x;
       let by = pB.y;
-      if (isHumanoidInk && (seg.a === creature.headPointIndex || seg.b === creature.headPointIndex)) {
+      if (isSwordsman && (seg.a === creature.headPointIndex || seg.b === creature.headPointIndex)) {
         const dx = bx - ax;
         const dy = by - ay;
         const dist = Math.hypot(dx, dy) || 1;
@@ -4286,7 +4436,11 @@ export function renderDrawnCreatures(
           : isClubSeg
             ? '#1E1B4B'
             : '#0B0F17'
-        : col;
+        : isHornSeg
+          ? creature.hitFlash > 0.2
+            ? '#FCA5A5'
+            : '#312E81'
+          : col;
       const strokeCol = melt > 0.52 ? '#0284C7' : melt > 0.12 ? '#1E3A5F' : baseStroke;
 
       ctx.save();
@@ -4296,13 +4450,13 @@ export function renderDrawnCreatures(
       ctx.strokeStyle = strokeCol;
       ctx.lineWidth =
         (isClubSeg
-          ? 8.8
+          ? 7.2
           : isSwordSeg
             ? 4.4
             : isHornSeg
-              ? 5.2
+              ? 6.4
               : isColossus
-                ? 7.4
+                ? 8.8
                 : isSwordsman
                   ? 4.8
                   : 4.0) *
@@ -4313,10 +4467,26 @@ export function renderDrawnCreatures(
         const midX = (ax + bx) * 0.5;
         const midY = (ay + by) * 0.5 + melt * 7.5;
         ctx.quadraticCurveTo(midX, midY, bx, by);
+      } else if (isHornSeg) {
+        const ctrlX = ax + (bx - ax) * 0.35 + (bx >= ax ? 5 : -5);
+        const ctrlY = Math.min(ay, by) + 4;
+        ctx.quadraticCurveTo(ctrlX, ctrlY, bx, by);
       } else {
         ctx.lineTo(bx, by);
       }
       ctx.stroke();
+
+      if (isHornSeg && melt < 0.7) {
+        // Tapered bright horn edge crest
+        ctx.strokeStyle = creature.hitFlash > 0.2 ? '#FEF08A' : '#DDD6FE';
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        const ctrlX = ax + (bx - ax) * 0.35 + (bx >= ax ? 5 : -5);
+        const ctrlY = Math.min(ay, by) + 4;
+        ctx.moveTo(ax, ay);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, bx, by);
+        ctx.stroke();
+      }
 
       if (melt > 0.15) {
         ctx.fillStyle = '#38BDF8';
@@ -4335,13 +4505,29 @@ export function renderDrawnCreatures(
         ctx.stroke();
       } else if (isClubSeg && melt < 0.75) {
         const clubHead = seg.b === 12 ? pB : pA;
-        ctx.fillStyle = creature.hitFlash > 0.2 ? '#EF4444' : '#312E81';
-        ctx.beginPath();
-        ctx.arc(clubHead.x, clubHead.y, 7.2 * (1 - melt * 0.25), 0, Math.PI * 2);
-        ctx.fill();
+        const shaftFrom = seg.b === 12 ? pA : pB;
+        const maceAngle = Math.atan2(clubHead.y - shaftFrom.y, clubHead.x - shaftFrom.x);
+        const cr = 8.4 * (1 - melt * 0.22);
+        ctx.save();
+        ctx.translate(clubHead.x, clubHead.y);
+        ctx.rotate(maceAngle);
+        ctx.fillStyle = creature.hitFlash > 0.2 ? '#EF4444' : '#1E1B4B';
         ctx.strokeStyle = melt > 0.2 ? '#7DD3FC' : '#A78BFA';
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.6;
+        // Spiked flanged war-mace head
+        ctx.beginPath();
+        for (let sp = 0; sp < 8; sp++) {
+          const ang = (sp * Math.PI) / 4;
+          const rad = sp % 2 === 0 ? cr + 3.4 : cr * 0.76;
+          const vx = Math.cos(ang) * rad;
+          const vy = Math.sin(ang) * rad;
+          if (sp === 0) ctx.moveTo(vx, vy);
+          else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath();
+        ctx.fill();
         ctx.stroke();
+        ctx.restore();
       }
     }
 
@@ -4355,9 +4541,30 @@ export function renderDrawnCreatures(
           const r = step.circleRadius ?? 8;
           if (center) {
             ctx.strokeStyle = col;
-            ctx.lineWidth = isColossus ? 6.4 : isSwordsman ? 4.4 : 3.8;
+            ctx.lineWidth = isColossus ? 5.6 : isSwordsman ? 4.4 : 3.8;
             ctx.beginPath();
-            ctx.arc(center.x, center.y, r - 1.5, -Math.PI * 0.5, -Math.PI * 0.5 + t * Math.PI * 2);
+            if (isColossus) {
+              // Angular armored beast skull outline while sketching
+              const pts: Array<[number, number]> = [
+                [center.x - r * 0.9, center.y - r * 0.45],
+                [center.x, center.y - r * 0.95],
+                [center.x + r * 0.9, center.y - r * 0.45],
+                [center.x + r * 0.75, center.y + r * 0.65],
+                [center.x, center.y + r * 0.95],
+                [center.x - r * 0.75, center.y + r * 0.65],
+              ];
+              const edgeCount = pts.length;
+              const prog = t * edgeCount;
+              const full = Math.min(edgeCount - 1, Math.floor(prog));
+              const frac = prog - full;
+              ctx.moveTo(pts[0][0], pts[0][1]);
+              for (let k = 1; k <= full; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+              const nextP = pts[(full + 1) % edgeCount];
+              const prevP = pts[full];
+              ctx.lineTo(prevP[0] + (nextP[0] - prevP[0]) * frac, prevP[1] + (nextP[1] - prevP[1]) * frac);
+            } else {
+              ctx.arc(center.x, center.y, r - 1.5, -Math.PI * 0.5, -Math.PI * 0.5 + t * Math.PI * 2);
+            }
             ctx.stroke();
           }
         } else {
@@ -4375,11 +4582,11 @@ export function renderDrawnCreatures(
             ctx.strokeStyle = col;
             ctx.lineWidth =
               step.label === 'club'
-                ? 8.8
+                ? 7.8
                 : step.label === 'sword'
                   ? 4.4
                   : isColossus
-                    ? 7.2
+                    ? 8.0
                     : isSwordsman
                       ? 4.8
                       : 4.0;
@@ -4403,7 +4610,7 @@ export function renderDrawnCreatures(
       }
     }
 
-    // Draw articulated sketch head once drawnPointMask covers headPointIndex (and not erased)
+    // Draw articulated head once drawnPointMask covers headPointIndex (and not erased)
     const head = creature.points[creature.headPointIndex];
     const headMelt = Math.max(0, Math.min(1, creature.headMelt ?? 0));
     if (head && mask[creature.headPointIndex] && !creature.headErased) {
@@ -4413,10 +4620,38 @@ export function renderDrawnCreatures(
       if (headMelt > 0.02) {
         ctx.globalAlpha *= Math.max(0.45, 1 - headMelt * 0.42);
       }
-      if (isHumanoidInk) {
-        // Hollow stickman ring head (thicker & brow-marked for Ink Colossus)
+      if (isColossus) {
+        // Solid horned armored beast skull / gargoyle head (never a stickman ring)
+        const hr = Math.max(9.5, head.radius) * (1 - headMelt * 0.14);
+        const dir = creature.facing >= 0 ? 1 : -1;
+        ctx.fillStyle = creature.hitFlash > 0.2 ? '#DC2626' : headMelt > 0.48 ? '#0284C7' : '#1E1B4B';
         ctx.strokeStyle = headStrokeCol;
-        ctx.lineWidth = (isColossus ? 6.4 : 4.4) * (1 - headMelt * 0.25);
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(head.x - dir * hr * 0.85, hy - hr * 0.55);
+        ctx.lineTo(head.x + dir * hr * 0.25, hy - hr * 1.05);
+        ctx.lineTo(head.x + dir * hr * 1.15, hy - hr * 0.25);
+        ctx.lineTo(head.x + dir * hr * 0.95, hy + hr * 0.65);
+        ctx.lineTo(head.x - dir * hr * 0.25, hy + hr * 0.92);
+        ctx.lineTo(head.x - dir * hr * 0.95, hy + hr * 0.35);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Glowing fierce beast eye visor slit + fang notch
+        if (isActive) {
+          ctx.fillStyle = creature.hitFlash > 0.2 ? '#FEF08A' : '#FDE047';
+          ctx.beginPath();
+          ctx.moveTo(head.x + dir * 2.0, hy - 2.6);
+          ctx.lineTo(head.x + dir * (hr * 0.88), hy - 0.8);
+          ctx.lineTo(head.x + dir * 2.5, hy + 1.2);
+          ctx.closePath();
+          ctx.fill();
+        }
+      } else if (isSwordsman) {
+        // Hollow stickman ring head (exclusive to Black Swordsman stick-figure sketch)
+        ctx.strokeStyle = headStrokeCol;
+        ctx.lineWidth = 4.4 * (1 - headMelt * 0.25);
         ctx.beginPath();
         ctx.ellipse(
           head.x,
@@ -4428,13 +4663,6 @@ export function renderDrawnCreatures(
           Math.PI * 2
         );
         ctx.stroke();
-
-        if (isColossus && isActive) {
-          ctx.fillStyle = creature.hitFlash > 0.2 ? '#FEF08A' : '#DDD6FE';
-          ctx.beginPath();
-          ctx.arc(head.x + creature.facing * 4.2, hy - 1.4, 2.3, 0, Math.PI * 2);
-          ctx.fill();
-        }
       } else {
         // Ink Hound sketched animal head
         ctx.fillStyle = headStrokeCol;
@@ -4458,15 +4686,34 @@ export function renderDrawnCreatures(
       ctx.restore();
     }
 
-    // Node joints for crisp connected-point ink aesthetic (only already-drawn points!)
-    if (!isSwordsman) {
+    // Clawed gauntlets & heavy horned beast boots on Ink Colossus extremities (5, 7, 9, 11)
+    if (isColossus) {
+      for (const fi of [9, 11]) {
+        const fpt = mask[fi] ? creature.points[fi] : undefined;
+        if (!fpt) continue;
+        ctx.fillStyle = '#1E1B4B';
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.ellipse(fpt.x + creature.facing * 2, fpt.y, 6.2, 3.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      for (const hi of [5, 7]) {
+        const hpt = mask[hi] ? creature.points[hi] : undefined;
+        if (!hpt) continue;
+        ctx.fillStyle = '#312E81';
+        ctx.beginPath();
+        ctx.arc(hpt.x, hpt.y, 4.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (!isSwordsman) {
       ctx.fillStyle = col;
       for (let i = 0; i < creature.points.length; i++) {
         if (!mask[i] || i === creature.headPointIndex) continue;
-        if (isColossus && i === 12) continue;
         const pt = creature.points[i];
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, isColossus ? 3.5 : 2.6, 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, 2.6, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -4653,127 +4900,10 @@ function drawPaintToolVector(
   highlighted = false,
   isSpraying = false
 ): void {
-  if (toolId === 'brush') {
-    drawPaintbrushVector(ctx, x, y, angle, scale, highlighted);
-    return;
-  }
-
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-  ctx.scale(scale, scale);
-
-  if (highlighted) {
-    ctx.strokeStyle = toolId === 'eyedropper' ? 'rgba(56, 189, 248, 0.7)' : 'rgba(236, 72, 153, 0.7)';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.arc(0, 0, 14, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  if (toolId === 'eyedropper') {
-    // Glass dropper pipette with cyan water chamber & rubber squeeze bulb
-    // Squeeze bulb (back)
-    ctx.fillStyle = isSpraying ? '#0284C7' : '#0EA5E9';
-    ctx.strokeStyle = '#0F172A';
-    ctx.lineWidth = 1.4;
-    roundedRectPath(ctx, -12, -4.2, 8.5, 8.4, 3.6);
-    ctx.fill();
-    ctx.stroke();
-
-    // Collar ring
-    ctx.fillStyle = '#334155';
-    ctx.fillRect(-4.5, -4.6, 3.2, 9.2);
-
-    // Glass tube
-    ctx.fillStyle = '#E0F2FE';
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 1.3;
-    ctx.beginPath();
-    ctx.moveTo(-1.3, -3.2);
-    ctx.lineTo(9.5, -2.5);
-    ctx.lineTo(14.5, -0.7);
-    ctx.lineTo(14.5, 0.7);
-    ctx.lineTo(9.5, 2.5);
-    ctx.lineTo(-1.3, 3.2);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Water level inside glass
-    ctx.fillStyle = '#38BDF8';
-    ctx.fillRect(0.5, -1.8, 8.2, 3.6);
-
-    // Tip drop
-    if (isSpraying) {
-      ctx.fillStyle = '#38BDF8';
-      ctx.beginPath();
-      ctx.arc(16.5, 0, 2.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else if (toolId === 'eraser') {
-    // Two-tone bevelled pink/white rubber eraser block
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
-    roundedRectPath(ctx, -9, -4.5, 19, 11, 2.4);
-    ctx.fill();
-
-    roundedRectPath(ctx, -9.5, -5.5, 19, 11, 2.2);
-    ctx.fillStyle = '#F472B6';
-    ctx.fill();
-
-    roundedRectPath(ctx, 0, -5.5, 9.5, 11, 2.2);
-    ctx.fillStyle = '#F8FAFC';
-    ctx.fill();
-
-    roundedRectPath(ctx, -9.5, -5.5, 19, 11, 2.2);
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(0, -5.5);
-    ctx.lineTo(0, 5.5);
-    ctx.stroke();
-  } else if (toolId === 'fill') {
-    // Paint bucket with colored lip
-    ctx.fillStyle = '#E2E8F0';
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 1.4;
-    roundedRectPath(ctx, -7, -7, 14, 14, 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#0284C7';
-    ctx.fillRect(-5, -6, 10, 4);
-  } else if (toolId === 'line') {
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 3.2;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(-11, 0);
-    ctx.lineTo(11, 0);
-    ctx.stroke();
-    ctx.fillStyle = '#F97316';
-    ctx.beginPath();
-    ctx.arc(-11, 0, 2.4, 0, Math.PI * 2);
-    ctx.arc(11, 0, 2.4, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (toolId === 'rect') {
-    ctx.fillStyle = '#DBEAFE';
-    ctx.strokeStyle = '#0284C7';
-    ctx.lineWidth = 1.8;
-    ctx.fillRect(-8.5, -6.5, 17, 13);
-    ctx.strokeRect(-8.5, -6.5, 17, 13);
-  } else {
-    ctx.fillStyle = '#DBEAFE';
-    ctx.strokeStyle = '#0284C7';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 9.5, 6.8, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
-
-  ctx.restore();
+  drawSharedPaintToolIcon(ctx, toolId, x, y, scale, angle, {
+    highlighted,
+    isSpraying,
+  });
 }
 
 export function renderPaintTools(

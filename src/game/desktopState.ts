@@ -26,6 +26,7 @@ import {
   handlePaintPointerMove,
   handlePaintPointerUp,
   resetPaintStudioInPlace,
+  restorePaintThicknessIfNoActiveReinforcedBox,
   updatePaintHover,
 } from './paintEngine';
 import {
@@ -440,6 +441,36 @@ export function resolveBaseWindowRect(app: TaskbarApp, width: number, height: nu
   );
   const x = clamp(width * app.windowLayout.xRatio, 14, Math.max(14, width - w - 14));
   const y = clamp(playHeight * app.windowLayout.yRatio, 16, Math.max(16, playHeight - h - 12));
+
+  if (app.id === 'paint' && (app.customExpandLevel ?? 0) > 0.001) {
+    const lvl = clamp(app.customExpandLevel ?? 0, 0, 2);
+    const w1 = clamp(width * 0.42, Math.max(w, 460), Math.min(540, width - 28));
+    const h1 = clamp(playHeight * 0.44, Math.max(h, 256), Math.min(295, playHeight - 40));
+    const x1 = clamp(width * 0.30, 14, Math.max(14, width - w1 - 14));
+    const y1 = clamp(playHeight * 0.36, 18, Math.max(18, playHeight - h1 - 16));
+
+    const w2 = clamp(width * 0.50, Math.max(w1, 560), Math.min(640, width - 28));
+    const h2 = clamp(playHeight * 0.56, Math.max(h1, 330), Math.min(378, playHeight - 40));
+    const x2 = clamp(width * 0.25, 14, Math.max(14, width - w2 - 14));
+    const y2 = clamp(playHeight * 0.27, 16, Math.max(16, playHeight - h2 - 16));
+
+    if (lvl <= 1) {
+      return {
+        x: lerp(x, x1, lvl),
+        y: lerp(y, y1, lvl),
+        width: lerp(w, w1, lvl),
+        height: lerp(h, h1, lvl),
+      };
+    }
+    const t2 = lvl - 1;
+    return {
+      x: lerp(x1, x2, t2),
+      y: lerp(y1, y2, t2),
+      width: lerp(w1, w2, t2),
+      height: lerp(h1, h2, t2),
+    };
+  }
+
   return { x, y, width: w, height: h };
 }
 
@@ -1101,6 +1132,17 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
       } else if (app.maximizeProgress > targetMax) {
         app.maximizeProgress = Math.max(0, app.maximizeProgress - dt * 4.5);
       }
+      if (app.id === 'paint') {
+        const curExpand = app.customExpandLevel ?? 0;
+        const tgtExpand = app.targetExpandLevel ?? 0;
+        if (Math.abs(curExpand - tgtExpand) > 0.001) {
+          const step = dt * 5.8;
+          app.customExpandLevel =
+            curExpand < tgtExpand
+              ? Math.min(tgtExpand, curExpand + step)
+              : Math.max(tgtExpand, curExpand - step);
+        }
+      }
     }
 
     if (app.status === 'opening') {
@@ -1116,6 +1158,8 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
         app.status = 'closed';
         app.isMaximized = false;
         app.maximizeProgress = 0;
+        app.customExpandLevel = 0;
+        app.targetExpandLevel = 0;
         app.pushOffsetX = 0;
         app.pushVx = 0;
         app.dragOffsetY = 0;
@@ -1364,10 +1408,12 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
 
   // Paint Rectangle Trap Box timers
   if (world.paintTrapBoxes) {
+    let removedAnyBox = false;
     for (let i = world.paintTrapBoxes.length - 1; i >= 0; i--) {
       const box = world.paintTrapBoxes[i];
       if (!box.active) {
         world.paintTrapBoxes.splice(i, 1);
+        removedAnyBox = true;
         continue;
       }
       if (box.hitCooldown > 0) box.hitCooldown = Math.max(0, box.hitCooldown - dt);
@@ -1377,6 +1423,9 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
         const w = box.walls[side];
         if (w.hitFlash > 0) w.hitFlash = Math.max(0, w.hitFlash - dt * 4.5);
       }
+    }
+    if (removedAnyBox) {
+      restorePaintThicknessIfNoActiveReinforcedBox(world, 6);
     }
   }
 }

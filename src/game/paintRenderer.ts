@@ -6,6 +6,7 @@ import {
   PAINT_CANVAS_WIDTH,
   rgbToHex,
 } from './paintEngine';
+import { drawSharedPaintToolIcon } from './paintToolIcons';
 import { DesktopWorld, PaintStudioState, PaintToolId, Rect } from './types';
 
 interface OffscreenPaintCache {
@@ -68,92 +69,20 @@ function drawToolIcon(
   ctx: CanvasRenderingContext2D,
   tool: PaintToolId,
   r: Rect,
-  active: boolean
+  active: boolean,
+  accentColor?: string
 ): void {
   const cx = r.x + r.width * 0.5;
   const cy = r.y + r.height * 0.5;
-  const s = Math.min(r.width, r.height) * 0.34;
-  const fg = active ? '#C2410C' : '#334155';
-
-  ctx.save();
-  ctx.strokeStyle = fg;
-  ctx.fillStyle = fg;
-  ctx.lineWidth = Math.max(1.3, s * 0.22);
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-
-  if (tool === 'brush') {
-    ctx.beginPath();
-    ctx.moveTo(cx - s * 0.72, cy + s * 0.72);
-    ctx.lineTo(cx - s * 0.3, cy + s * 0.65);
-    ctx.lineTo(cx + s * 0.72, cy - s * 0.37);
-    ctx.lineTo(cx + s * 0.37, cy - s * 0.72);
-    ctx.lineTo(cx - s * 0.65, cy + s * 0.3);
-    ctx.closePath();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(cx + s * 0.14, cy - s * 0.49);
-    ctx.lineTo(cx + s * 0.49, cy - s * 0.14);
-    ctx.stroke();
-  } else if (tool === 'eraser') {
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(-Math.PI / 4);
-    roundedRect(ctx, -s * 0.72, -s * 0.42, s * 1.44, s * 0.84, 1.8);
-    ctx.fillStyle = active ? '#FED7AA' : '#E2E8F0';
-    ctx.fill();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(0, -s * 0.42);
-    ctx.lineTo(0, s * 0.42);
-    ctx.stroke();
-    ctx.restore();
-  } else if (tool === 'fill') {
-    ctx.save();
-    ctx.translate(cx - s * 0.1, cy);
-    ctx.rotate(-0.45);
-    ctx.beginPath();
-    ctx.rect(-s * 0.45, -s * 0.45, s * 0.85, s * 0.9);
-    ctx.stroke();
-    ctx.restore();
-    // Paint drop
-    ctx.fillStyle = active ? '#EA580C' : '#0284C7';
-    ctx.beginPath();
-    ctx.moveTo(cx + s * 0.62, cy - s * 0.05);
-    ctx.quadraticCurveTo(cx + s * 0.86, cy + s * 0.48, cx + s * 0.62, cy + s * 0.76);
-    ctx.quadraticCurveTo(cx + s * 0.38, cy + s * 0.48, cx + s * 0.62, cy - s * 0.05);
-    ctx.closePath();
-    ctx.fill();
-  } else if (tool === 'eyedropper') {
-    ctx.beginPath();
-    ctx.moveTo(cx - s * 0.68, cy + s * 0.68);
-    ctx.lineTo(cx - s * 0.4, cy + s * 0.56);
-    ctx.lineTo(cx + s * 0.35, cy - s * 0.19);
-    ctx.lineTo(cx + s * 0.19, cy - s * 0.35);
-    ctx.lineTo(cx - s * 0.56, cy + s * 0.4);
-    ctx.closePath();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(cx + s * 0.46, cy - s * 0.46, s * 0.32, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (tool === 'line') {
-    ctx.beginPath();
-    ctx.moveTo(cx - s * 0.68, cy + s * 0.68);
-    ctx.lineTo(cx + s * 0.68, cy - s * 0.68);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(cx - s * 0.68, cy + s * 0.68, 1.5, 0, Math.PI * 2);
-    ctx.arc(cx + s * 0.68, cy - s * 0.68, 1.5, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (tool === 'rect') {
-    ctx.strokeRect(cx - s * 0.68, cy - s * 0.52, s * 1.36, s * 1.04);
-  } else {
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, s * 0.72, s * 0.54, 0, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  ctx.restore();
+  const iconScale = clampNum(Math.min(r.width, r.height) / 26, 0.52, 1.15);
+  const iconAngle =
+    tool === 'brush' || tool === 'eraser' || tool === 'eyedropper' || tool === 'line'
+      ? -Math.PI / 5
+      : 0;
+  drawSharedPaintToolIcon(ctx, tool, cx, cy, iconScale, iconAngle, {
+    activeInUi: active,
+    accentColor,
+  });
 }
 
 function drawSliderControl(
@@ -657,14 +586,15 @@ export function renderPaintStudioBody(
     ctx.fill();
   }
 
-  // 3 Sliders: Size, Opacity, Hardness
+  // 3 Sliders: Thickness, Opacity, Hardness
   const activeSize = getActivePaintSize(paint);
   const minS = paint.tool === 'eraser' ? 2 : 1;
   const maxS = paint.tool === 'eraser' ? 64 : 48;
+  const thicknessLabel = lay.sizeSliderRect.width >= 66 ? 'Thickness' : 'Thick';
   drawSliderControl(
     ctx,
     lay.sizeSliderRect,
-    compact ? 'Sz' : 'Size',
+    thicknessLabel,
     `${activeSize}px`,
     (activeSize - minS) / (maxS - minS),
     '#EA580C',
@@ -692,7 +622,7 @@ export function renderPaintStudioBody(
     paint.hoverUiTarget === 'hardness' || paint.activeDrag === 'hardness'
   );
 
-  // 2. Left Tool Rail
+  // 2. Left Tool Rail (clean 1-column vertical strip)
   ctx.fillStyle = '#F8FAFC';
   ctx.fillRect(lay.toolRailRect.x, lay.toolRailRect.y, lay.toolRailRect.width, lay.toolRailRect.height);
   ctx.fillStyle = '#CBD5E1';
@@ -724,7 +654,7 @@ export function renderPaintStudioBody(
 
     const active = paint.tool === tb.id;
     const hovered = paint.hoverUiTarget === `tool:${tb.id}`;
-    roundedRect(ctx, tb.rect.x, tb.rect.y, tb.rect.width, tb.rect.height, 4);
+    roundedRect(ctx, tb.rect.x, tb.rect.y, tb.rect.width, tb.rect.height, 4.5);
     ctx.fillStyle = isGrabHovered
       ? tb.id === 'eyedropper'
         ? '#E0F2FE'
@@ -732,7 +662,7 @@ export function renderPaintStudioBody(
           ? '#FCE7F3'
           : '#FFEDD5'
       : active
-        ? '#FFEDD5'
+        ? '#FFF7ED'
         : hovered
           ? '#E2E8F0'
           : '#FFFFFF';
@@ -750,10 +680,17 @@ export function renderPaintStudioBody(
           : '#CBD5E1';
     ctx.lineWidth = isGrabHovered ? 2.0 : active ? 1.6 : 1;
     ctx.stroke();
-    drawToolIcon(ctx, tb.id, tb.rect, active || isGrabHovered);
+
+    if (active && !isGrabHovered) {
+      ctx.fillStyle = '#EA580C';
+      roundedRect(ctx, tb.rect.x + 1, tb.rect.y + 3, 2.2, Math.max(4, tb.rect.height - 6), 1.1);
+      ctx.fill();
+    }
+
+    drawToolIcon(ctx, tb.id, tb.rect, active || isGrabHovered, paint.color);
   }
 
-  // Slot 8: Outline vs Filled Shape Toggle
+  // Top-bar Outline vs Filled Shape Toggle
   {
     const sr = lay.shapeStyleRect;
     if (sr.width >= 10) {

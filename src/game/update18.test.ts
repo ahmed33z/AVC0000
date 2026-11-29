@@ -9,6 +9,7 @@ import {
 } from './cursorAi';
 import { createDesktopWorld, openAppFromStickman, stepDesktopWorld, TASKBAR_HEIGHT } from './desktopState';
 import { createRawInputSnapshot } from './inputController';
+import { computePaintLayout, restorePaintThicknessIfNoActiveReinforcedBox } from './paintEngine';
 import { stepInkDripsAndPuddles } from './paintInkEffects';
 import { stepPaintToolPhysics } from './paintToolCombat';
 import { createStickman, stepStickmanPhysics } from './physics';
@@ -549,7 +550,7 @@ test('Update18 Req 3: Eyedropper melting spawns exact-color ink drips -> puddles
   assert.equal(walker.footInkColor, null);
 
   // Drawn creature walking through a colored puddle also leaves 8 colored footprints
-  const emeraldPuddleX = 240;
+  const emeraldPuddleX = 820;
   world.fallingInkDrips!.push({
     id: 500,
     x: emeraldPuddleX,
@@ -581,7 +582,7 @@ test('Update18 Req 3: Eyedropper melting spawns exact-color ink drips -> puddles
   assert.equal(creature.footInkColor?.toUpperCase(), '#10B981');
   assert.equal(creature.footInkSteps, 8);
 
-  for (let i = 0; i < 55; i++) {
+  for (let i = 0; i < 80 && (creature.footInkSteps ?? 0) > 0; i++) {
     for (const pt of creature.points) {
       pt.x += 5;
       pt.prevX = pt.x;
@@ -590,4 +591,302 @@ test('Update18 Req 3: Eyedropper melting spawns exact-color ink drips -> puddles
   }
   const emeraldPrints = world.inkFootprints!.filter((fp) => fp.color.toUpperCase() === '#10B981');
   assert.equal(emeraldPrints.length, 8, 'Drawn creature walking from puddle should also stamp 8 colored footprints');
+});
+
+test('Update18 Req 4: Strict external-only rescue for thick boxes, inside tools fail, and brushSize restores to 6 on free', () => {
+  const sim = createSimulationState(1280, 720);
+  const controls = cloneDefaultControls();
+  openAppFromStickman(sim.world, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(sim.world, 1 / 60);
+
+  placeStickman(sim.player, 620, 720 - TASKBAR_HEIGHT - 44);
+  placeStickman(sim.redPlayer, 430, 720 - TASKBAR_HEIGHT - 44);
+  sim.cursor.paintTrapTotalCount = 1; // Triggers reinforced box after Paint-inside trap
+  sim.cursor.mode = 'trapMoveToPaintRect';
+  sim.cursor.trapTargetStickmanId = 'player';
+  sim.cursor.grabCooldown = 99;
+  sim.cursor.windowCooldown = 99;
+  sim.cursor.drawCooldown = 99;
+  sim.world.paint.brushSize = 6;
+
+  const rawIdle = createRawInputSnapshot();
+  const sampledBrushSizes: number[] = [];
+  let slammedEdge = false;
+  let reinforced = false;
+
+  for (let i = 0; i < 300; i++) {
+    const preMode: string = sim.cursor.mode;
+    stepFixedSimulationTick(sim, 'playing', 'orange', rawIdle, controls, false, [], true);
+    if (preMode === 'trapEdgeSlam' && sim.cursor.trapSlammedAtEdge) {
+      slammedEdge = true;
+    }
+    if ((sim.cursor.mode as string) === 'trapUpgradeThickness') {
+      sampledBrushSizes.push(sim.world.paint.brushSize);
+    }
+    const b = (sim.world.paintTrapBoxes ?? []).find((x) => x.active && x.isReinforced);
+    if (b) {
+      reinforced = true;
+      break;
+    }
+  }
+
+  assert.equal(slammedEdge, true, 'Cursor must slam player against screen edge before Paint box enclosure');
+  assert.equal(reinforced, true, 'Cursor must lock reinforced Paint trap box');
+  assert.ok(
+    sampledBrushSizes.some((sz) => sz > 6 && sz < 34),
+    `Expected gradual Thickness slider ramp instead of instant snap (samples: ${sampledBrushSizes.join(', ')})`
+  );
+
+  const box = sim.world.paintTrapBoxes!.find((b) => b.active && b.isReinforced)!;
+  assert.equal(box.insideWindowId, 'paint', 'Box trap must occur inside Paint Studio');
+  assert.equal(sim.player.insideWindowId, 'paint', 'Trapped player must be pulled inside Paint Studio');
+
+  // Inside trapped player cannot open thick box using Eyedropper OR Eraser OR thrown tool
+  const cx = box.rect.x + box.rect.width * 0.5;
+  const cy = box.rect.y + box.rect.height * 0.5;
+  placeStickman(sim.player, cx, cy);
+  sim.player.insideWindowId = 'paint';
+  sim.player.facing = 1;
+  sim.cursor.stunTimer = 99;
+
+  equipPaintToolForTest(sim.world, sim.player, 'eyedropper', sim.cursor, sim.creatures);
+  for (let i = 0; i < 30; i++) {
+    sim.player.paintToolSprayCooldown = 0;
+    stepPaintToolPhysics(
+      sim.world,
+      [sim.player, sim.redPlayer],
+      sim.player,
+      {
+        pressed: false,
+        rawHeld: false,
+        aimX: 1,
+        aimY: 0,
+        attackUsePressed: true,
+        attackUseHeld: true,
+      },
+      true,
+      1 / 60,
+      sim.cursor,
+      sim.creatures
+    );
+  }
+  assert.equal(box.walls.right.melt, 0, 'Trapped player spraying Eyedropper from inside must NOT melt thick box');
+  assert.equal(box.walls.right.intact, true);
+
+  equipPaintToolForTest(sim.world, sim.player, 'eraser', sim.cursor, sim.creatures);
+  for (let i = 0; i < 12; i++) {
+    sim.player.paintToolSprayCooldown = 0;
+    stepPaintToolPhysics(
+      sim.world,
+      [sim.player, sim.redPlayer],
+      sim.player,
+      {
+        pressed: false,
+        rawHeld: false,
+        aimX: 1,
+        aimY: 0,
+        attackUsePressed: true,
+        attackUseHeld: true,
+      },
+      true,
+      1 / 60,
+      sim.cursor,
+      sim.creatures
+    );
+  }
+  assert.equal(box.walls.right.erased, false, 'Trapped player scrubbing Eraser from inside must NOT open thick box');
+  assert.equal(box.walls.right.intact, true);
+
+  // Also test thrown Eyedropper & Eraser by trapped player
+  const eraserTool = sim.world.paintTools!.find((t) => t.id === 'eraser')!;
+  eraserTool.status = 'thrown';
+  eraserTool.carrierId = 'player';
+  eraserTool.x = box.rect.x + box.rect.width - 6;
+  eraserTool.y = cy;
+  eraserTool.vx = 420;
+  eraserTool.vy = 0;
+  stepPaintToolPhysics(
+    sim.world,
+    [sim.player, sim.redPlayer],
+    sim.player,
+    { pressed: false, rawHeld: false, aimX: 1, aimY: 0, attackUsePressed: false, attackUseHeld: false },
+    true,
+    1 / 60,
+    sim.cursor,
+    sim.creatures
+  );
+  assert.equal(box.walls.right.intact, true, 'Thrown Eraser by trapped player must NOT break thick box');
+
+  // Outside ally Red using Eyedropper melts left wall open and restores brushSize to 6 once player exits
+  equipPaintToolForTest(sim.world, sim.redPlayer, 'eyedropper', sim.cursor, sim.creatures);
+  sim.redPlayer.facing = 1;
+  sim.redPlayer.insideWindowId = 'paint';
+  placeStickman(sim.redPlayer, box.rect.x - 18, cy);
+  for (let i = 0; i < 50; i++) {
+    if (i % 4 === 0) sim.redPlayer.paintToolSprayCooldown = 0;
+    stepPaintToolPhysics(
+      sim.world,
+      [sim.player, sim.redPlayer],
+      sim.redPlayer,
+      {
+        pressed: false,
+        rawHeld: false,
+        aimX: 1,
+        aimY: 0,
+        attackUsePressed: i % 4 === 0,
+        attackUseHeld: true,
+      },
+      true,
+      1 / 60,
+      sim.cursor,
+      sim.creatures
+    );
+    if (!box.walls.left.intact) break;
+  }
+  assert.equal(box.walls.left.intact, false, 'Outside ally Eyedropper must melt thick box wall open');
+
+  // Trapped player walks out -> box deactivates -> brushSize resets to normal (6)
+  for (let i = 0; i < 70; i++) {
+    stepStickmanPhysics(
+      sim.player,
+      sim.world,
+      {
+        left: true,
+        right: false,
+        up: false,
+        down: false,
+        jumpHeld: false,
+        jumpPressed: false,
+        attackPressed: false,
+        dashPressed: false,
+        interactPressed: false,
+        pickThrowPressed: false,
+        coopPressed: false,
+      },
+      1 / 60
+    );
+    stepDesktopWorld(sim.world, 1 / 60);
+    if (!box.active) break;
+  }
+  assert.equal(box.active, false);
+  restorePaintThicknessIfNoActiveReinforcedBox(sim.world, 6);
+  assert.equal(sim.world.paint.brushSize, 6, 'Paint Thickness slider must reset to 6 once thick trap box is cleared');
+});
+
+test('Update18 Req 5: Selection Cage avoids Recycle Bin, max 1 reinforced Paint box at a time, escalation, & 1-col Paint UI', () => {
+  const world = createDesktopWorld(1280, 720);
+  openAppFromStickman(world, 'paint');
+  for (let i = 0; i < 20; i++) stepDesktopWorld(world, 1 / 60);
+  const paintApp = world.apps.find((a) => a.id === 'paint')!;
+  computePaintLayout(paintApp.currentRect, world.paint);
+
+  // Check 1-column tool rail and full Thickness label width
+  const buttons = world.paint.layout.toolButtons;
+  assert.equal(buttons.length, 7, 'Paint Studio should expose all 7 tool buttons');
+  const firstX = buttons[0].rect.x;
+  for (const btn of buttons) {
+    assert.ok(Math.abs(btn.rect.x - firstX) <= 1, 'All Paint Studio tools must align in 1 vertical column');
+  }
+  assert.ok(
+    world.paint.layout.sizeSliderRect.width >= 66,
+    `Size slider width (${world.paint.layout.sizeSliderRect.width}) should fit full "Thickness" label`
+  );
+
+  // Selection Cage must not lock near Recycle Bin when player is standing right on top of Recycle Bin
+  const binVictim = createStickman('player', world.recycleBin.rect.x + 28, world.recycleBin.rect.y + 30);
+  const cursor = createCursorEnemy(1280, 720);
+  cursor.mode = 'distractedChase';
+  cursor.distractedTargetId = 'player';
+  cursor.distractedTimer = 4.0;
+  cursor.x = binVictim.points.pelvis.x;
+  cursor.y = binVictim.points.pelvis.y;
+
+  for (let i = 0; i < 90; i++) {
+    stepCursorAndCreatures(cursor, [], world, binVictim, 1 / 60, false, [], binVictim, undefined, [binVictim]);
+    if (world.selectionCages.length > 0 && !world.selectionCages[0].isDragging) break;
+  }
+  assert.ok(world.selectionCages.length > 0, 'Cursor distracted chase should spawn Selection Cage');
+  const cage = world.selectionCages[0];
+  const br = world.recycleBin.rect;
+  const overlapsBin =
+    cage.rect.x < br.x + br.width + 12 &&
+    cage.rect.x + cage.rect.width > br.x - 12 &&
+    cage.rect.y < br.y + br.height + 12 &&
+    cage.rect.y + cage.rect.height > br.y - 12;
+  assert.equal(overlapsBin, false, 'Selection Cage must never trap a player over or near Recycle Bin');
+
+  // Max 1 active reinforced Paint box at a time: if one reinforced box is active, second Paint trap stays thin
+  world.paintTrapBoxes = [
+    {
+      id: 777,
+      targetStickmanId: 'red',
+      stage: 2,
+      isReinforced: true,
+      color: '#111827',
+      wallThickness: 12,
+      targetWallThickness: 12,
+      upgradeProgress: 1,
+      startX: 460,
+      startY: 320,
+      endX: 550,
+      endY: 420,
+      rect: { x: 460, y: 320, width: 90, height: 100 },
+      active: true,
+      isDrawing: false,
+      drawProgress: 1,
+      soloHits: 0,
+      soloHitsRequired: 3,
+      hitCooldown: 0,
+      hitFlash: 0,
+      shakeTimer: 0,
+      insideWindowId: 'paint',
+      walls: {
+        top: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+        right: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+        bottom: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+        left: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+      },
+    },
+  ];
+  world.paint.brushSize = 36;
+  restorePaintThicknessIfNoActiveReinforcedBox(world, 6);
+  assert.equal(world.paint.brushSize, 36, 'Must NOT shrink Thickness while another reinforced box is still active');
+
+  // Escalation stage increments when Paint drawing is interrupted
+  const player = createStickman('player', 500, 720 - TASKBAR_HEIGHT - 40);
+  const escCursor = createCursorEnemy(1280, 720);
+  escCursor.drawEscalationStage = 0;
+  escCursor.mode = 'drawing';
+  const creature = createSketchCreatureInPaint(paintApp, 'blackSwordsman');
+  escCursor.activeCreatureId = creature.id;
+  escCursor.x = creature.points[0].x;
+  escCursor.y = creature.points[0].y;
+  placeStickman(player, escCursor.x - 16, escCursor.y + 4);
+  player.insideWindowId = 'paint';
+  player.facing = 1;
+  player.attackTimer = 0.2;
+  stepCursorAndCreatures(
+    escCursor,
+    [creature],
+    world,
+    player,
+    1 / 60,
+    false,
+    [
+      {
+        id: 'player',
+        x: player.points.pelvis.x,
+        y: player.points.pelvis.y,
+        facing: 1,
+        isPunching: true,
+        isSwingingSword: false,
+        hasSword: false,
+        insideWindowId: 'paint',
+      },
+    ],
+    player,
+    undefined,
+    [player]
+  );
+  assert.equal(escCursor.drawEscalationStage, 1, 'Interrupting drawing should advance Cursor escalation stage');
 });

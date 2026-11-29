@@ -1,4 +1,5 @@
 import {
+  DesktopWorld,
   PaintLayoutRects,
   PaintStudioState,
   PaintToolId,
@@ -252,6 +253,23 @@ export function setActivePaintSize(paint: PaintStudioState, nextSize: number): v
   } else {
     paint.brushSize = clampNum(Math.round(nextSize), 1, 48);
   }
+}
+
+export function restorePaintThicknessIfNoActiveReinforcedBox(
+  world: Pick<DesktopWorld, 'paint' | 'paintTrapBoxes'>,
+  defaultThickness = 6
+): boolean {
+  const hasActiveReinforced = (world.paintTrapBoxes ?? []).some(
+    (b) => b.active && b.isReinforced
+  );
+  if (hasActiveReinforced) {
+    return false;
+  }
+  if (world.paint.brushSize !== defaultThickness) {
+    world.paint.brushSize = clampNum(Math.round(defaultThickness), 1, 48);
+    return true;
+  }
+  return false;
 }
 
 export function pushUndoSnapshot(paint: PaintStudioState, snapshot: Uint8ClampedArray): void {
@@ -727,9 +745,9 @@ export function computePaintLayout(windowRect: Rect, paint: PaintStudioState): v
   const compact = windowRect.width < 560 || bodyH < 260;
   lay.compact = compact;
 
-  const topH = compact ? 26 : 38;
+  const topH = compact ? 25 : 38;
   const paletteH = compact ? 20 : 34;
-  const railW = compact ? 50 : 74;
+  const railW = compact ? 32 : 44;
 
   lay.topBarRect = { x: windowRect.x, y: bodyY, width: windowRect.width, height: topH };
   const midH = Math.max(12, bodyH - topH - paletteH);
@@ -774,61 +792,60 @@ export function computePaintLayout(windowRect: Rect, paint: PaintStudioState): v
 
   const clearW = compact ? 20 : 54;
   lay.clearRect = { x: curX, y: by, width: clearW, height: bh };
-  curX += clearW + (compact ? 6 : 10);
+  curX += clearW + (compact ? 5 : 10);
 
   lay.activeColorRect = { x: curX, y: by, width: bh, height: bh };
   curX += bh + 3;
   const pickerW = compact ? 18 : 26;
   lay.customPickerToggleRect = { x: curX, y: by, width: pickerW, height: bh };
-  curX += pickerW + (compact ? 6 : 14);
+  curX += pickerW + (compact ? 4 : 8);
+
+  // Shape Fill/Outline Toggle neatly integrated into top bar
+  lay.shapeStyleRect = { x: curX, y: by, width: bh, height: bh };
+  curX += bh + (compact ? 5 : 12);
 
   const rightBound = windowRect.x + windowRect.width - px;
   const slidersAvail = Math.max(0, rightBound - curX);
-  const sliderGap = compact ? 6 : 14;
+  const sliderGap = compact ? 5 : 10;
   if (slidersAvail >= 72) {
-    const sw = (slidersAvail - sliderGap * 2) / 3;
-    lay.sizeSliderRect = { x: curX, y: by, width: sw, height: bh };
-    lay.opacitySliderRect = { x: curX + sw + sliderGap, y: by, width: sw, height: bh };
-    lay.hardnessSliderRect = { x: curX + (sw + sliderGap) * 2, y: by, width: sw, height: bh };
+    const usableW = slidersAvail - sliderGap * 2;
+    const sizeW = usableW * 0.38;
+    const otherW = usableW * 0.31;
+    lay.sizeSliderRect = { x: curX, y: by, width: sizeW, height: bh };
+    lay.opacitySliderRect = { x: curX + sizeW + sliderGap, y: by, width: otherW, height: bh };
+    lay.hardnessSliderRect = {
+      x: curX + sizeW + otherW + sliderGap * 2,
+      y: by,
+      width: otherW,
+      height: bh,
+    };
   } else {
     lay.sizeSliderRect = { x: 0, y: 0, width: 0, height: 0 };
     lay.opacitySliderRect = { x: 0, y: 0, width: 0, height: 0 };
     lay.hardnessSliderRect = { x: 0, y: 0, width: 0, height: 0 };
   }
 
-  // Left Tool Rail: 2 columns x 4 rows (7 tools + Fill/Outline Shape Mode toggle in slot 8)
-  const railPadX = compact ? 4 : 8;
-  const railPadY = compact ? 4 : 8;
-  const colGap = compact ? 3 : 6;
-  const rowGap = compact ? 3 : 6;
-  const maxBtnW = Math.floor((railW - railPadX * 2 - colGap) / 2);
-  const maxBtnH = Math.floor((midH - railPadY * 2 - rowGap * 3) / 4);
-  const btnSize = clampNum(Math.min(compact ? 19 : 28, maxBtnW, maxBtnH), 12, 30);
-  const gridTotalW = btnSize * 2 + colGap;
-  const gridStartX = lay.toolRailRect.x + (railW - gridTotalW) * 0.5;
-  const gridStartY = lay.toolRailRect.y + railPadY;
+  // Left Tool Rail: strictly 1 single vertical column of the 7 tools
+  const railPadX = compact ? 4 : 7;
+  const railPadY = compact ? 3 : 8;
+  const rowGap = compact ? 2 : 5;
+  const toolCount = PAINT_TOOL_ORDER.length;
+  const maxBtnW = Math.floor(railW - railPadX * 2);
+  const maxBtnH = Math.floor((midH - railPadY * 2 - rowGap * (toolCount - 1)) / toolCount);
+  const btnSize = clampNum(Math.min(compact ? 22 : 28, maxBtnW, maxBtnH), 12, 30);
+  const colTotalH = btnSize * toolCount + rowGap * (toolCount - 1);
+  const gridStartX = lay.toolRailRect.x + (railW - btnSize) * 0.5;
+  const gridStartY = lay.toolRailRect.y + Math.max(railPadY, (midH - colTotalH) * 0.5);
 
-  lay.toolButtons = PAINT_TOOL_ORDER.map((id, idx) => {
-    const col = idx % 2;
-    const row = Math.floor(idx / 2);
-    return {
-      id,
-      rect: {
-        x: gridStartX + col * (btnSize + colGap),
-        y: gridStartY + row * (btnSize + rowGap),
-        width: btnSize,
-        height: btnSize,
-      },
-    };
-  });
-
-  // Slot 8 (col 1, row 3): Shape Fill/Outline Toggle
-  lay.shapeStyleRect = {
-    x: gridStartX + 1 * (btnSize + colGap),
-    y: gridStartY + 3 * (btnSize + rowGap),
-    width: btnSize,
-    height: btnSize,
-  };
+  lay.toolButtons = PAINT_TOOL_ORDER.map((id, idx) => ({
+    id,
+    rect: {
+      x: gridStartX,
+      y: gridStartY + idx * (btnSize + rowGap),
+      width: btnSize,
+      height: btnSize,
+    },
+  }));
 
   // Bottom Palette Bar
   const swSize = compact ? 14 : 22;

@@ -190,7 +190,6 @@ function updateActorInkSteps(
 
   const puddles = world.inkPuddles ?? [];
   let touchedPuddle: InkPuddleState | null = null;
-  let insidePuddleCore = false;
   const contacts = footContactsX.length > 0 ? footContactsX : [footX];
 
   for (const p of puddles) {
@@ -203,9 +202,6 @@ function updateActorInkSteps(
     }
     if (distX <= p.radius + 7 && Math.abs(surfaceY - p.y) <= 14) {
       touchedPuddle = p;
-      if (distX <= p.radius * 0.55) {
-        insidePuddleCore = true;
-      }
       break;
     }
   }
@@ -213,10 +209,8 @@ function updateActorInkSteps(
   if (touchedPuddle) {
     actor.footInkColor = touchedPuddle.color;
     actor.footInkSteps = FOOTPRINT_MAX_STEPS;
-    if (insidePuddleCore) {
-      actor.footInkStrideAcc = 0;
-      return;
-    }
+    actor.footInkStrideAcc = 0;
+    return;
   }
 
   const remaining = actor.footInkSteps ?? 0;

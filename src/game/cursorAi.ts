@@ -32,6 +32,7 @@ import {
 } from './physics';
 import {
   computePaintLayout,
+  restorePaintThicknessIfNoActiveReinforcedBox,
   setActivePaintSize,
   syncPickerFromColor,
 } from './paintEngine';
@@ -168,6 +169,13 @@ export function createCursorEnemy(worldWidth: number, worldHeight: number): Curs
     paintTrapTotalCount: 0,
     activeTrapBoxId: null,
     trapTargetStickmanId: null,
+    trapWantReinforced: false,
+    trapEdgeSide: -1,
+    trapSlammedAtEdge: false,
+    drawEscalationStage: 0,
+    pendingPaintColor: null,
+    pendingDrawYOffset: 0,
+    postTrapResumeDraw: false,
   };
 }
 
@@ -223,15 +231,67 @@ function steerCursorToward(
   return Math.hypot(targetX - cursor.x, targetY - cursor.y);
 }
 
-function getPaintCanvasCenter(paintApp: TaskbarApp): { cx: number; cy: number; scale: number } {
+function getPaintCanvasCenter(
+  paintApp: TaskbarApp,
+  yOffset = 0
+): { cx: number; cy: number; scale: number } {
   const r = paintApp.currentRect;
   const bodyTop = r.y + WINDOW_TITLEBAR_HEIGHT;
   const bodyH = Math.max(60, r.height - WINDOW_TITLEBAR_HEIGHT);
   const availW = Math.max(80, r.width - 52);
   const cx = r.x + 42 + availW * 0.5;
-  const cy = bodyTop + bodyH * 0.52;
+  const cy = clamp(bodyTop + bodyH * 0.52 + yOffset, bodyTop + 34, r.y + r.height - 32);
   const scale = clamp(Math.min(availW / 96, bodyH / 88), 0.72, 1.08);
   return { cx, cy, scale };
+}
+
+function isStickmanEligibleForTrap(world: DesktopWorld, s: Stickman): boolean {
+  return (
+    !s.eliminated &&
+    !s.trappedInBin &&
+    !s.cursorGrabbed &&
+    !world.selectionCages.some((c) => c.active && c.targetStickmanId === s.id) &&
+    !(world.paintTrapBoxes ?? []).some((b) => b.active && b.targetStickmanId === s.id)
+  );
+}
+
+function hasActiveReinforcedPaintBox(world: DesktopWorld): boolean {
+  return (world.paintTrapBoxes ?? []).some((b) => b.active && b.isReinforced);
+}
+
+function findPaintSwatchForColor(
+  world: DesktopWorld,
+  desiredHex: string
+): { color: string; rect: { x: number; y: number; width: number; height: number } } | null {
+  const swatches = world.paint.layout.swatchRects;
+  if (!swatches || swatches.length === 0) return null;
+  const upper = desiredHex.toUpperCase();
+  const exact = swatches.find((sw) => sw.color.toUpperCase() === upper);
+  if (exact) return exact;
+  return swatches.find((sw) => sw.color.toUpperCase() !== '#FFFFFF') ?? swatches[0];
+}
+
+function getSafeSelectionCageWallTarget(
+  world: DesktopWorld,
+  pelvisX: number,
+  pelvisY: number,
+  floorY: number
+): { wallDir: -1 | 1; throwTargetX: number; throwTargetY: number } {
+  let wallDir: -1 | 1 = pelvisX < world.width * 0.5 ? -1 : 1;
+  let throwTargetY = clamp(pelvisY, 185, floorY - 56);
+  const bin = world.recycleBin.rect;
+  const safeLeftCageMinBottom = bin.y + bin.height + 114 + 28; // cageTop >= bin.bottom + 28px
+
+  if (wallDir === -1) {
+    if (floorY >= safeLeftCageMinBottom + 12) {
+      throwTargetY = clamp(Math.max(throwTargetY, safeLeftCageMinBottom - 48), 185, floorY - 56);
+    } else {
+      // Viewport too short vertically to place left cage safely below Recycle Bin -> use right screen edge
+      wallDir = 1;
+    }
+  }
+  const throwTargetX = wallDir === -1 ? 34 : world.width - 34;
+  return { wallDir, throwTargetX, throwTargetY };
 }
 
 export function getCursorStrokePosition(
@@ -423,24 +483,24 @@ export function createSketchCreatureInPaint(
   }
 
   if (kind === 'inkColossus') {
-    // Larger, heavier, horned Ink Colossus wielding a thick ink war-club (~1.44x size, takes >6s to draw)
-    const cScale = scale * 1.44;
+    // Non-stickman Heavy Armored Ink Gargoyle/Behemoth (distinct hunched carapace, broad pauldrons, curved horns, beast legs & spiked war-mace)
+    const cScale = scale * 1.48;
     const rawOffsets: Array<{ dx: number; dy: number; r: number }> = [
-      { dx: 0, dy: 6, r: 7.5 }, // 0: pelvis
-      { dx: 0, dy: -8, r: 8.0 }, // 1: chest
-      { dx: 0, dy: -20, r: 6.5 }, // 2: neck
-      { dx: 0, dy: -30, r: 10.2 }, // 3: head
-      { dx: -11, dy: -9, r: 5.5 }, // 4: lElbow
-      { dx: -18, dy: 5, r: 5.5 }, // 5: lHand
-      { dx: 12, dy: -10, r: 5.5 }, // 6: rElbow
-      { dx: 20, dy: 0, r: 5.8 }, // 7: rHand
-      { dx: -7, dy: 21, r: 6.0 }, // 8: lKnee
-      { dx: -10, dy: 34, r: 6.0 }, // 9: lFoot
-      { dx: 8, dy: 21, r: 6.0 }, // 10: rKnee
-      { dx: 11, dy: 34, r: 6.0 }, // 11: rFoot
-      { dx: 42, dy: -21, r: 6.2 }, // 12: heavyClubTip
-      { dx: -9, dy: -41, r: 4.5 }, // 13: lHorn
-      { dx: 9, dy: -41, r: 4.5 }, // 14: rHorn
+      { dx: 0, dy: 10, r: 9.0 }, // 0: lower carapace pelvis
+      { dx: 0, dy: -6, r: 10.5 }, // 1: armored chest carapace
+      { dx: 0, dy: -19, r: 8.5 }, // 2: hunched collar ridge
+      { dx: 0, dy: -31, r: 10.8 }, // 3: horned beast skull
+      { dx: -16, dy: -10, r: 7.2 }, // 4: lPauldron/Elbow
+      { dx: -22, dy: 7, r: 6.5 }, // 5: lClaw
+      { dx: 16, dy: -11, r: 7.2 }, // 6: rPauldron/Elbow
+      { dx: 24, dy: 3, r: 6.8 }, // 7: rClaw
+      { dx: -11, dy: 24, r: 7.0 }, // 8: lStompKnee
+      { dx: -14, dy: 37, r: 7.2 }, // 9: lBeastFoot
+      { dx: 11, dy: 24, r: 7.0 }, // 10: rStompKnee
+      { dx: 14, dy: 37, r: 7.2 }, // 11: rBeastFoot
+      { dx: 48, dy: -22, r: 7.5 }, // 12: spikedWarMaceHead
+      { dx: -13, dy: -45, r: 5.0 }, // 13: lCurvedHorn
+      { dx: 13, dy: -45, r: 5.0 }, // 14: rCurvedHorn
     ];
 
     const localOffsets = rawOffsets.map((o) => ({ dx: o.dx * cScale, dy: o.dy * cScale }));
@@ -451,12 +511,12 @@ export function createSketchCreatureInPaint(
     const steps: DrawnCreatureStep[] = [
       {
         kind: 'circle',
-        label: 'head',
+        label: 'skull',
         addPoints: [3],
         segments: [],
         circlePointIndex: 3,
-        circleRadius: 10.2 * cScale,
-        strokeDuration: 0.58,
+        circleRadius: 10.8 * cScale,
+        strokeDuration: 0.6,
       },
       {
         kind: 'polyline',
@@ -467,11 +527,11 @@ export function createSketchCreatureInPaint(
           { a: 3, b: 13 },
           { a: 3, b: 14 },
         ],
-        strokeDuration: 0.56,
+        strokeDuration: 0.58,
       },
       {
         kind: 'polyline',
-        label: 'spine',
+        label: 'carapace',
         addPoints: [2, 1, 0],
         tracePoints: [3, 2, 1, 0],
         segments: [
@@ -479,18 +539,19 @@ export function createSketchCreatureInPaint(
           { a: 2, b: 1 },
           { a: 1, b: 0 },
         ],
-        strokeDuration: 0.68,
+        strokeDuration: 0.72,
       },
       {
         kind: 'polyline',
         label: 'shoulders',
         addPoints: [4, 6],
-        tracePoints: [4, 1, 6],
+        tracePoints: [4, 1, 6, 4],
         segments: [
           { a: 1, b: 4 },
           { a: 1, b: 6 },
+          { a: 4, b: 6 },
         ],
-        strokeDuration: 0.66,
+        strokeDuration: 0.7,
       },
       {
         kind: 'polyline',
@@ -501,7 +562,7 @@ export function createSketchCreatureInPaint(
           { a: 0, b: 8 },
           { a: 8, b: 9 },
         ],
-        strokeDuration: 0.64,
+        strokeDuration: 0.66,
       },
       {
         kind: 'polyline',
@@ -512,7 +573,7 @@ export function createSketchCreatureInPaint(
           { a: 0, b: 10 },
           { a: 10, b: 11 },
         ],
-        strokeDuration: 0.64,
+        strokeDuration: 0.66,
       },
       {
         kind: 'polyline',
@@ -523,7 +584,7 @@ export function createSketchCreatureInPaint(
           { a: 2, b: 4 },
           { a: 4, b: 5 },
         ],
-        strokeDuration: 0.64,
+        strokeDuration: 0.66,
       },
       {
         kind: 'polyline',
@@ -542,7 +603,7 @@ export function createSketchCreatureInPaint(
         addPoints: [12],
         tracePoints: [7, 12],
         segments: [{ a: 7, b: 12 }],
-        strokeDuration: 0.9,
+        strokeDuration: 0.92,
       },
     ];
 
@@ -565,7 +626,7 @@ export function createSketchCreatureInPaint(
       hasSword: false,
       hasHeavyWeapon: false,
       isComplete: false,
-      color: '#4C1D95',
+      color: '#8B5CF6',
       facing: 1,
       grounded: false,
       hopCooldown: 0.55,
@@ -1147,6 +1208,9 @@ function interruptActiveDrawingFromCombat(
   cursor.mode = 'stalk';
   cursor.visual = 'pointer';
   cursor.activeCreatureId = null;
+  cursor.drawEscalationStage = Math.min(3, (cursor.drawEscalationStage ?? 0) + 1);
+  cursor.postTrapResumeDraw = false;
+  cursor.pendingDrawYOffset = 0;
   cursor.drawCooldown = 5.5;
   cursor.decisionCooldown = 0.85;
   cursor.modeTimer = 0;
@@ -1243,7 +1307,7 @@ function stepActiveDrawnCreature(
   const hasBothLegs = hasLeftLeg && hasRightLeg;
   const hasOneLeg = hasLeftLeg || hasRightLeg;
   const isColossus = creature.kind === 'inkColossus';
-  const scaleM = isColossus ? 1.44 : 1;
+  const scaleM = isColossus ? 1.48 : 1;
   const canUseSword = Boolean(creature.hasSword && !creature.swordDisarmedByTool && hasSeg(6, 7) && hasSeg(7, 12));
   const canUseHeavyWeapon = Boolean(
     creature.hasHeavyWeapon && !creature.swordDisarmedByTool && hasSeg(6, 7) && hasSeg(7, 12)
@@ -1251,8 +1315,8 @@ function stepActiveDrawnCreature(
   const canUseWeapon = canUseSword || canUseHeavyWeapon;
   const syncColossusHorns = (hx: number, hy: number) => {
     if (!isColossus) return;
-    if (mask[13]) setPt(13, hx - 12, hy - 14);
-    if (mask[14]) setPt(14, hx + 12, hy - 14);
+    if (mask[13]) setPt(13, hx - 16, hy - 18);
+    if (mask[14]) setPt(14, hx + 16, hy - 18);
   };
 
   // Check if enemy is currently impaled / pinned by a thrown warning triangle
@@ -2122,6 +2186,7 @@ function damagePaintTrapBox(
     box.active = false;
     const idx = world.paintTrapBoxes?.indexOf(box) ?? -1;
     if (idx >= 0) world.paintTrapBoxes!.splice(idx, 1);
+    restorePaintThicknessIfNoActiveReinforcedBox(world, 6);
     events.paintBoxBroken = true;
     addClickRipple(
       cursor,
@@ -2577,9 +2642,11 @@ export function stepCursorAndCreatures(
         cursor.mode === 'windowSmash' ||
         cursor.mode === 'trapMoveToPaintRect' ||
         cursor.mode === 'trapMoveToTarget' ||
+        cursor.mode === 'trapEdgeSlam' ||
         cursor.mode === 'trapDrawBox' ||
         cursor.mode === 'trapUpgradeThickness'
       ) {
+        cursor.postTrapResumeDraw = false;
         cursor.mode = 'stalk';
         cursor.modeTimer = 0;
       }
@@ -2811,22 +2878,8 @@ export function stepCursorAndCreatures(
         (a) => a.id !== 'browser' && (a.status === 'closed' || a.status === 'minimized')
       );
       const activeCreatures = creatures.filter((c) => c.status === 'active');
-      const eligibleBinVictims = stickmen.filter(
-        (s) =>
-          !s.eliminated &&
-          !s.trappedInBin &&
-          !s.cursorGrabbed &&
-          !world.selectionCages.some((c) => c.active && c.targetStickmanId === s.id) &&
-          !(world.paintTrapBoxes ?? []).some((b) => b.active && b.targetStickmanId === s.id)
-      );
-      const eligibleTrapTargets = stickmen.filter(
-        (s) =>
-          !s.eliminated &&
-          !s.trappedInBin &&
-          !s.cursorGrabbed &&
-          !world.selectionCages.some((c) => c.active && c.targetStickmanId === s.id) &&
-          !(world.paintTrapBoxes ?? []).some((b) => b.active && b.targetStickmanId === s.id)
-      );
+      const eligibleBinVictims = stickmen.filter((s) => isStickmanEligibleForTrap(world, s));
+      const eligibleTrapTargets = stickmen.filter((s) => isStickmanEligibleForTrap(world, s));
 
       // 0. If someone is trapped in Recycle Bin, return to Recycle them
       if (world.recycleBin.trappedCharacterId) {
@@ -2846,11 +2899,14 @@ export function stepCursorAndCreatures(
         eligibleTrapTargets.length > 0 &&
         Math.random() < ((cursor.paintTrapTotalCount ?? 0) === 0 ? 0.62 : 0.56)
       ) {
-        // 2a. Two-Stage Paint Rectangle Box Trap (select Rectangle tool -> draw box -> Stage 2 Thickness slider upgrade)
+        // 2a. Paint Rectangle Box Trap (respects max 1 active thick box rule and strict pre-trap eligibility)
         const chosenTrapTarget =
           eligibleTrapTargets.find((s) => s.id === player.id) ??
           eligibleTrapTargets[Math.floor(Math.random() * eligibleTrapTargets.length)];
         cursor.trapTargetStickmanId = chosenTrapTarget.id;
+        cursor.trapWantReinforced =
+          (cursor.paintTrapTotalCount ?? 0) >= 1 && !hasActiveReinforcedPaintBox(world);
+        cursor.postTrapResumeDraw = false;
         cursor.mode = 'trapMoveToPaintRect';
         cursor.targetAppId = 'paint';
         cursor.modeTimer = 0;
@@ -3090,30 +3146,37 @@ export function stepCursorAndCreatures(
         cursor.grabReachProgress = 0;
       }
       if (dist < 32 && cursor.modeTimer > 0.12 && target.dashTimer <= 0) {
-        cursor.mode = 'distractedCarrySlam';
-        cursor.visual = 'grab';
-        cursor.grabReachProgress = 1;
-        cursor.grabHoldTime = 0;
-        cursor.modeTimer = 0;
-        target.cursorGrabbed = true;
-        target.wallClingSide = 0;
-        target.wallClingTimer = 0;
-        target.hangState = null;
-        target.hangPullUpTimer = 0;
-        target.ledgeClimbTimer = 0;
-        target.hangKickTimer = 0;
-        target.standingSurface = null;
-        target.insideWindowId = null;
-        target.grounded = false;
+        if (!isStickmanEligibleForTrap(world, target)) {
+          cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
+          cursor.visual = 'pointer';
+          cursor.grabReachProgress = 0;
+          cursor.modeTimer = 0;
+        } else {
+          cursor.mode = 'distractedCarrySlam';
+          cursor.visual = 'grab';
+          cursor.grabReachProgress = 1;
+          cursor.grabHoldTime = 0;
+          cursor.modeTimer = 0;
+          target.cursorGrabbed = true;
+          target.wallClingSide = 0;
+          target.wallClingTimer = 0;
+          target.hangState = null;
+          target.hangPullUpTimer = 0;
+          target.ledgeClimbTimer = 0;
+          target.hangKickTimer = 0;
+          target.standingSurface = null;
+          target.insideWindowId = null;
+          target.grounded = false;
 
-        const wallDir: -1 | 1 = tPelvis.x < world.width * 0.5 ? -1 : 1;
-        cursor.smashDirection = wallDir;
-        cursor.throwTargetX = wallDir === -1 ? 34 : world.width - 34;
-        cursor.throwTargetY = clamp(tPelvis.y, 185, floorY - 56);
-        addClickRipple(cursor, tPelvis.x, tPelvis.y, '#F97316');
-        events.grabbedPlayer = true;
-        events.impactX = tPelvis.x;
-        events.impactY = tPelvis.y;
+          const safeTarget = getSafeSelectionCageWallTarget(world, tPelvis.x, tPelvis.y, floorY);
+          cursor.smashDirection = safeTarget.wallDir;
+          cursor.throwTargetX = safeTarget.throwTargetX;
+          cursor.throwTargetY = safeTarget.throwTargetY;
+          addClickRipple(cursor, tPelvis.x, tPelvis.y, '#F97316');
+          events.grabbedPlayer = true;
+          events.impactX = tPelvis.x;
+          events.impactY = tPelvis.y;
+        }
       }
     }
   } else if (cursor.mode === 'distractedCarrySlam') {
@@ -3710,7 +3773,28 @@ export function stepCursorAndCreatures(
     }
   } else if (cursor.mode === 'drawMoveToPaint') {
     const paint = world.apps.find((a) => a.id === 'paint')!;
-    if (paint.status === 'closed' || paint.status === 'minimized') {
+    const escStage = cursor.drawEscalationStage ?? 0;
+
+    // Escalation Stage 2 / 3+: before drawing next threat, divert to trap an eligible player inside Paint first (unless already done for this draw cycle)
+    if (escStage >= 2 && !cursor.postTrapResumeDraw) {
+      const eligible = stickmen.filter((s) => isStickmanEligibleForTrap(world, s));
+      if (eligible.length > 0) {
+        const chosen =
+          eligible.find((s) => s.id === player.id) ??
+          eligible[Math.floor(Math.random() * eligible.length)];
+        cursor.trapTargetStickmanId = chosen.id;
+        cursor.trapWantReinforced = escStage >= 3 && !hasActiveReinforcedPaintBox(world);
+        cursor.postTrapResumeDraw = true;
+        cursor.pendingDrawYOffset = escStage >= 3 ? -26 : 0;
+        cursor.mode = 'trapMoveToPaintRect';
+        cursor.targetAppId = 'paint';
+        cursor.modeTimer = 0;
+      }
+    }
+
+    if (cursor.mode !== 'drawMoveToPaint') {
+      // Redirected to Paint trap above
+    } else if (paint.status === 'closed' || paint.status === 'minimized') {
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
       const tx = paint.taskbarRect.x + paint.taskbarRect.width * 0.5;
@@ -3729,10 +3813,20 @@ export function stepCursorAndCreatures(
     } else if (paint.status === 'opening') {
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
-      const { cx, cy } = getPaintCanvasCenter(paint);
+      const desiredLevel = escStage >= 2 ? 2 : escStage === 1 ? 1 : 0;
+      paint.targetExpandLevel = Math.max(paint.targetExpandLevel ?? 0, desiredLevel);
+      const { cx, cy } = getPaintCanvasCenter(paint, cursor.pendingDrawYOffset ?? 0);
       steerCursorToward(cursor, cx, cy, world, clampedDt, 880, 3800);
       cursor.modeTimer = 0;
     } else if (paint.status === 'open') {
+      const desiredLevel = escStage >= 2 ? 2 : escStage === 1 ? 1 : 0;
+      paint.targetExpandLevel = Math.max(paint.targetExpandLevel ?? 0, desiredLevel);
+      if (escStage >= 1 && paint.dragOffsetY > -36 && !paint.isMaximized) {
+        // Stage 1+: visibly raise Paint Studio upward slightly
+        const targetY = Math.max(20, paint.currentRect.y - 36);
+        moveWindowByCursor(world, 'paint', paint.currentRect.x, targetY, clampedDt, 640);
+      }
+
       const pr = paint.currentRect;
       const appsTopFirst = getAppsInZOrder(world, true);
       const paintZIndex = appsTopFirst.findIndex((a) => a.id === 'paint');
@@ -3758,30 +3852,77 @@ export function stepCursorAndCreatures(
         cursor.modeTimer = 0;
       } else {
         if (occludingApps.length > 0) {
-          // If an immovable/maximized window or cooldown-skipped blocker covers Paint, bring Paint to front cleanly
           bringWindowToFront(world, 'paint');
         }
-        cursor.visual = 'pen';
-        cursor.grabReachProgress = 0;
-        const { cx, cy } = getPaintCanvasCenter(paint);
-        const dist = steerCursorToward(cursor, cx, cy, world, clampedDt, 900, 4000);
-        if (dist < 22) {
-          const drawKind: DrawnCreatureKind = cursor.preferredDrawKind ?? 'blackSwordsman';
-          const creature = createSketchCreatureInPaint(paint, drawKind);
-          creatures.push(creature);
-          cursor.activeCreatureId = creature.id;
-          cursor.drawSequenceCount = (cursor.drawSequenceCount ?? 0) + 1;
-          cursor.preferredDrawKind = drawKind === 'blackSwordsman' ? 'inkColossus' : 'blackSwordsman';
-          cursor.mode = 'drawing';
-          cursor.modeTimer = 0;
-          events.startedDrawing = true;
-        } else if (cursor.modeTimer > 2.4) {
-          cursor.mode = 'stalk';
+        // Wait briefly if Stage 1+ enlargement is still opening out
+        if (desiredLevel > 0 && (paint.customExpandLevel ?? 0) < desiredLevel - 0.18 && cursor.modeTimer < 0.65) {
           cursor.visual = 'pointer';
-          cursor.decisionCooldown = 0.5;
+          cursor.grabReachProgress = 0;
+          const { cx, cy } = getPaintCanvasCenter(paint, cursor.pendingDrawYOffset ?? 0);
+          steerCursorToward(cursor, cx, cy, world, clampedDt, 760, 3400);
+        } else {
+          if (world.paint.layout.swatchRects.length === 0) {
+            computePaintLayout(paint.currentRect, world.paint);
+          }
+          const drawKind: DrawnCreatureKind = cursor.preferredDrawKind ?? 'blackSwordsman';
+          const desiredDrawColor = drawKind === 'inkColossus' ? '#8B5CF6' : '#1E293B';
+          const needPaletteSwitch =
+            world.paint.color.toUpperCase() !== desiredDrawColor.toUpperCase() &&
+            world.paint.layout.swatchRects.length > 0;
+
+          if (needPaletteSwitch) {
+            const swatch = findPaintSwatchForColor(world, desiredDrawColor);
+            if (swatch) {
+              cursor.visual = 'pointer';
+              cursor.grabReachProgress = 0;
+              const swCx = swatch.rect.x + swatch.rect.width * 0.5;
+              const swCy = swatch.rect.y + swatch.rect.height * 0.5;
+              const swDist = steerCursorToward(cursor, swCx, swCy, world, clampedDt, 980, 4600);
+              if (swDist < 16 || cursor.modeTimer > 1.2) {
+                world.paint.color = swatch.color;
+                syncPickerFromColor(world.paint);
+                addClickRipple(cursor, swCx, swCy, swatch.color);
+              }
+            } else {
+              world.paint.color = desiredDrawColor;
+              syncPickerFromColor(world.paint);
+            }
+          } else {
+            cursor.visual = 'pen';
+            cursor.grabReachProgress = 0;
+            const drawYOff = escStage >= 3 ? (cursor.pendingDrawYOffset ?? -26) : 0;
+            const { cx, cy } = getPaintCanvasCenter(paint, drawYOff);
+            const dist = steerCursorToward(cursor, cx, cy, world, clampedDt, 900, 4000);
+            if (dist < 22) {
+              const creature = createSketchCreatureInPaint(paint, drawKind);
+              creature.color = world.paint.color;
+              // Apply stage vertical offset cleanly when Stage 3+ draws higher inside Paint
+              if (Math.abs(drawYOff) > 1) {
+                for (let pi = 0; pi < creature.points.length; pi++) {
+                  creature.points[pi].y += drawYOff;
+                  creature.points[pi].prevY = creature.points[pi].y;
+                  creature.localOffsets[pi].dy += drawYOff;
+                }
+              }
+              creatures.push(creature);
+              cursor.activeCreatureId = creature.id;
+              cursor.drawSequenceCount = (cursor.drawSequenceCount ?? 0) + 1;
+              cursor.preferredDrawKind = drawKind === 'blackSwordsman' ? 'inkColossus' : 'blackSwordsman';
+              cursor.postTrapResumeDraw = false;
+              cursor.mode = 'drawing';
+              cursor.modeTimer = 0;
+              events.startedDrawing = true;
+            } else if (cursor.modeTimer > 2.4) {
+              cursor.postTrapResumeDraw = false;
+              cursor.mode = 'stalk';
+              cursor.visual = 'pointer';
+              cursor.decisionCooldown = 0.5;
+            }
+          }
         }
       }
     } else {
+      cursor.postTrapResumeDraw = false;
       cursor.mode = 'stalk';
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
@@ -3826,6 +3967,8 @@ export function stepCursorAndCreatures(
         cursor.mode = 'stalk';
         cursor.visual = 'pointer';
         cursor.activeCreatureId = null;
+        cursor.drawEscalationStage = Math.min(3, (cursor.drawEscalationStage ?? 0) + 1);
+        cursor.pendingDrawYOffset = 0;
         cursor.drawCooldown = closedPaint ? 6.0 : 4.2;
         cursor.decisionCooldown = 0.8;
         cursor.modeTimer = 0;
@@ -3841,6 +3984,7 @@ export function stepCursorAndCreatures(
           cursor.mode = 'stalk';
           cursor.visual = 'pointer';
           cursor.activeCreatureId = null;
+          cursor.pendingDrawYOffset = 0;
           cursor.drawCooldown = 7.5;
           cursor.decisionCooldown = 0.9;
         } else {
@@ -3869,6 +4013,7 @@ export function stepCursorAndCreatures(
               cursor.mode = 'stalk';
               cursor.visual = 'pointer';
               cursor.activeCreatureId = null;
+              cursor.pendingDrawYOffset = 0;
               cursor.drawCooldown = 7.5;
               cursor.decisionCooldown = 1.0;
             }
@@ -3880,143 +4025,305 @@ export function stepCursorAndCreatures(
     cursor.visual = 'pointer';
     cursor.grabReachProgress = 0;
     const paint = world.apps.find((a) => a.id === 'paint');
-    if (!paint) {
+    const preTarget =
+      findStickmanById(stickmen, cursor.trapTargetStickmanId) ??
+      stickmen.find((s) => isStickmanEligibleForTrap(world, s));
+
+    if (!paint || !preTarget || !isStickmanEligibleForTrap(world, preTarget)) {
+      cursor.postTrapResumeDraw = false;
       cursor.mode = 'stalk';
+      cursor.paintTrapCooldown = 3.0;
       cursor.decisionCooldown = 0.4;
     } else if (paint.status === 'closed' || paint.status === 'minimized') {
+      paint.targetExpandLevel = 2;
       const tx = paint.taskbarRect.x + paint.taskbarRect.width * 0.5;
       const ty = paint.taskbarRect.y + paint.taskbarRect.height * 0.5;
-      const dist = steerCursorToward(cursor, tx, ty, world, clampedDt, 920, 4200);
+      const dist = steerCursorToward(cursor, tx, ty, world, clampedDt, 1180, 5600);
       if (dist < 18) {
         addClickRipple(cursor, tx, ty, paint.accent);
         if (openAppFromStickman(world, 'paint')) {
           events.openedAppId = 'paint';
           cursor.modeTimer = 0;
         }
-      } else if (cursor.modeTimer > 2.4) {
+      } else if (cursor.modeTimer > 2.2) {
+        cursor.postTrapResumeDraw = false;
         cursor.mode = 'stalk';
         cursor.paintTrapCooldown = 3.0;
         cursor.decisionCooldown = 0.5;
       }
     } else if (paint.status === 'opening') {
+      paint.targetExpandLevel = 2;
       const pr = paint.currentRect;
-      steerCursorToward(cursor, pr.x + 28, pr.y + WINDOW_TITLEBAR_HEIGHT + 72, world, clampedDt, 920, 4200);
+      steerCursorToward(cursor, pr.x + 28, pr.y + WINDOW_TITLEBAR_HEIGHT + 72, world, clampedDt, 1180, 5600);
       cursor.modeTimer = 0;
     } else if (paint.status === 'open') {
       bringWindowToFront(world, 'paint');
+      // Enlarge Paint Studio so both trapped stickman and trap box fit comfortably inside it
+      paint.targetExpandLevel = 2;
+      if ((paint.customExpandLevel ?? 0) < 1.98) {
+        paint.customExpandLevel = Math.min(2, (paint.customExpandLevel ?? 0) + clampedDt * 6.5);
+        computePaintLayout(paint.currentRect, world.paint);
+      }
       if (world.paint.layout.toolButtons.length === 0) {
         computePaintLayout(paint.currentRect, world.paint);
       }
-      const rectBtn = world.paint.layout.toolButtons.find((b) => b.id === 'rect');
-      const tx = rectBtn ? rectBtn.rect.x + rectBtn.rect.width * 0.5 : paint.currentRect.x + 28;
-      const ty = rectBtn ? rectBtn.rect.y + rectBtn.rect.height * 0.5 : paint.currentRect.y + WINDOW_TITLEBAR_HEIGHT + 80;
-      const dist = steerCursorToward(cursor, tx, ty, world, clampedDt, 980, 4500);
-      if (dist < 18 || cursor.modeTimer > 1.6) {
-        const nextStage: 1 | 2 = (cursor.paintTrapTotalCount ?? 0) >= 1 ? 2 : 1;
-        world.paint.tool = 'rect';
-        if (world.paint.color.toUpperCase() === '#FFFFFF' || world.paint.color.toUpperCase() === '#F8FAFC') {
-          world.paint.color = nextStage === 1 ? '#DC2626' : '#2563EB';
+
+      const wantReinforced =
+        (cursor.trapWantReinforced || (cursor.paintTrapTotalCount ?? 0) >= 1) &&
+        !hasActiveReinforcedPaintBox(world);
+      cursor.trapWantReinforced = wantReinforced;
+      const desiredTrapColor = wantReinforced ? '#6366F1' : '#EF4444';
+
+      if (
+        world.paint.color.toUpperCase() !== desiredTrapColor.toUpperCase() &&
+        world.paint.layout.swatchRects.length > 0
+      ) {
+        const sw = findPaintSwatchForColor(world, desiredTrapColor);
+        if (sw) {
+          const sx = sw.rect.x + sw.rect.width * 0.5;
+          const sy = sw.rect.y + sw.rect.height * 0.5;
+          const swDist = steerCursorToward(cursor, sx, sy, world, clampedDt, 1250, 6200);
+          if (swDist < 16 || cursor.modeTimer > 0.85) {
+            world.paint.color = sw.color;
+            syncPickerFromColor(world.paint);
+            addClickRipple(cursor, sx, sy, sw.color);
+          }
+        } else {
+          world.paint.color = desiredTrapColor;
           syncPickerFromColor(world.paint);
         }
-        // Ensure box starts thin before Stage 2 visibly slides Thickness upward
-        setActivePaintSize(world.paint, nextStage === 1 ? 4 : 6);
-        addClickRipple(cursor, tx, ty, world.paint.color);
+      } else {
+        const rectBtn = world.paint.layout.toolButtons.find((b) => b.id === 'rect');
+        const tx = rectBtn ? rectBtn.rect.x + rectBtn.rect.width * 0.5 : paint.currentRect.x + 28;
+        const ty = rectBtn
+          ? rectBtn.rect.y + rectBtn.rect.height * 0.5
+          : paint.currentRect.y + WINDOW_TITLEBAR_HEIGHT + 80;
+        const dist = steerCursorToward(cursor, tx, ty, world, clampedDt, 1250, 6200);
+        if (dist < 18 || cursor.modeTimer > 1.35) {
+          world.paint.tool = 'rect';
+          setActivePaintSize(world.paint, wantReinforced ? 6 : 4);
+          addClickRipple(cursor, tx, ty, world.paint.color);
 
-        const target =
-          findStickmanById(stickmen, cursor.trapTargetStickmanId) ??
-          stickmen.find((s) => !s.eliminated && !s.trappedInBin && !s.cursorGrabbed) ??
-          player;
-        cursor.trapTargetStickmanId = target.id;
-        cursor.mode = 'trapMoveToTarget';
-        cursor.modeTimer = 0;
+          cursor.trapTargetStickmanId = preTarget.id;
+          cursor.mode = 'trapMoveToTarget';
+          cursor.modeTimer = 0;
+        }
       }
     } else {
+      cursor.postTrapResumeDraw = false;
       cursor.mode = 'stalk';
       cursor.decisionCooldown = 0.4;
     }
   } else if (cursor.mode === 'trapMoveToTarget') {
-    cursor.visual = 'pen';
-    cursor.grabReachProgress = 0;
-    const target = findStickmanById(stickmen, cursor.trapTargetStickmanId) ?? player;
-    if (target.eliminated || target.trappedInBin) {
+    cursor.visual = 'grab';
+    const target = findStickmanById(stickmen, cursor.trapTargetStickmanId);
+    const paint = world.apps.find((a) => a.id === 'paint');
+    if (!target || !isStickmanEligibleForTrap(world, target) || !paint || paint.status !== 'open') {
+      cursor.postTrapResumeDraw = false;
       cursor.mode = 'stalk';
       cursor.visual = 'pointer';
+      cursor.grabReachProgress = 0;
       cursor.decisionCooldown = 0.5;
     } else {
-      const boxW = 104;
-      const boxH = 114;
-      const marginX = SCREEN_MARGIN + 8;
-      const marginTop = SCREEN_MARGIN + 8;
-      const targetFeetY = Math.max(target.points.lFoot.y, target.points.rFoot.y) + 4.5;
-      const boxBottom = clamp(
-        target.grounded ? targetFeetY : target.points.pelvis.y + 44,
-        Math.min(boxH + marginTop, floorY),
+      paint.targetExpandLevel = 2;
+      const tPelvis = target.points.pelvis;
+      const dist = steerCursorToward(cursor, tPelvis.x, tPelvis.y, world, clampedDt, 1450, 7400);
+      cursor.grabReachProgress = dist < 140 ? clamp(1 - (dist - 30) / 110, 0.12, 0.85) : 0.1;
+
+      if (dist < 32 || cursor.modeTimer > 0.72) {
+        cursor.mode = 'trapEdgeSlam';
+        cursor.visual = 'grab';
+        cursor.grabReachProgress = 1;
+        cursor.grabHoldTime = 0;
+        cursor.modeTimer = 0;
+        cursor.trapEdgeSide = tPelvis.x < world.width * 0.5 ? -1 : 1;
+        cursor.trapSlammedAtEdge = false;
+        target.cursorGrabbed = true;
+        target.wallClingSide = 0;
+        target.wallClingTimer = 0;
+        target.hangState = null;
+        target.hangPullUpTimer = 0;
+        target.ledgeClimbTimer = 0;
+        target.hangKickTimer = 0;
+        target.standingSurface = null;
+        target.insideWindowId = null;
+        target.grounded = false;
+        events.grabbedPlayer = true;
+        events.impactX = tPelvis.x;
+        events.impactY = tPelvis.y;
+        addClickRipple(cursor, tPelvis.x, tPelvis.y, '#F97316');
+      }
+    }
+  } else if (cursor.mode === 'trapEdgeSlam') {
+    cursor.visual = 'grab';
+    cursor.grabReachProgress = 1;
+    cursor.grabHoldTime += clampedDt;
+    const target = findStickmanById(stickmen, cursor.trapTargetStickmanId);
+    const paint = world.apps.find((a) => a.id === 'paint');
+    if (!target || target.eliminated || target.trappedInBin || !paint || paint.status !== 'open') {
+      if (target) target.cursorGrabbed = false;
+      cursor.postTrapResumeDraw = false;
+      cursor.mode = 'stalk';
+      cursor.visual = 'pointer';
+      cursor.grabReachProgress = 0;
+      cursor.decisionCooldown = 0.5;
+    } else {
+      paint.targetExpandLevel = 2;
+      paint.customExpandLevel = 2;
+      computePaintLayout(paint.currentRect, world.paint);
+      target.cursorGrabbed = true;
+
+      const pr = paint.currentRect;
+      const cr = world.paint.layout.canvasRect;
+      const paintInnerBottom = Math.min(
+        (cr.height > 20 ? cr.y + cr.height : pr.y + pr.height - 34),
         floorY
       );
-      const boxTop = Math.max(marginTop, boxBottom - boxH);
-      const boxX = clamp(
-        target.points.pelvis.x - boxW * 0.5,
-        marginX,
-        Math.max(marginX, world.width - marginX - boxW)
+      const paintInnerTop = Math.max(
+        SCREEN_MARGIN + 8,
+        cr.height > 20 ? cr.y + 4 : pr.y + WINDOW_TITLEBAR_HEIGHT + 28
       );
-      const dist = steerCursorToward(cursor, boxX, boxTop, world, clampedDt, 1120, 5400);
-      if (dist < 28 || cursor.modeTimer > 1.7) {
-        const nextStage: 1 | 2 = (cursor.paintTrapTotalCount ?? 0) >= 1 ? 2 : 1;
-        const boxColor =
-          world.paint.color.toUpperCase() === '#FFFFFF' || world.paint.color.toUpperCase() === '#F8FAFC'
-            ? nextStage === 1
-              ? '#DC2626'
-              : '#2563EB'
-            : world.paint.color;
-        if (!world.paintTrapBoxes) world.paintTrapBoxes = [];
-        for (let bi = world.paintTrapBoxes.length - 1; bi >= 0; bi--) {
-          if (world.paintTrapBoxes[bi].targetStickmanId === target.id) {
-            world.paintTrapBoxes.splice(bi, 1);
-          }
+      const paintInnerLeft = cr.width > 40 ? cr.x + 10 : pr.x + 48;
+      const paintInnerRight = cr.width > 40 ? cr.x + cr.width - 10 : pr.x + pr.width - 14;
+      const paintCenterX = (paintInnerLeft + paintInnerRight) * 0.5;
+      const wallDir = (cursor.trapEdgeSide ?? -1) as -1 | 1;
+      const edgeX = wallDir === -1 ? 26 : world.width - 26;
+      const edgeY = clamp(paintInnerBottom - 54, 110, floorY - 56);
+
+      if (!cursor.trapSlammedAtEdge) {
+        const edgeDist = steerCursorToward(cursor, edgeX, edgeY, world, clampedDt, 1900, 12000);
+        const pullDx = clamp(cursor.x - target.points.pelvis.x, -72, 72);
+        const pullDy = clamp(cursor.y - target.points.pelvis.y, -72, 72);
+        for (const k of Object.keys(target.points) as Array<keyof typeof target.points>) {
+          const w = k === 'pelvis' ? 0.96 : 0.85;
+          target.points[k].x += pullDx * w;
+          target.points[k].y += pullDy * w;
+          target.points[k].prevX = target.points[k].x;
+          target.points[k].prevY = target.points[k].y;
         }
-        const startX = boxX;
-        const startY = boxTop;
-        const endX = boxX + boxW;
-        const endY = boxBottom;
-        const newBox: PaintTrapBoxState = {
-          id: nextTrapBoxId++,
-          active: true,
-          isDrawing: true,
-          targetStickmanId: target.id,
-          insideWindowId: target.insideWindowId ?? null,
-          stage: nextStage,
-          isReinforced: false,
-          wallThickness: 3.5,
-          targetWallThickness: nextStage >= 2 ? 11.5 : 3.5,
-          upgradeProgress: 0,
-          color: boxColor,
-          rect: { x: startX, y: startY, width: 4, height: 4 },
-          startX,
-          startY,
-          endX,
-          endY,
-          drawProgress: 0,
-          soloHits: 0,
-          soloHitsRequired: 3,
-          walls: {
-            top: { intact: true, melt: 0, erased: false, hitFlash: 0 },
-            right: { intact: true, melt: 0, erased: false, hitFlash: 0 },
-            bottom: { intact: true, melt: 0, erased: false, hitFlash: 0 },
-            left: { intact: true, melt: 0, erased: false, hitFlash: 0 },
-          },
-          hitCooldown: 0,
-          hitFlash: 0,
-          shakeTimer: 0,
-        };
-        world.paintTrapBoxes.push(newBox);
-        cursor.activeTrapBoxId = newBox.id;
-        cursor.x = startX;
-        cursor.y = startY;
-        cursor.vx = 0;
-        cursor.vy = 0;
-        cursor.mode = 'trapDrawBox';
-        cursor.modeTimer = 0;
-        addClickRipple(cursor, startX, startY, boxColor);
+        clampStickmanToViewport(target, world.width, world.height);
+
+        const reachedEdge =
+          edgeDist < 24 ||
+          Math.abs(target.points.pelvis.x - edgeX) < 28 ||
+          cursor.modeTimer >= 0.42;
+        if (reachedEdge) {
+          cursor.trapSlammedAtEdge = true;
+          cursor.modeTimer = 0;
+          target.squashX = 0.64;
+          target.squashY = 1.34;
+          target.hurtFlash = 0.85;
+          target.hp = Math.max(0, target.hp - 8);
+          events.crushedAtEdge = true;
+          events.smashedPlayer = true;
+          events.impactX = target.points.pelvis.x;
+          events.impactY = target.points.pelvis.y;
+          addClickRipple(cursor, events.impactX, events.impactY, '#EF4444');
+        }
+      } else {
+        const pullGoalX = paintCenterX;
+        const pullGoalY = paintInnerBottom - 48;
+        const inDist = steerCursorToward(cursor, pullGoalX, pullGoalY, world, clampedDt, 1900, 12000);
+        const pullDx = clamp(cursor.x - target.points.pelvis.x, -72, 72);
+        const pullDy = clamp(cursor.y - target.points.pelvis.y, -72, 72);
+        for (const k of Object.keys(target.points) as Array<keyof typeof target.points>) {
+          const w = k === 'pelvis' ? 0.96 : 0.85;
+          target.points[k].x += pullDx * w;
+          target.points[k].y += pullDy * w;
+          target.points[k].prevX = target.points[k].x;
+          target.points[k].prevY = target.points[k].y;
+        }
+        clampStickmanToViewport(target, world.width, world.height);
+
+        if (inDist < 26 || cursor.modeTimer >= 0.42) {
+          target.cursorGrabbed = false;
+          target.insideWindowId = 'paint';
+          target.grounded = false;
+
+          const boxW = Math.min(106, Math.max(84, paintInnerRight - paintInnerLeft - 24));
+          const boxH = Math.min(114, Math.max(92, paintInnerBottom - paintInnerTop - 8));
+          const boxBottom = paintInnerBottom;
+          const boxTop = Math.max(paintInnerTop, boxBottom - boxH);
+          const boxX = clamp(
+            paintCenterX - boxW * 0.5,
+            paintInnerLeft,
+            Math.max(paintInnerLeft, paintInnerRight - boxW)
+          );
+
+          // Settle target cleanly inside the upcoming Paint box inside Paint Studio
+          const shiftX = boxX + boxW * 0.5 - target.points.pelvis.x;
+          const shiftY = boxBottom - 44 - target.points.pelvis.y;
+          for (const k of Object.keys(target.points) as Array<keyof typeof target.points>) {
+            target.points[k].x += shiftX;
+            target.points[k].y += shiftY;
+            target.points[k].prevX = target.points[k].x;
+            target.points[k].prevY = target.points[k].y;
+          }
+          clampStickmanToViewport(target, world.width, world.height);
+
+          const wantReinforced =
+            Boolean(cursor.trapWantReinforced) && !hasActiveReinforcedPaintBox(world);
+          const nextStage: 1 | 2 = wantReinforced ? 2 : 1;
+          const boxColor =
+            world.paint.color.toUpperCase() === '#FFFFFF' ||
+            world.paint.color.toUpperCase() === '#F8FAFC'
+              ? nextStage >= 2
+                ? '#6366F1'
+                : '#EF4444'
+              : world.paint.color;
+
+          if (!world.paintTrapBoxes) world.paintTrapBoxes = [];
+          for (let bi = world.paintTrapBoxes.length - 1; bi >= 0; bi--) {
+            if (world.paintTrapBoxes[bi].targetStickmanId === target.id) {
+              world.paintTrapBoxes.splice(bi, 1);
+            }
+          }
+          const startX = boxX;
+          const startY = boxTop;
+          const endX = boxX + boxW;
+          const endY = boxBottom;
+          const newBox: PaintTrapBoxState = {
+            id: nextTrapBoxId++,
+            active: true,
+            isDrawing: true,
+            targetStickmanId: target.id,
+            insideWindowId: 'paint',
+            stage: nextStage,
+            isReinforced: false,
+            wallThickness: nextStage >= 2 ? 5.5 : 3.5,
+            targetWallThickness: nextStage >= 2 ? 11.5 : 3.5,
+            upgradeProgress: 0,
+            color: boxColor,
+            rect: { x: startX, y: startY, width: 4, height: 4 },
+            startX,
+            startY,
+            endX,
+            endY,
+            drawProgress: 0,
+            soloHits: 0,
+            soloHitsRequired: 3,
+            walls: {
+              top: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+              right: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+              bottom: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+              left: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+            },
+            hitCooldown: 0,
+            hitFlash: 0,
+            shakeTimer: 0,
+          };
+          world.paintTrapBoxes.push(newBox);
+          cursor.activeTrapBoxId = newBox.id;
+          cursor.x = startX;
+          cursor.y = startY;
+          cursor.vx = 0;
+          cursor.vy = 0;
+          cursor.mode = 'trapDrawBox';
+          cursor.visual = 'pen';
+          cursor.grabReachProgress = 0;
+          cursor.modeTimer = 0;
+          addClickRipple(cursor, startX, startY, boxColor);
+        }
       }
     }
   } else if (cursor.mode === 'trapDrawBox') {
@@ -4027,12 +4334,13 @@ export function stepCursorAndCreatures(
     );
     const target = box ? findStickmanById(stickmen, box.targetStickmanId) : undefined;
     if (!box || !target) {
+      cursor.postTrapResumeDraw = false;
       cursor.mode = 'stalk';
       cursor.visual = 'pointer';
       cursor.activeTrapBoxId = null;
       cursor.decisionCooldown = 0.5;
     } else {
-      box.drawProgress = Math.min(1, box.drawProgress + clampedDt / 0.24);
+      box.drawProgress = Math.min(1, box.drawProgress + clampedDt / 0.22);
       const ease = 1 - Math.pow(1 - box.drawProgress, 2);
       const curX = box.startX + (box.endX - box.startX) * ease;
       const curY = box.startY + (box.endY - box.startY) * ease;
@@ -4072,17 +4380,25 @@ export function stepCursorAndCreatures(
         events.impactY = box.endY;
         addClickRipple(cursor, box.endX, box.endY, box.color);
 
-        if (box.stage >= 2) {
+        const canUpgradeThick =
+          box.stage >= 2 &&
+          !(world.paintTrapBoxes ?? []).some((other) => other.id !== box.id && other.active && other.isReinforced);
+        if (canUpgradeThick) {
           cursor.mode = 'trapUpgradeThickness';
           cursor.visual = 'pointer';
           cursor.modeTimer = 0;
         } else {
-          cursor.mode = 'stalk';
-          cursor.visual = 'pointer';
           cursor.activeTrapBoxId = null;
           cursor.paintTrapCooldown = 9.0;
           cursor.decisionCooldown = 0.9;
           cursor.modeTimer = 0;
+          if (cursor.postTrapResumeDraw) {
+            cursor.mode = 'drawMoveToPaint';
+            cursor.targetAppId = 'paint';
+          } else {
+            cursor.mode = 'stalk';
+            cursor.visual = 'pointer';
+          }
         }
       }
     }
@@ -4091,9 +4407,12 @@ export function stepCursorAndCreatures(
     cursor.grabReachProgress = 0;
     const box = (world.paintTrapBoxes ?? []).find((b) => b.id === cursor.activeTrapBoxId && b.active);
     const paint = world.apps.find((a) => a.id === 'paint');
-    if (!box || !paint) {
-      cursor.mode = 'stalk';
+    const anotherReinforcedExists = (world.paintTrapBoxes ?? []).some(
+      (b) => b.id !== box?.id && b.active && b.isReinforced
+    );
+    if (!box || !paint || anotherReinforcedExists) {
       cursor.activeTrapBoxId = null;
+      cursor.mode = cursor.postTrapResumeDraw ? 'drawMoveToPaint' : 'stalk';
       cursor.decisionCooldown = 0.5;
     } else {
       if (paint.status === 'closed' || paint.status === 'minimized') {
@@ -4104,28 +4423,55 @@ export function stepCursorAndCreatures(
       computePaintLayout(paint.currentRect, world.paint);
       const sr = world.paint.layout.sizeSliderRect;
       const sliderValid = sr.width > 8;
-      const sx = sliderValid ? sr.x + sr.width * 0.78 : paint.currentRect.x + paint.currentRect.width * 0.65;
+      const baseSliderX = sliderValid
+        ? sr.x
+        : paint.currentRect.x + paint.currentRect.width * 0.48;
+      const sliderW = sliderValid ? sr.width : 80;
       const sy = sliderValid ? sr.y + sr.height * 0.5 : paint.currentRect.y + WINDOW_TITLEBAR_HEIGHT + 18;
-      const dist = steerCursorToward(cursor, sx, sy, world, clampedDt, 1850, 10500);
-      if (dist < 22 || cursor.modeTimer >= 0.55) {
-        setActivePaintSize(world.paint, 36);
-        box.isReinforced = true;
-        box.wallThickness = 11.5;
-        box.targetWallThickness = 11.5;
-        box.upgradeProgress = 1;
-        box.hitFlash = 0.95;
-        box.shakeTimer = 0.24;
-        events.paintBoxReinforced = true;
-        events.impactX = box.rect.x + box.rect.width * 0.5;
-        events.impactY = box.rect.y + box.rect.height * 0.5;
-        addClickRipple(cursor, sx, sy, '#F59E0B');
-        addClickRipple(cursor, events.impactX, events.impactY, box.color);
 
-        cursor.mode = 'stalk';
-        cursor.activeTrapBoxId = null;
-        cursor.paintTrapCooldown = 13.0;
-        cursor.decisionCooldown = 1.0;
-        cursor.modeTimer = 0;
+      if ((box.upgradeProgress ?? 0) <= 0.001 && cursor.modeTimer < 0.25) {
+        // Phase 1: Move quickly to low end of Thickness slider
+        const startRatio = 0.14;
+        const startSliderX = baseSliderX + sliderW * startRatio;
+        const reachDist = steerCursorToward(cursor, startSliderX, sy, world, clampedDt, 1950, 12000);
+        if (reachDist < 16 || cursor.modeTimer >= 0.22) {
+          box.upgradeProgress = 0.01;
+          addClickRipple(cursor, startSliderX, sy, '#F59E0B');
+        }
+      } else {
+        // Phase 2: Raise Thickness at a moderate, clearly observable speed (~0.48s)
+        box.upgradeProgress = Math.min(1, (box.upgradeProgress || 0.01) + clampedDt / 0.46);
+        const ratio = 0.14 + box.upgradeProgress * 0.64; // 0.14 -> 0.78
+        const dragX = baseSliderX + sliderW * ratio;
+        steerCursorToward(cursor, dragX, sy, world, clampedDt, 920, 6200);
+        setActivePaintSize(world.paint, Math.round(6 + box.upgradeProgress * 30));
+        box.wallThickness = 5.5 + box.upgradeProgress * 6.0;
+        box.hitFlash = Math.max(box.hitFlash, 0.25);
+
+        if (box.upgradeProgress >= 1) {
+          setActivePaintSize(world.paint, 36);
+          box.isReinforced = true;
+          box.wallThickness = 11.5;
+          box.targetWallThickness = 11.5;
+          box.hitFlash = 0.95;
+          box.shakeTimer = 0.24;
+          events.paintBoxReinforced = true;
+          events.impactX = box.rect.x + box.rect.width * 0.5;
+          events.impactY = box.rect.y + box.rect.height * 0.5;
+          addClickRipple(cursor, dragX, sy, '#F59E0B');
+          addClickRipple(cursor, events.impactX, events.impactY, box.color);
+
+          cursor.activeTrapBoxId = null;
+          cursor.paintTrapCooldown = 13.0;
+          cursor.decisionCooldown = 1.0;
+          cursor.modeTimer = 0;
+          if (cursor.postTrapResumeDraw) {
+            cursor.mode = 'drawMoveToPaint';
+            cursor.targetAppId = 'paint';
+          } else {
+            cursor.mode = 'stalk';
+          }
+        }
       }
     }
   }
@@ -4584,6 +4930,65 @@ export function stepCursorAndCreatures(
         }
         if (hitCage) {
           continue;
+        }
+
+        // Thrown swords cannot break or open reinforced thick Paint trap boxes; bounce off intact walls harmlessly
+        if (world.paintTrapBoxes && world.paintTrapBoxes.length > 0 && (sw.hitCooldown ?? 0) <= 0) {
+          for (const box of world.paintTrapBoxes) {
+            if (!box.active || box.isDrawing || !box.isReinforced) continue;
+            const br = box.rect;
+            const pad = Math.max(4, box.wallThickness * 0.5 + 2);
+            if (
+              box.walls.left.intact &&
+              ((prevSwX < br.x && sw.x >= br.x - pad) || (prevSwX > br.x && sw.x <= br.x + pad)) &&
+              sw.y >= br.y - pad &&
+              sw.y <= br.y + br.height + pad
+            ) {
+              sw.x = prevSwX <= br.x ? br.x - pad : br.x + pad;
+              sw.vx = -sw.vx * 0.35;
+              sw.hitCooldown = 0.16;
+              sw.hasBounced = true;
+              break;
+            }
+            if (
+              box.walls.right.intact &&
+              ((prevSwX < br.x + br.width && sw.x >= br.x + br.width - pad) ||
+                (prevSwX > br.x + br.width && sw.x <= br.x + br.width + pad)) &&
+              sw.y >= br.y - pad &&
+              sw.y <= br.y + br.height + pad
+            ) {
+              sw.x = prevSwX <= br.x + br.width ? br.x + br.width - pad : br.x + br.width + pad;
+              sw.vx = -sw.vx * 0.35;
+              sw.hitCooldown = 0.16;
+              sw.hasBounced = true;
+              break;
+            }
+            if (
+              box.walls.top.intact &&
+              ((prevSwY < br.y && sw.y >= br.y - pad) || (prevSwY > br.y && sw.y <= br.y + pad)) &&
+              sw.x >= br.x - pad &&
+              sw.x <= br.x + br.width + pad
+            ) {
+              sw.y = prevSwY <= br.y ? br.y - pad : br.y + pad;
+              sw.vy = -sw.vy * 0.35;
+              sw.hitCooldown = 0.16;
+              sw.hasBounced = true;
+              break;
+            }
+            if (
+              box.walls.bottom.intact &&
+              ((prevSwY < br.y + br.height && sw.y >= br.y + br.height - pad) ||
+                (prevSwY > br.y + br.height && sw.y <= br.y + br.height + pad)) &&
+              sw.x >= br.x - pad &&
+              sw.x <= br.x + br.width + pad
+            ) {
+              sw.y = prevSwY <= br.y + br.height ? br.y + br.height - pad : br.y + br.height + pad;
+              sw.vy = Math.min(-45, -Math.abs(sw.vy) * 0.35);
+              sw.hitCooldown = 0.16;
+              sw.hasBounced = true;
+              break;
+            }
+          }
         }
       }
 
