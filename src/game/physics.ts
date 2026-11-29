@@ -5963,8 +5963,9 @@ export function stepStickmanPhysics(
       const useP = clamp(1 - (stickman.paintToolUseTimer ?? 0) / 0.24, 0, 1);
       const scrubX = isEraser ? Math.sin(useP * Math.PI * 3.0) * 7.5 : 0;
       const scrubY = isEraser ? Math.cos(useP * Math.PI * 3.0) * 4.0 : 0;
+      const vertAimOffset = input.down ? 13 : input.up ? -13 : 0;
       const aimX = pts.neck.x + f * 22 + scrubX;
-      const aimY = pts.neck.y + 4 + scrubY;
+      const aimY = pts.neck.y + 4 + vertAimOffset + scrubY;
       const toolArmIK = computeTwoBoneJoint(
         pts.neck.x,
         pts.neck.y,

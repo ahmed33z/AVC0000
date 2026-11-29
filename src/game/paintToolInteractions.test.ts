@@ -8,6 +8,7 @@ import {
 import {
   closeAppFromStickman,
   createDesktopWorld,
+  handlePaintWorldPointerDown,
   minimizeAppFromStickman,
   moveWindowByCursor,
   openAppFromStickman,
@@ -19,9 +20,11 @@ import {
   beginPaintStroke,
   continuePaintStroke,
   endPaintStroke,
+  handlePaintPointerDown,
   isPaintCanvasBlank,
   paintClearCanvas,
   paintUndo,
+  updatePaintHover,
 } from './paintEngine';
 import { paintSegKey } from './paintToolCombat';
 import { cloneDefaultControls } from './settings';
@@ -305,3 +308,131 @@ test('Eraser cleanly erases contacted strokes on Cursor drawings without deletin
   }
   assert.equal(sim.creatures.length, 0);
 });
+
+test('Taken Paint tools cannot be hovered or clicked in Paint Studio UI while docked tools stay selectable', () => {
+  const sim = createSimulationState(1280, 720);
+  const controls = cloneDefaultControls();
+  openAppFromStickman(sim.world, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(sim.world, 1 / 60);
+  stepFixedSimulationTick(sim, 'playing', 'orange', createRawInputSnapshot(), controls, false, [], false);
+
+  const paintApp = sim.world.apps.find((a) => a.id === 'paint')!;
+  const dropperBtn = sim.world.paint.layout.toolButtons.find((b) => b.id === 'eyedropper')!;
+  const lineBtn = sim.world.paint.layout.toolButtons.find((b) => b.id === 'line')!;
+  const dropper = sim.world.paintTools!.find((t) => t.id === 'eyedropper')!;
+
+  // Mark eyedropper as carried out of its dock slot
+  dropper.status = 'carried';
+  dropper.carrierId = sim.player.id;
+  sim.world.paint.tool = 'line';
+
+  const dcx = dropperBtn.rect.x + dropperBtn.rect.width * 0.5;
+  const dcy = dropperBtn.rect.y + dropperBtn.rect.height * 0.5;
+  updatePaintHover(sim.world.paint, paintApp.currentRect, dcx, dcy, false, new Set(['eyedropper']));
+  assert.equal(sim.world.paint.hoverUiTarget, null);
+
+  // Clicking the empty dashed slot via world pointer does NOT switch tool to eyedropper
+  handlePaintWorldPointerDown(sim.world, dcx, dcy);
+  assert.equal(sim.world.paint.tool, 'line');
+
+  // Docked tools (e.g. brush) remain selectable
+  const brushBtn = sim.world.paint.layout.toolButtons.find((b) => b.id === 'brush')!;
+  handlePaintPointerDown(
+    sim.world.paint,
+    paintApp.currentRect,
+    brushBtn.rect.x + brushBtn.rect.width * 0.5,
+    brushBtn.rect.y + brushBtn.rect.height * 0.5,
+    new Set(['eyedropper'])
+  );
+  assert.equal(sim.world.paint.tool, 'brush');
+  assert.ok(lineBtn);
+});
+
+test('inkHound supports partial water-melt and partial Eraser removal, and erasing blackSwordsman forearm disables sword swings', () => {
+  const sim = createSimulationState(1280, 720);
+  const controls = cloneDefaultControls();
+  openAppFromStickman(sim.world, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(sim.world, 1 / 60);
+  stepFixedSimulationTick(sim, 'playing', 'orange', createRawInputSnapshot(), controls, false, [], false);
+
+  const paintApp = sim.world.apps.find((a) => a.id === 'paint')!;
+  const floorY = sim.world.height - sim.world.taskbarHeight;
+
+  // 1. inkHound partial water melt before full dispel
+  const hound = createSketchCreatureInPaint(paintApp, 'inkHound');
+  for (let i = 0; i < hound.steps.length; i++) finalizeCreatureStep(hound, i);
+  hound.completedSteps = hound.steps.length;
+  hound.stepProgress = 1;
+  awakenDrawnCreature(hound, sim.player);
+  const cX = 640;
+  const cY = floorY - 30;
+  for (let i = 0; i < hound.points.length; i++) {
+    hound.points[i].x = cX + hound.localOffsets[i].dx;
+    hound.points[i].y = cY + hound.localOffsets[i].dy;
+    hound.points[i].prevX = hound.points[i].x;
+    hound.points[i].prevY = hound.points[i].y;
+  }
+  hound.insideWindowId = null;
+  hound.grounded = true;
+  sim.creatures.push(hound);
+
+  const dropper = sim.world.paintTools!.find((t) => t.id === 'eyedropper')!;
+  dropper.status = 'carried';
+  dropper.carrierId = sim.player.id;
+  sim.player.hasPaintTool = true;
+  sim.player.carriedPaintToolId = 'eyedropper';
+  sim.player.facing = 1;
+  placeStickman(sim.player, cX - 80, floorY - 35);
+  sim.player.grounded = true;
+  sim.player.groundY = floorY;
+
+  const raw = createRawInputSnapshot();
+  raw.touchHeld.attack = true;
+  raw.touchJustPressed.attack = true;
+  raw.touchHeld.down = true;
+  let sawHoundPartialMelt = false;
+  for (let i = 0; i < 45; i++) {
+    stepFixedSimulationTick(sim, 'playing', 'orange', raw, controls, false, [], false);
+    if (sim.creatures.length === 1) {
+      const hNow = sim.creatures[0];
+      const maxMelt = Math.max(hNow.headMelt ?? 0, ...Object.values(hNow.segmentMelt ?? {}), 0);
+      if (maxMelt > 0 || (hNow.erasedSegmentKeys?.length ?? 0) > 0) {
+        sawHoundPartialMelt = true;
+        if ((hNow.erasedSegmentKeys?.length ?? 0) >= 1) {
+          assert.ok(hNow.drawnSegments.length >= 2);
+          break;
+        }
+      }
+    }
+  }
+  assert.equal(sawHoundPartialMelt, true);
+
+  // 2. blackSwordsman with erased forearm (6-7) cannot trigger sword swing
+  sim.creatures = [];
+  sim.player.hasPaintTool = false;
+  sim.player.carriedPaintToolId = null;
+  dropper.status = 'docked';
+  dropper.carrierId = null;
+
+  const swordsman = makeCompleteCreature(paintApp, sim.player);
+  swordsman.erasedSegmentKeys = ['6-7'];
+  swordsman.drawnSegments = swordsman.drawnSegments.filter((s) => paintSegKey(s.a, s.b) !== '6-7');
+  for (let i = 0; i < swordsman.points.length; i++) {
+    swordsman.points[i].x = cX + swordsman.localOffsets[i].dx;
+    swordsman.points[i].y = floorY - 40 + swordsman.localOffsets[i].dy;
+    swordsman.points[i].prevX = swordsman.points[i].x;
+    swordsman.points[i].prevY = swordsman.points[i].y;
+  }
+  swordsman.insideWindowId = null;
+  swordsman.grounded = true;
+  swordsman.attackCooldown = 0;
+  placeStickman(sim.player, cX - 24, floorY - 40);
+  sim.creatures.push(swordsman);
+
+  const idleRaw = createRawInputSnapshot();
+  for (let i = 0; i < 15; i++) {
+    stepFixedSimulationTick(sim, 'playing', 'orange', idleRaw, controls, false, [], false);
+  }
+  assert.equal(swordsman.swordSwingTimer, 0);
+});
+

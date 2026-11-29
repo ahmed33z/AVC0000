@@ -44,6 +44,7 @@ import {
   ContextMenuOptionId,
   DesktopWorld,
   InteractReachState,
+  PaintToolId,
   Rect,
   Stickman,
   TaskbarApp,
@@ -1539,6 +1540,19 @@ export function updatePaintLayoutRects(world: DesktopWorld): void {
   syncPaintToolsDockLayout(world);
 }
 
+function getUnavailablePaintTools(world: DesktopWorld): Set<PaintToolId> | undefined {
+  const tools = world.paintTools;
+  if (!tools || tools.length === 0) return undefined;
+  let missing: Set<PaintToolId> | undefined;
+  for (const t of tools) {
+    if (t.status !== 'docked') {
+      if (!missing) missing = new Set<PaintToolId>();
+      missing.add(t.id);
+    }
+  }
+  return missing;
+}
+
 export function handlePaintWorldPointerDown(world: DesktopWorld, wx: number, wy: number): boolean {
   const paintApp = world.apps.find((a) => a.id === 'paint');
   if (!paintApp || (paintApp.status !== 'open' && paintApp.status !== 'opening') || paintApp.animProgress < 0.7) {
@@ -1551,7 +1565,7 @@ export function handlePaintWorldPointerDown(world: DesktopWorld, wx: number, wy:
     return false;
   }
   bringWindowToFront(world, 'paint');
-  return handlePaintPointerDown(world.paint, paintApp.currentRect, wx, wy);
+  return handlePaintPointerDown(world.paint, paintApp.currentRect, wx, wy, getUnavailablePaintTools(world));
 }
 
 export function handlePaintWorldPointerMove(
@@ -1573,7 +1587,7 @@ export function handlePaintWorldPointerMove(
     !pointInRect(wx, wy, paintApp.currentRect, 0) ||
     isPointOccludedByFrontWindow(world, 'paint', wx, wy);
   if (!activeDragHandled) {
-    updatePaintHover(world.paint, paintApp.currentRect, wx, wy, occluded);
+    updatePaintHover(world.paint, paintApp.currentRect, wx, wy, occluded, getUnavailablePaintTools(world));
   }
   const overCanvas =
     (activeDragHandled &&

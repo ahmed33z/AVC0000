@@ -464,6 +464,8 @@ function applyWaterDropletImpact(
   events: PaintToolStepEvents
 ): boolean {
   const hitPad = droplet.radius + 9;
+  const px0 = droplet.prevX ?? droplet.x;
+  const py0 = droplet.prevY ?? droplet.y;
   for (let ci = creatures.length - 1; ci >= 0; ci--) {
     const c = creatures[ci];
     if (!c.segmentMelt) c.segmentMelt = {};
@@ -474,30 +476,31 @@ function applyWaterDropletImpact(
     let bestHitY = droplet.y;
     let bestSeg: { a: number; b: number } | null = null;
 
-    // 1. Check head circle if drawn
+    // 1. Check head circle if drawn (swept trajectory)
     const headPt = c.points[c.headPointIndex];
     if (headPt && c.drawnPointMask[c.headPointIndex] && !c.headErased) {
-      const hd = Math.hypot(droplet.x - headPt.x, droplet.y - headPt.y) - headPt.radius * 0.85;
+      const headSeg = distPointToSegment(headPt.x, headPt.y, px0, py0, droplet.x, droplet.y);
+      const hd = headSeg.dist - headPt.radius * 0.85;
       if (hd <= hitPad && hd < bestDist) {
         bestDist = hd;
         bestType = 'head';
-        bestHitX = droplet.x;
-        bestHitY = droplet.y;
+        bestHitX = headSeg.closestX;
+        bestHitY = headSeg.closestY;
       }
     }
 
-    // 2. Check drawn permanent segments
+    // 2. Check drawn permanent segments (swept trajectory)
     for (const seg of c.drawnSegments) {
       const pA = c.points[seg.a];
       const pB = c.points[seg.b];
       if (!pA || !pB) continue;
-      const res = distPointToSegment(droplet.x, droplet.y, pA.x, pA.y, pB.x, pB.y);
+      const res = distSegmentToSegment(px0, py0, droplet.x, droplet.y, pA.x, pA.y, pB.x, pB.y);
       if (res.dist <= hitPad && res.dist < bestDist) {
         bestDist = res.dist;
         bestType = 'segment';
         bestSeg = seg;
-        bestHitX = res.closestX;
-        bestHitY = res.closestY;
+        bestHitX = res.hitX;
+        bestHitY = res.hitY;
       }
     }
 
@@ -508,21 +511,24 @@ function applyWaterDropletImpact(
         if (step.kind === 'circle' && step.circlePointIndex !== undefined) {
           const cpt = c.points[step.circlePointIndex];
           const r = step.circleRadius ?? 8;
-          if (cpt && Math.hypot(droplet.x - cpt.x, droplet.y - cpt.y) <= r + hitPad) {
-            bestType = 'live';
-            bestHitX = cpt.x;
-            bestHitY = cpt.y;
+          if (cpt) {
+            const cSeg = distPointToSegment(cpt.x, cpt.y, px0, py0, droplet.x, droplet.y);
+            if (cSeg.dist <= r + hitPad) {
+              bestType = 'live';
+              bestHitX = cSeg.closestX;
+              bestHitY = cSeg.closestY;
+            }
           }
         } else if (step.segments.length > 0) {
           for (const seg of step.segments) {
             const pA = c.points[seg.a];
             const pB = c.points[seg.b];
             if (!pA || !pB) continue;
-            const res = distPointToSegment(droplet.x, droplet.y, pA.x, pA.y, pB.x, pB.y);
+            const res = distSegmentToSegment(px0, py0, droplet.x, droplet.y, pA.x, pA.y, pB.x, pB.y);
             if (res.dist <= hitPad) {
               bestType = 'live';
-              bestHitX = res.closestX;
-              bestHitY = res.closestY;
+              bestHitX = res.hitX;
+              bestHitY = res.hitY;
               break;
             }
           }
@@ -968,6 +974,8 @@ export function stepPaintToolPhysics(
               id: nextWaterDropletId++,
               x: nozzleX,
               y: nozzleY,
+              prevX: hand.x,
+              prevY: hand.y,
               vx: Math.cos(baseA) * speed,
               vy: Math.sin(baseA) * speed,
               radius: 3.1,
@@ -1000,11 +1008,14 @@ export function stepPaintToolPhysics(
           carrier.paintToolUseTimer = 0.2;
         }
         if ((carrier.paintToolUseTimer ?? 0) > 0.04) {
-          const sweepEndX = hand.x + carrier.facing * 20;
-          const sweepEndY = hand.y + (Math.abs(ctrl.aimY) > 0.2 ? ctrl.aimY * 14 : -2);
+          const hasVertAim = Math.abs(ctrl.aimY) > 0.2;
+          const sweepStartX = hand.x - carrier.facing * 4;
+          const sweepStartY = hand.y + (hasVertAim ? ctrl.aimY * 6 : 0);
+          const sweepEndX = hand.x + carrier.facing * 24;
+          const sweepEndY = hand.y + (hasVertAim ? ctrl.aimY * 18 : 2);
           applyEraserSweepToCreatures(
-            hand.x,
-            hand.y,
+            sweepStartX,
+            sweepStartY,
             sweepEndX,
             sweepEndY,
             world,
@@ -1274,6 +1285,8 @@ export function stepPaintToolPhysics(
   if (droplets && droplets.length > 0) {
     for (let i = droplets.length - 1; i >= 0; i--) {
       const d = droplets[i];
+      d.prevX = d.x;
+      d.prevY = d.y;
       d.life += dt;
       d.vy += 460 * dt;
       d.vx *= Math.pow(0.45, dt);

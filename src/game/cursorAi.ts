@@ -1043,7 +1043,7 @@ function stepActiveDrawnCreature(
   const hasRightLeg = mask[11] && hasSeg(0, 10) && hasSeg(10, 11);
   const hasBothLegs = hasLeftLeg && hasRightLeg;
   const hasOneLeg = hasLeftLeg || hasRightLeg;
-  const canUseSword = Boolean(creature.hasSword && !creature.swordDisarmedByTool && hasSeg(7, 12));
+  const canUseSword = Boolean(creature.hasSword && !creature.swordDisarmedByTool && hasSeg(6, 7) && hasSeg(7, 12));
 
   // Check if enemy is currently impaled / pinned by a thrown warning triangle
   const pinningTri =

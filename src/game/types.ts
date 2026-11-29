@@ -944,6 +944,8 @@ export interface WaterSprayDroplet {
   id: number;
   x: number;
   y: number;
+  prevX?: number;
+  prevY?: number;
   vx: number;
   vy: number;
   radius: number;

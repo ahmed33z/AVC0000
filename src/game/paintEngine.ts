@@ -949,7 +949,8 @@ export function handlePaintPointerDown(
   paint: PaintStudioState,
   windowRect: Rect,
   wx: number,
-  wy: number
+  wy: number,
+  unavailableTools?: ReadonlySet<PaintToolId>
 ): boolean {
   computePaintLayout(windowRect, paint);
   const lay = paint.layout;
@@ -1017,6 +1018,7 @@ export function handlePaintPointerDown(
   }
 
   for (const tb of lay.toolButtons) {
+    if (unavailableTools?.has(tb.id)) continue;
     if (pointInPaintRect(wx, wy, tb.rect, 2)) {
       paint.tool = tb.id;
       return true;
@@ -1071,7 +1073,8 @@ export function updatePaintHover(
   windowRect: Rect,
   wx: number,
   wy: number,
-  occluded: boolean
+  occluded: boolean,
+  unavailableTools?: ReadonlySet<PaintToolId>
 ): void {
   if (occluded) {
     paint.hoverCanvasPos = null;
@@ -1102,7 +1105,7 @@ export function updatePaintHover(
   else if (pointInPaintRect(wx, wy, lay.hardnessSliderRect, 1)) paint.hoverUiTarget = 'hardness';
   else if (pointInPaintRect(wx, wy, lay.shapeStyleRect, 1)) paint.hoverUiTarget = 'shapeStyle';
   else {
-    const tb = lay.toolButtons.find((b) => pointInPaintRect(wx, wy, b.rect, 1));
+    const tb = lay.toolButtons.find((b) => !unavailableTools?.has(b.id) && pointInPaintRect(wx, wy, b.rect, 1));
     if (tb) {
       paint.hoverUiTarget = `tool:${tb.id}`;
     } else {
