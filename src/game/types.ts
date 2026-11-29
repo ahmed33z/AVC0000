@@ -1279,6 +1279,10 @@ export interface CursorEnemyState {
   pendingPaintColor?: string | null;
   pendingDrawYOffset?: number;
   postTrapResumeDraw?: boolean;
+  selectionCageCooldown?: number;
+  drawBrushSelected?: boolean;
+  trapRectSelected?: boolean;
+  paintEdgeDragging?: boolean;
 }
 
 export type DrawnCreatureKind = 'blackSwordsman' | 'inkHound' | 'inkColossus';

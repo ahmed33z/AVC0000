@@ -190,8 +190,13 @@ test('Update18 Req 1: Ink Colossus takes longer to draw, is larger and stronger,
   assert.ok(dmgDealt >= 18, `Expected complete Ink Colossus hit damage >= 18, got ${dmgDealt}`);
 });
 
-test('Update18 Req 2a: First Rectangle trap can be broken solo by inside strikes while enclosing target', () => {
+test('Update18 Req 2a: First Rectangle trap uses edge-drag resize, explicit Rect click, direct wrap (no wall slam), and takes no hit damage', () => {
   const world = createDesktopWorld(1280, 720);
+  openAppFromStickman(world, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+  const paintApp = world.apps.find((a) => a.id === 'paint')!;
+  assert.equal(paintApp.customExpandLevel ?? 0, 0, 'Paint should start unexpanded');
+
   const target = createStickman('player', 640, 720 - TASKBAR_HEIGHT);
   const cursor = createCursorEnemy(1280, 720);
   cursor.mode = 'trapMoveToPaintRect';
@@ -202,7 +207,9 @@ test('Update18 Req 2a: First Rectangle trap can be broken solo by inside strikes
   cursor.drawCooldown = 99;
 
   let trapped = false;
-  for (let i = 0; i < 240; i++) {
+  let sawEdgeDrag = false;
+  let everGrabbedTarget = false;
+  for (let i = 0; i < 320; i++) {
     stepDesktopWorld(world, 1 / 60);
     stepStickmanPhysics(target, world, {
       left: false,
@@ -229,13 +236,18 @@ test('Update18 Req 2a: First Rectangle trap can be broken solo by inside strikes
       undefined,
       [target]
     );
+    if (cursor.paintEdgeDragging) sawEdgeDrag = true;
+    if (target.cursorGrabbed || ev.grabbedPlayer || cursor.trapSlammedAtEdge) everGrabbedTarget = true;
     if (ev.paintBoxTrapped) trapped = true;
     const activeBox = (world.paintTrapBoxes ?? []).find((b) => b.active && !b.isDrawing);
     if (trapped && activeBox) break;
   }
 
+  assert.equal(sawEdgeDrag, true, 'Cursor must physically drag Paint window edge to expand it');
+  assert.ok((paintApp.customExpandLevel ?? 0) >= 0.99, 'Paint must expand via Cursor edge-drag');
+  assert.equal(everGrabbedTarget, false, 'Cursor must draw Paint box directly around target without grabbing or wall-slamming');
   assert.equal(trapped, true, 'Cursor should trap target in a Stage 1 Paint rectangle box');
-  assert.equal(world.paint.tool, 'rect', 'Cursor should select the Rectangle tool in Paint Studio');
+  assert.equal(world.paint.tool, 'rect', 'Cursor must explicitly select the Rectangle tool in Paint Studio');
   const box = world.paintTrapBoxes!.find((b) => b.active)!;
   assert.equal(box.stage, 1);
   assert.equal(box.isReinforced, false);
@@ -262,12 +274,13 @@ test('Update18 Req 2a: First Rectangle trap can be broken solo by inside strikes
     'Target must remain enclosed inside intact Stage 1 box'
   );
 
-  // Strike from inside 3 times (waiting past hitCooldown each time) to break Stage 1 box solo
-  for (let hit = 0; hit < 4; hit++) {
+  // Repeated inside punches & sword swings must NOT damage, break, flash, or shake Stage 1 box
+  for (let hit = 0; hit < 6; hit++) {
     for (let wait = 0; wait < 20; wait++) {
       stepDesktopWorld(world, 1 / 60);
     }
     target.attackTimer = 0.24;
+    target.swordSwingTimer = 0.24;
     stepCursorAndCreatures(
       cursor,
       [],
@@ -282,19 +295,21 @@ test('Update18 Req 2a: First Rectangle trap can be broken solo by inside strikes
           y: target.points.pelvis.y,
           facing: 1,
           isPunching: true,
-          isSwingingSword: false,
-          hasSword: false,
-          insideWindowId: null,
+          isSwingingSword: true,
+          hasSword: true,
+          insideWindowId: target.insideWindowId,
         },
       ],
       target,
       undefined,
       [target]
     );
-    if (!box.active) break;
   }
 
-  assert.equal(box.active, false, 'Inside strikes must break Stage 1 weak rectangle trap solo');
+  assert.equal(box.active, true, 'Attacks/sword swings must NOT break drawn Stage 1 box');
+  assert.equal(box.soloHits, 0, 'Attacks must NOT deal damage to drawn box');
+  assert.equal(box.hitFlash, 0, 'Attacks must NOT flash drawn box');
+  assert.equal(box.shakeTimer, 0, 'Attacks must NOT shake drawn box');
 });
 
 test('Update18 Req 2b: Subsequent Rectangle trap uses Paint Thickness slider to lock thick walls immune to solo hits, escapable via co-op Eraser or Eyedropper', () => {
@@ -315,7 +330,7 @@ test('Update18 Req 2b: Subsequent Rectangle trap uses Paint Thickness slider to 
 
   const rawIdle = createRawInputSnapshot();
   let reinforced = false;
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 360; i++) {
     stepFixedSimulationTick(sim, 'playing', 'orange', rawIdle, controls, false, [], true);
     const b = (sim.world.paintTrapBoxes ?? []).find((x) => x.active && x.isReinforced);
     if (b) {
@@ -593,59 +608,78 @@ test('Update18 Req 3: Eyedropper melting spawns exact-color ink drips -> puddles
   assert.equal(emeraldPrints.length, 8, 'Drawn creature walking from puddle should also stamp 8 colored footprints');
 });
 
-test('Update18 Req 4: Strict external-only rescue for thick boxes, inside tools fail, and brushSize restores to 6 on free', () => {
+test('Update18 Req 4: Stage 3 maximizes Paint, traps directly, upgrades Thickness, picks Pencil/Brush, draws upper area, & restores brushSize', () => {
   const sim = createSimulationState(1280, 720);
   const controls = cloneDefaultControls();
   openAppFromStickman(sim.world, 'paint');
   for (let i = 0; i < 30; i++) stepDesktopWorld(sim.world, 1 / 60);
+  const paintApp = sim.world.apps.find((a) => a.id === 'paint')!;
 
+  // Player standing inside lower half of Paint Studio or on floor
   placeStickman(sim.player, 620, 720 - TASKBAR_HEIGHT - 44);
-  placeStickman(sim.redPlayer, 430, 720 - TASKBAR_HEIGHT - 44);
-  sim.cursor.paintTrapTotalCount = 1; // Triggers reinforced box after Paint-inside trap
-  sim.cursor.mode = 'trapMoveToPaintRect';
-  sim.cursor.trapTargetStickmanId = 'player';
+  placeStickman(sim.redPlayer, 260, 720 - TASKBAR_HEIGHT - 44);
+  sim.cursor.drawEscalationStage = 3;
+  sim.cursor.paintTrapTotalCount = 1;
+  sim.cursor.mode = 'drawMoveToPaint';
+  sim.cursor.preferredDrawKind = 'blackSwordsman';
   sim.cursor.grabCooldown = 99;
   sim.cursor.windowCooldown = 99;
-  sim.cursor.drawCooldown = 99;
+  sim.world.paint.tool = 'eraser';
   sim.world.paint.brushSize = 6;
 
   const rawIdle = createRawInputSnapshot();
   const sampledBrushSizes: number[] = [];
-  let slammedEdge = false;
-  let reinforced = false;
+  let everGrabbedOrSlammed = false;
+  let sawRectTool = false;
+  let sawBrushToolOnDraw = false;
+  let startedUpperDraw = false;
 
-  for (let i = 0; i < 300; i++) {
-    const preMode: string = sim.cursor.mode;
+  for (let i = 0; i < 520; i++) {
     stepFixedSimulationTick(sim, 'playing', 'orange', rawIdle, controls, false, [], true);
-    if (preMode === 'trapEdgeSlam' && sim.cursor.trapSlammedAtEdge) {
-      slammedEdge = true;
+    if (sim.player.cursorGrabbed || sim.cursor.trapSlammedAtEdge) {
+      everGrabbedOrSlammed = true;
     }
-    if ((sim.cursor.mode as string) === 'trapUpgradeThickness') {
+    const currentTool = sim.world.paint.tool as string;
+    const currentMode = sim.cursor.mode as string;
+    if (currentTool === 'rect') {
+      sawRectTool = true;
+    }
+    if (currentMode === 'trapUpgradeThickness') {
       sampledBrushSizes.push(sim.world.paint.brushSize);
     }
-    const b = (sim.world.paintTrapBoxes ?? []).find((x) => x.active && x.isReinforced);
-    if (b) {
-      reinforced = true;
+    if (currentMode === 'drawing' && sim.creatures.some((c) => c.status === 'drawing')) {
+      sawBrushToolOnDraw = currentTool === 'brush';
+      startedUpperDraw = true;
       break;
     }
   }
 
-  assert.equal(slammedEdge, true, 'Cursor must slam player against screen edge before Paint box enclosure');
-  assert.equal(reinforced, true, 'Cursor must lock reinforced Paint trap box');
+  assert.equal(paintApp.isMaximized, true, 'Stage 3 escalated trap+draw must maximize Paint Studio');
+  assert.equal(everGrabbedOrSlammed, false, 'Stage 3 Paint box trap must wrap target directly without wall slam');
+  assert.equal(sawRectTool, true, 'Cursor must select Box (rect) tool before trapping');
+  assert.equal(startedUpperDraw, true, 'Cursor must return to draw in Paint Studio after trapping & upgrading Thickness');
+  assert.equal(sawBrushToolOnDraw, true, 'Cursor must explicitly select Pencil/Brush tool before drawing');
   assert.ok(
     sampledBrushSizes.some((sz) => sz > 6 && sz < 34),
     `Expected gradual Thickness slider ramp instead of instant snap (samples: ${sampledBrushSizes.join(', ')})`
   );
 
+  // Verify the Stage 3 creature is drawn in the upper area of the maximized Paint Studio canvas
+  const upperCreature = sim.creatures.find((c) => c.status === 'drawing')!;
+  const cr = sim.world.paint.layout.canvasRect;
+  const maxCreatureY = Math.max(...upperCreature.points.map((p) => p.y));
+  assert.ok(
+    maxCreatureY < cr.y + cr.height * 0.58,
+    `Stage 3 drawing bottom (${maxCreatureY.toFixed(1)}) should reside in upper area of maximized Paint canvas (${cr.y.toFixed(1)}..${(cr.y + cr.height).toFixed(1)})`
+  );
+
   const box = sim.world.paintTrapBoxes!.find((b) => b.active && b.isReinforced)!;
-  assert.equal(box.insideWindowId, 'paint', 'Box trap must occur inside Paint Studio');
-  assert.equal(sim.player.insideWindowId, 'paint', 'Trapped player must be pulled inside Paint Studio');
+  assert.ok(box, 'Reinforced Paint trap box must be active');
 
   // Inside trapped player cannot open thick box using Eyedropper OR Eraser OR thrown tool
   const cx = box.rect.x + box.rect.width * 0.5;
   const cy = box.rect.y + box.rect.height * 0.5;
   placeStickman(sim.player, cx, cy);
-  sim.player.insideWindowId = 'paint';
   sim.player.facing = 1;
   sim.cursor.stunTimer = 99;
 
@@ -697,7 +731,6 @@ test('Update18 Req 4: Strict external-only rescue for thick boxes, inside tools 
   assert.equal(box.walls.right.erased, false, 'Trapped player scrubbing Eraser from inside must NOT open thick box');
   assert.equal(box.walls.right.intact, true);
 
-  // Also test thrown Eyedropper & Eraser by trapped player
   const eraserTool = sim.world.paintTools!.find((t) => t.id === 'eraser')!;
   eraserTool.status = 'thrown';
   eraserTool.carrierId = 'player';
@@ -720,7 +753,7 @@ test('Update18 Req 4: Strict external-only rescue for thick boxes, inside tools 
   // Outside ally Red using Eyedropper melts left wall open and restores brushSize to 6 once player exits
   equipPaintToolForTest(sim.world, sim.redPlayer, 'eyedropper', sim.cursor, sim.creatures);
   sim.redPlayer.facing = 1;
-  sim.redPlayer.insideWindowId = 'paint';
+  sim.redPlayer.insideWindowId = box.insideWindowId;
   placeStickman(sim.redPlayer, box.rect.x - 18, cy);
   for (let i = 0; i < 50; i++) {
     if (i % 4 === 0) sim.redPlayer.paintToolSprayCooldown = 0;
@@ -745,7 +778,6 @@ test('Update18 Req 4: Strict external-only rescue for thick boxes, inside tools 
   }
   assert.equal(box.walls.left.intact, false, 'Outside ally Eyedropper must melt thick box wall open');
 
-  // Trapped player walks out -> box deactivates -> brushSize resets to normal (6)
   for (let i = 0; i < 70; i++) {
     stepStickmanPhysics(
       sim.player,
@@ -889,4 +921,147 @@ test('Update18 Req 5: Selection Cage avoids Recycle Bin, max 1 reinforced Paint 
     [player]
   );
   assert.equal(escCursor.drawEscalationStage, 1, 'Interrupting drawing should advance Cursor escalation stage');
+});
+
+test('Update18 Req 6: No auto-expand without edge drag, goal persistence under repeated hits, intervening Selection Cage anti-spam, & no random stalk grabs', () => {
+  const world = createDesktopWorld(1280, 720);
+  openAppFromStickman(world, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+  const paintApp = world.apps.find((a) => a.id === 'paint')!;
+  paintApp.targetExpandLevel = 2;
+  for (let i = 0; i < 30; i++) stepDesktopWorld(world, 1 / 60);
+  assert.equal(paintApp.customExpandLevel ?? 0, 0, 'Desktop world must NOT auto-expand Paint Studio without Cursor dragging its edge');
+
+  // 1. Goal persistence under repeated hits during trapMoveToPaintRect & drawMoveToPaint
+  const sim = createSimulationState(1280, 720);
+  openAppFromStickman(sim.world, 'paint');
+  for (let i = 0; i < 30; i++) stepDesktopWorld(sim.world, 1 / 60);
+  placeStickman(sim.player, 620, 720 - TASKBAR_HEIGHT - 44);
+  sim.cursor.mode = 'trapMoveToPaintRect';
+  sim.cursor.trapTargetStickmanId = 'player';
+  sim.cursor.postTrapResumeDraw = true;
+  sim.cursor.stunTimer = 0;
+
+  for (let hit = 0; hit < 4; hit++) {
+    sim.cursor.stunTimer = 0;
+    placeStickman(sim.redPlayer, sim.cursor.x - 16, sim.cursor.y);
+    sim.redPlayer.facing = 1;
+    sim.redPlayer.attackTimer = 0.22;
+    stepCursorAndCreatures(
+      sim.cursor,
+      sim.creatures,
+      sim.world,
+      sim.player,
+      1 / 60,
+      false,
+      [],
+      sim.player,
+      undefined,
+      [sim.player, sim.redPlayer]
+    );
+    assert.equal(
+      sim.cursor.mode,
+      'trapMoveToPaintRect',
+      'Repeated player hits must NOT break Cursor lock on its active trapping goal'
+    );
+    assert.equal(
+      sim.cursor.postTrapResumeDraw,
+      true,
+      'Repeated hits must NOT clear postTrapResumeDraw'
+    );
+  }
+
+  // 2. Additional-player Selection Box with wall slam + anti-spam cooldown when someone is in a Paint box
+  const w2 = createDesktopWorld(1280, 720);
+  const floorY = w2.height - TASKBAR_HEIGHT;
+  const trappedP1 = createStickman('player', 560, floorY - 44);
+  const rescuerP2 = createStickman('red', 430, floorY - 44);
+  const thirdP3 = createStickman('partner', 710, floorY - 44);
+  w2.paintTrapBoxes!.push({
+    id: 501,
+    active: true,
+    isDrawing: false,
+    drawProgress: 1,
+    stage: 1,
+    isReinforced: false,
+    wallThickness: 3.5,
+    targetWallThickness: 3.5,
+    upgradeProgress: 0,
+    color: '#EF4444',
+    targetStickmanId: 'player',
+    rect: { x: 512, y: floorY - 104, width: 96, height: 104 },
+    startX: 512,
+    startY: floorY - 104,
+    endX: 608,
+    endY: floorY,
+    insideWindowId: null,
+    soloHits: 0,
+    soloHitsRequired: 3,
+    hitCooldown: 0,
+    hitFlash: 0,
+    shakeTimer: 0,
+    walls: {
+      top: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+      right: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+      bottom: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+      left: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+    },
+  });
+
+  const c2 = createCursorEnemy(1280, 720);
+  c2.mode = 'stalk';
+  c2.x = 450;
+  c2.y = floorY - 44;
+  c2.selectionCageCooldown = 0;
+  c2.decisionCooldown = 0;
+
+  let trappedRedInCage = false;
+  let sawCarrySlam = false;
+  for (let i = 0; i < 200; i++) {
+    stepCursorAndCreatures(
+      c2,
+      [],
+      w2,
+      trappedP1,
+      1 / 60,
+      false,
+      [],
+      trappedP1,
+      undefined,
+      [trappedP1, rescuerP2, thirdP3]
+    );
+    if ((c2.mode as string) === 'distractedCarrySlam') sawCarrySlam = true;
+    if (w2.selectionCages.some((cg) => cg.active && !cg.isDragging && cg.targetStickmanId === 'red')) {
+      trappedRedInCage = true;
+      break;
+    }
+  }
+  assert.equal(sawCarrySlam, true, 'Intervening additional player must be wall-slammed before Selection Box lock');
+  assert.equal(trappedRedInCage, true, 'Intervening additional player must be trapped in Selection Box');
+  assert.ok((c2.selectionCageCooldown ?? 0) > 8, 'Anti-spam selectionCageCooldown must activate after trapping');
+
+  // Even after clearing active cages while cooldown > 0, Cursor must NOT immediately spam another Selection Box
+  w2.selectionCages = [];
+  c2.mode = 'stalk';
+  c2.decisionCooldown = 0;
+  c2.x = thirdP3.points.pelvis.x - 10;
+  c2.y = thirdP3.points.pelvis.y;
+  stepCursorAndCreatures(c2, [], w2, trappedP1, 1 / 60, false, [], trappedP1, undefined, [trappedP1, rescuerP2, thirdP3]);
+  assert.notEqual(c2.mode, 'distractedChase', 'Anti-spam cooldown must prevent immediate Selection Box spam');
+
+  // 3. Regular stalking never enters random grabApproach
+  const c3 = createCursorEnemy(1280, 720);
+  c3.mode = 'stalk';
+  c3.grabCooldown = 0;
+  c3.drawCooldown = 99;
+  c3.paintTrapCooldown = 99;
+  c3.binCooldown = 99;
+  c3.windowCooldown = 99;
+  c3.startTrapCooldown = 99;
+  const pCalm = createStickman('player', 640, floorY - 44);
+  for (let i = 0; i < 180; i++) {
+    c3.decisionCooldown = 0;
+    stepCursorAndCreatures(c3, [], world, pCalm, 1 / 60, false, [], pCalm, undefined, [pCalm]);
+    assert.notEqual(c3.mode, 'grabApproach', 'Cursor must never trigger random grabApproach from stalk');
+  }
 });

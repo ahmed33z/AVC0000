@@ -3427,7 +3427,7 @@ export function renderSelectionCages(
 export function renderPaintTrapBoxes(
   ctx: CanvasRenderingContext2D,
   world: DesktopWorld,
-  time: number,
+  _time: number,
   filter?: (box: PaintTrapBoxState) => boolean
 ): void {
   const boxes = world.paintTrapBoxes;
@@ -3440,12 +3440,8 @@ export function renderPaintTrapBoxes(
     const r = box.rect;
     if (r.width <= 2 || r.height <= 2) continue;
 
-    const shakeX =
-      box.shakeTimer > 0 ? Math.sin(time * 78) * 2.8 * Math.min(1, box.shakeTimer * 4) : 0;
-    const shakeY =
-      box.shakeTimer > 0 ? Math.cos(time * 62) * 1.8 * Math.min(1, box.shakeTimer * 4) : 0;
-    const cx = r.x + shakeX;
-    const cy = r.y + shakeY;
+    const cx = r.x;
+    const cy = r.y;
 
     const wallKeys: Array<'top' | 'right' | 'bottom' | 'left'> = ['top', 'right', 'bottom', 'left'];
     const intactCount = wallKeys.reduce((acc, k) => acc + (box.walls[k].intact ? 1 : 0), 0);
@@ -3453,70 +3449,23 @@ export function renderPaintTrapBoxes(
       (m, k) => (box.walls[k].intact ? Math.max(m, box.walls[k].melt) : m),
       0
     );
-    const anyFlashing =
-      box.hitFlash > 0.12 || wallKeys.some((k) => box.walls[k].intact && box.walls[k].hitFlash > 0.12);
-
-    // Subtle colored translucent interior while box encloses target
-    if (intactCount >= 2) {
-      ctx.save();
-      ctx.globalAlpha = box.hitFlash > 0.12 ? 0.24 : box.isReinforced ? 0.14 : 0.08;
-      ctx.fillStyle = box.hitFlash > 0.12 ? '#FACC15' : box.color;
-      ctx.fillRect(cx, cy, r.width, r.height);
-      ctx.restore();
-    }
 
     const baseThick = Math.max(2.5, box.wallThickness);
     const isUnifiedCleanBox = intactCount === 4 && maxMelt < 0.08 && !box.isDrawing;
 
     if (isUnifiedCleanBox) {
-      // Render as a single continuous clean Paint Rectangle box (zero corner cap overlap)
-      const unifiedCol = anyFlashing ? '#FACC15' : box.color;
+      // Plain, clean, uniform solid Paint box walls (no bevel, gloss, fill, cracks, or flash)
       ctx.save();
       ctx.lineJoin = 'miter';
       ctx.lineCap = 'butt';
-
-      if (box.isReinforced) {
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
-        ctx.lineWidth = baseThick + 3.0;
-        ctx.strokeRect(cx, cy, r.width, r.height);
-      }
-
-      ctx.strokeStyle = unifiedCol;
+      ctx.strokeStyle = box.color;
       ctx.lineWidth = baseThick;
       ctx.strokeRect(cx, cy, r.width, r.height);
-
-      if (box.isReinforced) {
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-        ctx.lineWidth = Math.max(1.2, baseThick * 0.26);
-        ctx.strokeRect(cx, cy, r.width, r.height);
-      }
-
-      if (!box.isReinforced && box.soloHits > 0) {
-        ctx.strokeStyle = '#FEF08A';
-        ctx.lineWidth = 1.4;
-        const crackPoints: Array<[number, number]> = [
-          [cx + r.width * 0.5, cy],
-          [cx + r.width, cy + r.height * 0.5],
-          [cx + r.width * 0.5, cy + r.height],
-          [cx, cy + r.height * 0.5],
-        ];
-        ctx.beginPath();
-        for (const [mx, my] of crackPoints) {
-          ctx.moveTo(mx - 4, my - 3);
-          ctx.lineTo(mx, my);
-          ctx.lineTo(mx + 4, my + 3);
-          if (box.soloHits >= 2) {
-            ctx.moveTo(mx + 4, my - 4);
-            ctx.lineTo(mx - 3, my + 4);
-          }
-        }
-        ctx.stroke();
-      }
       ctx.restore();
       continue;
     }
 
-    // Partial, actively drawing, or melting box: trace contiguous intact un-melted wall chains as single polylines
+    // Partial, actively drawing, or melting box: trace contiguous intact un-melted wall chains cleanly
     const wallsSpec: Array<{
       key: 'top' | 'right' | 'bottom' | 'left';
       ax: number;
@@ -3534,10 +3483,9 @@ export function renderPaintTrapBoxes(
 
     const solidMask = wallsSpec.map((sp) => {
       const w = box.walls[sp.key];
-      return Boolean(w && w.intact && w.melt <= 0.08 && !(w.hitFlash > 0.12));
+      return Boolean(w && w.intact && w.melt <= 0.08);
     });
 
-    // Build maximal connected chains of non-melting walls so adjacent intact walls share miter joins cleanly
     if (solidMask.some(Boolean)) {
       const chains: number[][] = [];
       let currentChain: number[] = [];
@@ -3557,47 +3505,27 @@ export function renderPaintTrapBoxes(
         }
       }
 
-      const chainCol = box.hitFlash > 0.12 ? '#FACC15' : box.color;
       ctx.save();
       ctx.lineJoin = 'miter';
       ctx.lineCap = 'square';
-
-      const traceChains = () => {
-        ctx.beginPath();
-        for (const chain of chains) {
-          const first = wallsSpec[chain[0]];
-          ctx.moveTo(first.ax, first.ay);
-          for (const wi of chain) {
-            ctx.lineTo(wallsSpec[wi].bx, wallsSpec[wi].by);
-          }
-          if (chain.length === 4) {
-            ctx.closePath();
-          }
-        }
-      };
-
-      if (box.isReinforced) {
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
-        ctx.lineWidth = baseThick + 3.0;
-        traceChains();
-        ctx.stroke();
-      }
-
-      ctx.strokeStyle = chainCol;
+      ctx.strokeStyle = box.color;
       ctx.lineWidth = baseThick;
-      traceChains();
-      ctx.stroke();
-
-      if (box.isReinforced) {
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-        ctx.lineWidth = Math.max(1.2, baseThick * 0.26);
-        traceChains();
-        ctx.stroke();
+      ctx.beginPath();
+      for (const chain of chains) {
+        const first = wallsSpec[chain[0]];
+        ctx.moveTo(first.ax, first.ay);
+        for (const wi of chain) {
+          ctx.lineTo(wallsSpec[wi].bx, wallsSpec[wi].by);
+        }
+        if (chain.length === 4) {
+          ctx.closePath();
+        }
       }
+      ctx.stroke();
       ctx.restore();
     }
 
-    // Individually render any actively melting or hit-flashing walls
+    // Individually render any actively melting walls (water drip only)
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     for (let idx = 0; idx < wallsSpec.length; idx++) {
@@ -3607,26 +3535,9 @@ export function renderPaintTrapBoxes(
       if (!w || !w.intact) continue;
       const melt = Math.max(0, Math.min(1, w.melt));
       const wThick = baseThick * (1 - melt * 0.32);
-      const flashing = w.hitFlash > 0.12 || box.hitFlash > 0.12;
-      const wallCol = flashing ? '#FACC15' : melt > 0.45 ? '#0284C7' : box.color;
+      const wallCol = melt > 0.45 ? '#0284C7' : box.color;
       const midX = (spec.ax + spec.bx) * 0.5 + spec.nx * melt * 5.5;
       const midY = (spec.ay + spec.by) * 0.5 + (spec.ny * 0.35 + 0.85) * melt * 6.5;
-
-      if (box.isReinforced) {
-        ctx.save();
-        ctx.globalAlpha = Math.max(0.45, 1 - melt * 0.45);
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
-        ctx.lineWidth = wThick + 3.0;
-        ctx.beginPath();
-        ctx.moveTo(spec.ax, spec.ay);
-        if (melt > 0.08) {
-          ctx.quadraticCurveTo(midX, midY, spec.bx, spec.by);
-        } else {
-          ctx.lineTo(spec.bx, spec.by);
-        }
-        ctx.stroke();
-        ctx.restore();
-      }
 
       ctx.save();
       ctx.globalAlpha = Math.max(0.42, 1 - melt * 0.45);
@@ -3640,19 +3551,6 @@ export function renderPaintTrapBoxes(
         ctx.lineTo(spec.bx, spec.by);
       }
       ctx.stroke();
-
-      if (box.isReinforced || melt > 0.12) {
-        ctx.strokeStyle = melt > 0.12 ? 'rgba(125, 211, 252, 0.85)' : 'rgba(255, 255, 255, 0.28)';
-        ctx.lineWidth = Math.max(1.2, wThick * 0.26);
-        ctx.beginPath();
-        ctx.moveTo(spec.ax, spec.ay);
-        if (melt > 0.08) {
-          ctx.quadraticCurveTo(midX, midY, spec.bx, spec.by);
-        } else {
-          ctx.lineTo(spec.bx, spec.by);
-        }
-        ctx.stroke();
-      }
 
       if (melt > 0.15) {
         ctx.fillStyle = '#38BDF8';

@@ -1133,14 +1133,12 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
         app.maximizeProgress = Math.max(0, app.maximizeProgress - dt * 4.5);
       }
       if (app.id === 'paint') {
+        // Only shrink customExpandLevel automatically if targetExpandLevel was explicitly lowered;
+        // expanding Paint Studio upward requires the cursor physically dragging the window edge.
         const curExpand = app.customExpandLevel ?? 0;
         const tgtExpand = app.targetExpandLevel ?? 0;
-        if (Math.abs(curExpand - tgtExpand) > 0.001) {
-          const step = dt * 5.8;
-          app.customExpandLevel =
-            curExpand < tgtExpand
-              ? Math.min(tgtExpand, curExpand + step)
-              : Math.max(tgtExpand, curExpand - step);
+        if (curExpand - tgtExpand > 0.001) {
+          app.customExpandLevel = Math.max(tgtExpand, curExpand - dt * 5.8);
         }
       }
     }
