@@ -36,6 +36,7 @@ import {
   resolvePlayerInputIntent,
 } from './inputController';
 import { stepNotepadLetterPhysics } from './notepadLetters';
+import { stepInkDripsAndPuddles } from './paintInkEffects';
 import { stepPaintToolPhysics } from './paintToolCombat';
 import {
   clampStickmanToViewport,
@@ -432,6 +433,7 @@ export function stepFixedSimulationTick(
     sim.cursor,
     sim.creatures
   );
+  stepInkDripsAndPuddles(sim.world, [sim.player, sim.redPlayer, sim.partner], sim.creatures, dt);
 
   const notepadApp = sim.world.apps.find((a) => a.id === 'notepad');
   const isNotepadDockUnoccluded = Boolean(
@@ -605,6 +607,25 @@ export function stepFixedSimulationTick(
     sim.trauma = Math.min(1, sim.trauma + 0.32);
     spawnBurst(sim, cEvents.impactX, cEvents.impactY, 1, '#38BDF8', 0, 'ring');
     spawnBurst(sim, cEvents.impactX, cEvents.impactY, 16, '#BAE6FD', 240, 'spark');
+  }
+  if (cEvents.paintBoxTrapped) {
+    sounds.push('cursorGrab');
+    sim.trauma = Math.min(1, sim.trauma + 0.22);
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 1, '#8B5CF6', 0, 'ring');
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 8, '#C4B5FD', 150, 'spark');
+  }
+  if (cEvents.paintBoxReinforced) {
+    sounds.push('windowOpen');
+    sim.trauma = Math.min(1, sim.trauma + 0.26);
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 1, '#7C3AED', 0, 'ring');
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 12, '#DDD6FE', 190, 'spark');
+  }
+  if (cEvents.paintBoxBroken) {
+    sounds.push('coopLaunch');
+    sim.hitstop = 0.04;
+    sim.trauma = Math.min(1, sim.trauma + 0.3);
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 1, '#8B5CF6', 0, 'ring');
+    spawnBurst(sim, cEvents.impactX, cEvents.impactY, 14, '#EDE9FE', 220, 'spark');
   }
   if (cEvents.hitDownloadedFile && !cEvents.spawnedVirus) {
     sounds.push('attack');

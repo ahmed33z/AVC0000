@@ -20,10 +20,13 @@ import {
   DrawnCreatureState,
   PaintToolEntity,
   PaintToolId,
+  PaintTrapBoxState,
+  PaintTrapWallState,
   Rect,
   Stickman,
   WaterSprayDroplet,
 } from './types';
+import { spawnMeltedInkDrips } from './paintInkEffects';
 import { getOpenWindowSurfaces, INNER_FLOOR_INSET, resolveInsideWindowId } from './windowLayers';
 
 let nextWaterDropletId = 1;
@@ -333,7 +336,7 @@ export function shouldCreatureCollapse(creature: DrawnCreatureState): boolean {
 
   // Active creatures collapse when core structure collapses or total integrity drops to 0
   if (creature.hp <= 0) return true;
-  if (creature.kind === 'blackSwordsman') {
+  if (creature.kind === 'blackSwordsman' || creature.kind === 'inkColossus') {
     const hasCoreSpine = hasAnySegmentInSet(creature, [
       [0, 1],
       [1, 2],
@@ -390,6 +393,10 @@ export function erodeCreaturePart(
 
   if (creature.kind === 'blackSwordsman' && (target.a === 12 || target.b === 12)) {
     creature.hasSword = false;
+    creature.swordSwingTimer = 0;
+    creature.swordDisarmedByTool = true;
+  } else if (creature.kind === 'inkColossus' && (target.a === 12 || target.b === 12)) {
+    creature.hasHeavyWeapon = false;
     creature.swordSwingTimer = 0;
     creature.swordDisarmedByTool = true;
   }
@@ -541,7 +548,8 @@ function applyWaterDropletImpact(
     events.impactX = bestHitX;
     events.impactY = bestHitY;
     addCreatureWaterDrip(c, bestHitX, bestHitY, '#0EA5E9');
-    addCreatureWaterDrip(c, bestHitX + 2, bestHitY + 1, '#1E293B');
+    addCreatureWaterDrip(c, bestHitX + 2, bestHitY + 1, c.color);
+    spawnMeltedInkDrips(world, bestHitX, bestHitY, c.color, c.insideWindowId ?? null, 2);
     events.hitParticles.push({
       x: bestHitX,
       y: bestHitY,
@@ -596,7 +604,153 @@ function applyWaterDropletImpact(
     }
     return true;
   }
+
+  // Also check PaintTrapBox walls for water spray melting + colored ink drips
+  const trapBoxes = world.paintTrapBoxes;
+  if (trapBoxes && trapBoxes.length > 0) {
+    for (let bi = trapBoxes.length - 1; bi >= 0; bi--) {
+      const box = trapBoxes[bi];
+      if (!box.active || box.isDrawing) continue;
+      const wallHitPad = droplet.radius + Math.max(7, box.wallThickness * 0.7);
+      let bestWall: PaintTrapWallState | null = null;
+      let bestSide: 'top' | 'right' | 'bottom' | 'left' | null = null;
+      let bestDist = Infinity;
+      let hitX = droplet.x;
+      let hitY = droplet.y;
+
+      for (const seg of getTrapBoxWallSegments(box)) {
+        if (!seg.wall.intact) continue;
+        const res = distSegmentToSegment(px0, py0, droplet.x, droplet.y, seg.ax, seg.ay, seg.bx, seg.by);
+        if (res.dist <= wallHitPad && res.dist < bestDist) {
+          bestDist = res.dist;
+          bestWall = seg.wall;
+          bestSide = seg.side;
+          hitX = res.hitX;
+          hitY = res.hitY;
+        }
+      }
+
+      if (!bestWall || !bestSide) continue;
+
+      const meltStep = box.isReinforced ? 0.36 : 0.52;
+      bestWall.melt = Math.min(1, bestWall.melt + meltStep);
+      bestWall.hitFlash = 0.75;
+      box.hitFlash = Math.max(box.hitFlash, 0.55);
+      events.impactX = hitX;
+      events.impactY = hitY;
+      spawnMeltedInkDrips(world, hitX, hitY, box.color, box.insideWindowId ?? null, 2);
+      events.hitParticles.push({
+        x: hitX,
+        y: hitY,
+        color: '#38BDF8',
+        count: 4,
+        speed: 115,
+        kind: 'spark',
+      });
+
+      if (bestWall.melt >= 1) {
+        bestWall.intact = false;
+        bestWall.erased = true;
+        events.meltedPart = true;
+        events.hitParticles.push({
+          x: hitX,
+          y: hitY,
+          color: box.color,
+          count: 8,
+          speed: 140,
+          kind: 'spark',
+        });
+        const anyIntact =
+          box.walls.top.intact ||
+          box.walls.right.intact ||
+          box.walls.bottom.intact ||
+          box.walls.left.intact;
+        if (!anyIntact) {
+          box.active = false;
+        }
+      }
+      return true;
+    }
+  }
   return false;
+}
+
+function getTrapBoxWallSegments(box: PaintTrapBoxState): Array<{
+  side: 'top' | 'right' | 'bottom' | 'left';
+  wall: PaintTrapWallState;
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+}> {
+  const r = box.rect;
+  return [
+    { side: 'top', wall: box.walls.top, ax: r.x, ay: r.y, bx: r.x + r.width, by: r.y },
+    { side: 'right', wall: box.walls.right, ax: r.x + r.width, ay: r.y, bx: r.x + r.width, by: r.y + r.height },
+    { side: 'bottom', wall: box.walls.bottom, ax: r.x, ay: r.y + r.height, bx: r.x + r.width, by: r.y + r.height },
+    { side: 'left', wall: box.walls.left, ax: r.x, ay: r.y, bx: r.x, by: r.y + r.height },
+  ];
+}
+
+function applyEraserSweepToTrapBoxes(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  world: DesktopWorld,
+  events: PaintToolStepEvents
+): void {
+  const boxes = world.paintTrapBoxes;
+  if (!boxes || boxes.length === 0) return;
+  const eraserHitR = 16;
+  for (let bi = boxes.length - 1; bi >= 0; bi--) {
+    const box = boxes[bi];
+    if (!box.active || box.isDrawing) continue;
+
+    let bestWall: PaintTrapWallState | null = null;
+    let bestDist = Infinity;
+    let hitX = ax;
+    let hitY = ay;
+    const hitPad = eraserHitR + box.wallThickness * 0.5;
+    for (const seg of getTrapBoxWallSegments(box)) {
+      if (!seg.wall.intact) continue;
+      const res = distSegmentToSegment(ax, ay, bx, by, seg.ax, seg.ay, seg.bx, seg.by);
+      if (res.dist <= hitPad && res.dist < bestDist) {
+        bestDist = res.dist;
+        bestWall = seg.wall;
+        hitX = res.hitX;
+        hitY = res.hitY;
+      }
+    }
+    if (!bestWall) continue;
+
+    bestWall.intact = false;
+    bestWall.erased = true;
+    bestWall.hitFlash = 1;
+    box.hitCooldown = 0.12;
+    box.hitFlash = 1;
+    box.shakeTimer = 0.2;
+    events.erasedStroke = true;
+    events.impactX = hitX;
+    events.impactY = hitY;
+    events.hitParticles.push({
+      x: hitX,
+      y: hitY,
+      color: '#F8FAFC',
+      count: 6,
+      speed: 125,
+      kind: 'dust',
+    });
+
+    const anyIntact =
+      box.walls.top.intact ||
+      box.walls.right.intact ||
+      box.walls.bottom.intact ||
+      box.walls.left.intact;
+    if (!anyIntact) {
+      box.active = false;
+    }
+  }
 }
 
 function applyEraserSweepToCreatures(
@@ -1023,6 +1177,14 @@ export function stepPaintToolPhysics(
             creatures,
             events
           );
+          applyEraserSweepToTrapBoxes(
+            sweepStartX,
+            sweepStartY,
+            sweepEndX,
+            sweepEndY,
+            world,
+            events
+          );
         }
       } else if (ctrl.attackUsePressed && (carrier.paintToolUseTimer ?? 0) <= 0.02) {
         carrier.paintToolUseTimer = 0.22;
@@ -1196,7 +1358,16 @@ export function stepPaintToolPhysics(
             creatures,
             events
           );
+          applyEraserSweepToTrapBoxes(
+            tool.x - tool.vx * dt,
+            tool.y - tool.vy * dt,
+            tool.x,
+            tool.y,
+            world,
+            events
+          );
         } else if (tool.id === 'eyedropper') {
+          let hitSplash = false;
           for (let ci = creatures.length - 1; ci >= 0; ci--) {
             const c = creatures[ci];
             const core = getCreatureCorePoint(c);
@@ -1217,7 +1388,29 @@ export function stepPaintToolPhysics(
               applyWaterDropletImpact(fakeDrop, world, cursor, creatures, events);
               tool.vx = -tool.vx * 0.35;
               tool.vy = -170;
+              hitSplash = true;
               break;
+            }
+          }
+          if (!hitSplash && world.paintTrapBoxes && world.paintTrapBoxes.length > 0) {
+            const fakeDrop: WaterSprayDroplet = {
+              id: -1,
+              x: tool.x,
+              y: tool.y,
+              prevX: tool.x - tool.vx * dt,
+              prevY: tool.y - tool.vy * dt,
+              vx: tool.vx,
+              vy: tool.vy,
+              radius: 5,
+              life: 0,
+              maxLife: 0.2,
+              color: '#38BDF8',
+              ownerId: tool.lastThrowerId ?? activeStickman.id,
+              insideWindowId: tool.insideWindowId,
+            };
+            if (applyWaterDropletImpact(fakeDrop, world, cursor, creatures, events)) {
+              tool.vx = -tool.vx * 0.35;
+              tool.vy = -170;
             }
           }
         }

@@ -1866,6 +1866,11 @@ export function stepStickmanPhysics(
   const canHoldDownToTaskbar = stickman.hurtTimer <= 0 && !stickman.cursorGrabbed;
   const activeCagePre =
     world.selectionCages.find((c) => c.active && c.targetStickmanId === stickman.id) ?? null;
+  const activeTrapBoxPre =
+    (world.paintTrapBoxes ?? []).find(
+      (b) => b.active && !b.isDrawing && b.targetStickmanId === stickman.id
+    ) ?? null;
+  const trapBottomBlockedPre = Boolean(activeTrapBoxPre && activeTrapBoxPre.walls.bottom.intact);
   const onTaskbarFloorNow =
     stickman.grounded &&
     !stickman.standingSurface &&
@@ -1877,6 +1882,7 @@ export function stepStickmanPhysics(
       rawHorizDir !== 0 &&
       canHoldDownToTaskbar &&
       !activeCagePre &&
+      !activeTrapBoxPre &&
       stickman.hangPullUpTimer <= 0 &&
       stickman.ledgeClimbTimer <= 0 &&
       !stickman.hasWarningBanner);
@@ -1884,6 +1890,7 @@ export function stepStickmanPhysics(
     input.down &&
     canHoldDownToTaskbar &&
     !activeCagePre &&
+    !trapBottomBlockedPre &&
     stickman.hangPullUpTimer <= 0 &&
     stickman.ledgeClimbTimer <= 0 &&
     !moonwalkSuppressesDownDrop
@@ -2072,7 +2079,19 @@ export function stepStickmanPhysics(
 
   const activeCage =
     world.selectionCages.find((c) => c.active && c.targetStickmanId === stickman.id) ?? null;
-  if (activeCage) {
+  const activeTrapBox =
+    (world.paintTrapBoxes ?? []).find(
+      (b) => b.active && !b.isDrawing && b.targetStickmanId === stickman.id
+    ) ?? null;
+  const trapAllWallsIntact = Boolean(
+    activeTrapBox &&
+      activeTrapBox.walls.left.intact &&
+      activeTrapBox.walls.right.intact &&
+      activeTrapBox.walls.top.intact &&
+      activeTrapBox.walls.bottom.intact
+  );
+  const trapTopBlocked = Boolean(activeTrapBox && activeTrapBox.walls.top.intact);
+  if (activeCage || trapAllWallsIntact) {
     stickman.hangState = null;
     stickman.hangPullUpTimer = 0;
     stickman.ledgeClimbTimer = 0;
@@ -2087,6 +2106,7 @@ export function stepStickmanPhysics(
     input.jumpPressed &&
     canAct &&
     !activeCage &&
+    !trapTopBlocked &&
     !stickman.swordThrowAiming &&
     stickman.hangPullUpTimer <= 0 &&
     (stickman.hangClimbCooldown ?? 0) <= 0
@@ -3124,6 +3144,7 @@ export function stepStickmanPhysics(
   const hasMoonwalkBlockingState =
     !canAct ||
     Boolean(activeCage) ||
+    Boolean(activeTrapBox) ||
     (!stickman.grounded && stickman.coyoteTimer <= 0.04) ||
     stickman.wallClingSide !== 0 ||
     Boolean(stickman.hangState?.active) ||
@@ -3299,7 +3320,13 @@ export function stepStickmanPhysics(
   }
 
   // Co-op upward jump boost for Player & Red (exact Orange copy)
-  if (input.coopPressed && canAct && !activeCage && (stickman.id === 'player' || stickman.id === 'red')) {
+  if (
+    input.coopPressed &&
+    canAct &&
+    !activeCage &&
+    !trapTopBlocked &&
+    (stickman.id === 'player' || stickman.id === 'red')
+  ) {
     if (triggerCoopBoostJump(stickman, clampedDt)) {
       resetBackflipState(stickman);
       resetMoonwalkState(stickman);
@@ -3341,7 +3368,7 @@ export function stepStickmanPhysics(
       resetMoonwalkState(stickman);
       stickman.backflipLandTimer = 0;
       events.attacked = true;
-      if (stickman.grounded && !activeCage && stickman.dashCooldown <= 0 && stickman.pushingSide === 0) {
+      if (stickman.grounded && !activeCage && !activeTrapBox && stickman.dashCooldown <= 0 && stickman.pushingSide === 0) {
         stickman.dashTimer = DASH_DURATION;
         stickman.dashCooldown = 0.30;
         stickman.wallClingSide = 0;
@@ -3577,6 +3604,7 @@ export function stepStickmanPhysics(
     (stickman.hurtTimer > 0 ||
       stickman.cursorGrabbed ||
       Boolean(activeCage) ||
+      Boolean(trapTopBlocked) ||
       stickman.wallClingSide !== 0 ||
       Boolean(stickman.hangState?.active) ||
       stickman.hangPullUpTimer > 0 ||
@@ -6447,6 +6475,60 @@ export function stepStickmanPhysics(
           lastCollision.groundSurfaceY = Math.min(lastCollision.groundSurfaceY, cageFloorY);
         }
       }
+
+      if (activeTrapBox && activeTrapBox.active && !activeTrapBox.isDrawing) {
+        const tr = activeTrapBox.rect;
+        const tw = activeTrapBox.walls;
+        const wallMargin = Math.max(5.5, activeTrapBox.wallThickness * 0.45 + 3.5);
+        const boxMinX = tr.x + wallMargin;
+        const boxMaxX = Math.max(boxMinX + 4, tr.x + tr.width - wallMargin);
+        const boxMinY = tr.y + wallMargin;
+        const boxFloorY = Math.min(world.height - TASKBAR_HEIGHT, tr.y + tr.height);
+        const boxMaxY = Math.max(boxMinY + 4, boxFloorY - wallMargin);
+        const allIntact =
+          tw.left.intact && tw.right.intact && tw.top.intact && tw.bottom.intact;
+        const px = pts.pelvis.x;
+        const py = pts.pelvis.y;
+        if (
+          (!tw.left.intact && px < tr.x - 8) ||
+          (!tw.right.intact && px > tr.x + tr.width + 8) ||
+          (!tw.top.intact && py < tr.y - 10) ||
+          (!tw.bottom.intact && py > tr.y + tr.height + 12) ||
+          (!tw.left.intact && !tw.right.intact && !tw.top.intact && !tw.bottom.intact)
+        ) {
+          activeTrapBox.active = false;
+        } else {
+          for (const k of allPointKeys) {
+            const pt = pts[k];
+            const insideVert = allIntact || (pt.y >= tr.y - 4 && pt.y <= tr.y + tr.height + 4);
+            const insideHoriz = allIntact || (pt.x >= tr.x - 4 && pt.x <= tr.x + tr.width + 4);
+            if (tw.left.intact && insideVert && pt.x < boxMinX) {
+              pt.x = boxMinX;
+              if (pt.prevX < boxMinX) pt.prevX = boxMinX;
+            } else if (tw.right.intact && insideVert && pt.x > boxMaxX) {
+              pt.x = boxMaxX;
+              if (pt.prevX > boxMaxX) pt.prevX = boxMaxX;
+            }
+            if (tw.top.intact && insideHoriz && pt.y < boxMinY) {
+              pt.y = boxMinY;
+              if (pt.prevY < boxMinY) pt.prevY = boxMinY;
+            } else if (tw.bottom.intact && insideHoriz && pt.y > boxMaxY) {
+              pt.y = boxMaxY;
+              if (pt.prevY > boxMaxY) pt.prevY = boxMaxY;
+            }
+          }
+          const footInsideHoriz =
+            allIntact || (pts.pelvis.x >= tr.x - 4 && pts.pelvis.x <= tr.x + tr.width + 4);
+          if (
+            tw.bottom.intact &&
+            footInsideHoriz &&
+            (pts.lFoot.y >= boxMaxY - 1.5 || pts.rFoot.y >= boxMaxY - 1.5)
+          ) {
+            lastCollision.grounded = true;
+            lastCollision.groundSurfaceY = Math.min(lastCollision.groundSurfaceY, boxFloorY);
+          }
+        }
+      }
     }
 
     // Prevent vertical ceiling compression between screen top and a surface from pushing the player sideways off the surface
@@ -6626,6 +6708,7 @@ export function stepStickmanPhysics(
       !touchedSolidWall &&
       !overlappingOther &&
       !activeCage &&
+      !activeTrapBox &&
       !lastCollision.hitCeiling &&
       !stickman.cursorGrabbed &&
       stickman.hurtTimer <= 0 &&
@@ -6805,6 +6888,7 @@ export function stepStickmanPhysics(
     let caughtHangSurface: WindowSurface | null = null;
     if (
       !activeCage &&
+      !activeTrapBox &&
       !input.down &&
       !stickman.dropToTaskbar &&
       (!stickman.backflipActive || (stickman.backflipProgress ?? 0) >= 0.74) &&
@@ -6891,6 +6975,7 @@ export function stepStickmanPhysics(
     } else {
       const canStartCling =
         !activeCage &&
+        !activeTrapBox &&
         !stickman.cursorGrabbed &&
         !input.down &&
         !stickman.dropToTaskbar &&

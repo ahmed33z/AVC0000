@@ -350,6 +350,11 @@ export interface Stickman {
   paintToolThrowAimX?: number;
   paintToolThrowAimY?: number;
   paintToolThrowAnimTimer?: number;
+  footInkColor?: string | null;
+  footInkSteps?: number;
+  footInkStrideAcc?: number;
+  footInkStepSide?: 'left' | 'right';
+  footInkPrevX?: number;
   coopBoostCooldown: number;
   coopBoostFlash: number;
   launchGraceTimer: number;
@@ -530,6 +535,87 @@ export interface SelectionCageState {
   hitCooldown: number;
   hitFlash: number;
   shakeTimer: number;
+}
+
+export interface PaintTrapWallState {
+  intact: boolean;
+  melt: number;
+  erased: boolean;
+  hitFlash: number;
+}
+
+export interface PaintTrapBoxState {
+  id: number;
+  active: boolean;
+  isDrawing: boolean;
+  drawProgress: number;
+  stage: 1 | 2;
+  isReinforced: boolean;
+  wallThickness: number;
+  targetWallThickness: number;
+  upgradeProgress: number;
+  color: string;
+  targetStickmanId: 'player' | 'red' | 'partner';
+  rect: Rect;
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  insideWindowId: AppId | null;
+  soloHits: number;
+  soloHitsRequired: number;
+  hitCooldown: number;
+  hitFlash: number;
+  shakeTimer: number;
+  walls: {
+    top: PaintTrapWallState;
+    right: PaintTrapWallState;
+    bottom: PaintTrapWallState;
+    left: PaintTrapWallState;
+  };
+}
+
+export interface FallingInkDripState {
+  id: number;
+  x: number;
+  y: number;
+  prevY: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  color: string;
+  insideWindowId: AppId | null;
+}
+
+export interface InkPuddleState {
+  id: number;
+  x: number;
+  y: number;
+  offsetX: number;
+  radius: number;
+  color: string;
+  alpha: number;
+  life: number;
+  maxLife: number;
+  appId: AppId | null;
+  surfaceKind: 'desktop' | 'top' | 'inner';
+}
+
+export interface InkFootprintState {
+  id: number;
+  x: number;
+  y: number;
+  offsetX: number;
+  color: string;
+  alpha: number;
+  baseAlpha: number;
+  life: number;
+  maxLife: number;
+  facing: -1 | 1;
+  stepSide: 'left' | 'right';
+  scale: number;
+  appId: AppId | null;
+  surfaceKind: 'desktop' | 'top' | 'inner';
 }
 
 export interface RecycleBinState {
@@ -975,6 +1061,10 @@ export interface DesktopWorld {
   paintTools?: PaintToolEntity[];
   paintWaterDroplets?: WaterSprayDroplet[];
   hoveredPaintToolId?: PaintToolId | null;
+  paintTrapBoxes?: PaintTrapBoxState[];
+  fallingInkDrips?: FallingInkDripState[];
+  inkPuddles?: InkPuddleState[];
+  inkFootprints?: InkFootprintState[];
   warningEntities: WarningBannerState[];
   nextWarningEntityId: number;
   dissolveSquares: SquareDissolveParticle[];
@@ -1097,7 +1187,11 @@ export type CursorActionMode =
   | 'windowWindup'
   | 'clearPaintBlocker'
   | 'drawMoveToPaint'
-  | 'drawing';
+  | 'drawing'
+  | 'trapMoveToPaintRect'
+  | 'trapMoveToTarget'
+  | 'trapDrawBox'
+  | 'trapUpgradeThickness';
 
 export type CursorVisualMode = 'pointer' | 'grab' | 'pen';
 
@@ -1169,9 +1263,14 @@ export interface CursorEnemyState {
   interruptHitCount?: number;
   interruptWindowTimer?: number;
   grabReachProgress?: number;
+  drawSequenceCount?: number;
+  paintTrapCooldown?: number;
+  paintTrapTotalCount?: number;
+  activeTrapBoxId?: number | null;
+  trapTargetStickmanId?: 'player' | 'red' | 'partner' | null;
 }
 
-export type DrawnCreatureKind = 'blackSwordsman' | 'inkHound';
+export type DrawnCreatureKind = 'blackSwordsman' | 'inkHound' | 'inkColossus';
 
 export type DrawnPartLabel =
   | 'head'
@@ -1182,7 +1281,10 @@ export type DrawnPartLabel =
   | 'legR'
   | 'sword'
   | 'tail'
-  | 'ear';
+  | 'ear'
+  | 'horns'
+  | 'shoulders'
+  | 'club';
 
 export interface DrawnCreatureStep {
   kind: 'circle' | 'polyline';
@@ -1211,6 +1313,7 @@ export interface DrawnCreatureState {
   headPointIndex: number;
   headProgress: number;
   hasSword: boolean;
+  hasHeavyWeapon?: boolean;
   isComplete: boolean;
   color: string;
   facing: -1 | 1;
@@ -1245,6 +1348,11 @@ export interface DrawnCreatureState {
   headErased?: boolean;
   swordDisarmedByTool?: boolean;
   eraserHitCooldown?: number;
+  footInkColor?: string | null;
+  footInkSteps?: number;
+  footInkStrideAcc?: number;
+  footInkStepSide?: 'left' | 'right';
+  footInkPrevX?: number;
   waterDrips?: Array<{
     x: number;
     y: number;

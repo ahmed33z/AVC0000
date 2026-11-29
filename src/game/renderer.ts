@@ -16,6 +16,7 @@ import {
   DrawnCreatureState,
   NotepadLetterEntity,
   PaintToolId,
+  PaintTrapBoxState,
   Particle,
   Rect,
   SecretBrushState,
@@ -3450,6 +3451,148 @@ export function renderSelectionCages(
   ctx.restore();
 }
 
+export function renderPaintTrapBoxes(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld,
+  time: number,
+  filter?: (box: PaintTrapBoxState) => boolean
+): void {
+  const boxes = world.paintTrapBoxes;
+  if (!boxes || boxes.length === 0) return;
+
+  ctx.save();
+  for (const box of boxes) {
+    if (!box.active && !box.isDrawing) continue;
+    if (filter && !filter(box)) continue;
+    const r = box.rect;
+    if (r.width <= 2 || r.height <= 2) continue;
+
+    const shakeX =
+      box.shakeTimer > 0 ? Math.sin(time * 78) * 2.8 * Math.min(1, box.shakeTimer * 4) : 0;
+    const shakeY =
+      box.shakeTimer > 0 ? Math.cos(time * 62) * 1.8 * Math.min(1, box.shakeTimer * 4) : 0;
+    const cx = r.x + shakeX;
+    const cy = r.y + shakeY;
+
+    const intactCount =
+      (box.walls.top.intact ? 1 : 0) +
+      (box.walls.right.intact ? 1 : 0) +
+      (box.walls.bottom.intact ? 1 : 0) +
+      (box.walls.left.intact ? 1 : 0);
+
+    // Subtle colored translucent interior while box encloses target
+    if (intactCount >= 2) {
+      ctx.save();
+      ctx.globalAlpha = box.hitFlash > 0.12 ? 0.24 : box.isReinforced ? 0.14 : 0.08;
+      ctx.fillStyle = box.hitFlash > 0.12 ? '#FACC15' : box.color;
+      ctx.fillRect(cx, cy, r.width, r.height);
+      ctx.restore();
+    }
+
+    const baseThick = Math.max(2.5, box.wallThickness);
+    const wallsSpec: Array<{
+      key: 'top' | 'right' | 'bottom' | 'left';
+      ax: number;
+      ay: number;
+      bx: number;
+      by: number;
+      nx: number;
+      ny: number;
+    }> = [
+      { key: 'top', ax: cx, ay: cy, bx: cx + r.width, by: cy, nx: 0, ny: 1 },
+      { key: 'right', ax: cx + r.width, ay: cy, bx: cx + r.width, by: cy + r.height, nx: -1, ny: 0 },
+      { key: 'bottom', ax: cx, ay: cy + r.height, bx: cx + r.width, by: cy + r.height, nx: 0, ny: -1 },
+      { key: 'left', ax: cx, ay: cy, bx: cx, by: cy + r.height, nx: 1, ny: 0 },
+    ];
+
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (const spec of wallsSpec) {
+      const w = box.walls[spec.key];
+      if (!w || !w.intact) continue;
+      const melt = Math.max(0, Math.min(1, w.melt));
+      const wThick = baseThick * (1 - melt * 0.32);
+      const flashing = w.hitFlash > 0.12 || box.hitFlash > 0.12;
+      const wallCol = flashing ? '#FACC15' : melt > 0.45 ? '#0284C7' : box.color;
+      const midX = (spec.ax + spec.bx) * 0.5 + spec.nx * melt * 5.5;
+      const midY = (spec.ay + spec.by) * 0.5 + (spec.ny * 0.35 + 0.85) * melt * 6.5;
+
+      // Reinforced Stage 2 outer contrast bevel for heavy Paint thickness look
+      if (box.isReinforced) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0.45, 1 - melt * 0.45);
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
+        ctx.lineWidth = wThick + 3.0;
+        ctx.beginPath();
+        ctx.moveTo(spec.ax, spec.ay);
+        if (melt > 0.08) {
+          ctx.quadraticCurveTo(midX, midY, spec.bx, spec.by);
+        } else {
+          ctx.lineTo(spec.bx, spec.by);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Main colored painted wall stroke
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.42, 1 - melt * 0.45);
+      ctx.strokeStyle = wallCol;
+      ctx.lineWidth = wThick;
+      ctx.beginPath();
+      ctx.moveTo(spec.ax, spec.ay);
+      if (melt > 0.08) {
+        ctx.quadraticCurveTo(midX, midY, spec.bx, spec.by);
+      } else {
+        ctx.lineTo(spec.bx, spec.by);
+      }
+      ctx.stroke();
+
+      // Inner wet/gloss sheen for reinforced walls or melting paint
+      if (box.isReinforced || melt > 0.12) {
+        ctx.strokeStyle = melt > 0.12 ? 'rgba(125, 211, 252, 0.85)' : 'rgba(255, 255, 255, 0.28)';
+        ctx.lineWidth = Math.max(1.2, wThick * 0.26);
+        ctx.beginPath();
+        ctx.moveTo(spec.ax, spec.ay);
+        if (melt > 0.08) {
+          ctx.quadraticCurveTo(midX, midY, spec.bx, spec.by);
+        } else {
+          ctx.lineTo(spec.bx, spec.by);
+        }
+        ctx.stroke();
+      }
+
+      // Stage 1 solo-break crack ticks
+      if (!box.isReinforced && !box.isDrawing && box.soloHits > 0) {
+        const crackMidX = (spec.ax + spec.bx) * 0.5;
+        const crackMidY = (spec.ay + spec.by) * 0.5;
+        ctx.strokeStyle = '#FEF08A';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(crackMidX - 4, crackMidY - 3);
+        ctx.lineTo(crackMidX, crackMidY);
+        ctx.lineTo(crackMidX + 4, crackMidY + 3);
+        if (box.soloHits >= 2) {
+          ctx.moveTo(crackMidX + 4, crackMidY - 4);
+          ctx.lineTo(crackMidX - 3, crackMidY + 4);
+        }
+        ctx.stroke();
+      }
+
+      // Water droplets clinging to melting wall
+      if (melt > 0.15) {
+        ctx.fillStyle = '#38BDF8';
+        ctx.beginPath();
+        ctx.arc(midX, midY + 2, 2.1 + melt * 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
 function drawSmoothLimb(
   ctx: CanvasRenderingContext2D,
   ax: number,
@@ -3642,6 +3785,19 @@ export function renderStickman(
   // Front limbs (smooth continuous curves)
   drawSmoothLimb(ctx, p.pelvis.x, p.pelvis.y, p.rKnee.x, p.rKnee.y, p.rFoot.x, p.rFoot.y, 4.6, col);
   drawSmoothLimb(ctx, p.neck.x, p.neck.y, p.rElbow.x, p.rElbow.y, p.rHand.x, p.rHand.y, 4.1, col);
+
+  // Colored ink residue on feet after stepping through melted ink puddles
+  if ((stickman.footInkSteps ?? 0) > 0 && stickman.footInkColor) {
+    const inkFrac = Math.min(1, (stickman.footInkSteps ?? 0) / 8);
+    ctx.save();
+    ctx.globalAlpha *= 0.35 + inkFrac * 0.65;
+    ctx.fillStyle = stickman.footInkColor;
+    ctx.beginPath();
+    ctx.ellipse(p.lFoot.x, p.lFoot.y + 1, 3.6, 2.3, 0, 0, Math.PI * 2);
+    ctx.ellipse(p.rFoot.x, p.rFoot.y + 1, 3.6, 2.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 
   // Black Sword held & swung by player (slung diagonally on back while carrying warning box/brush)
   if (stickman.hasSword) {
@@ -4082,6 +4238,9 @@ export function renderDrawnCreatures(
     const col = creature.hitFlash > 0.2 ? '#EF4444' : creature.color;
     const isActive = creature.status === 'active';
     const mask = creature.drawnPointMask;
+    const isSwordsman = creature.kind === 'blackSwordsman';
+    const isColossus = creature.kind === 'inkColossus';
+    const isHumanoidInk = isSwordsman || isColossus;
     const core = mask[0]
       ? creature.points[0]
       : creature.points[mask.findIndex(Boolean)] ?? creature.points[0];
@@ -4090,12 +4249,11 @@ export function renderDrawnCreatures(
     if (isActive && creature.grounded && core) {
       ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
       ctx.beginPath();
-      ctx.ellipse(core.x, core.y + 22, 18, 4.2, 0, 0, Math.PI * 2);
+      ctx.ellipse(core.x, core.y + (isColossus ? 30 : 22), isColossus ? 26 : 18, isColossus ? 5.2 : 4.2, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
     // All completed permanent strokes (honoring partial water-melt tint/sag & erased parts)
-    const isSwordsman = creature.kind === 'blackSwordsman';
     const segKey = (a: number, b: number) => (a <= b ? `${a}-${b}` : `${b}-${a}`);
     for (const seg of creature.drawnSegments) {
       const pA = creature.points[seg.a];
@@ -4105,7 +4263,7 @@ export function renderDrawnCreatures(
       let ay = pA.y;
       let bx = pB.x;
       let by = pB.y;
-      if (isSwordsman && (seg.a === creature.headPointIndex || seg.b === creature.headPointIndex)) {
+      if (isHumanoidInk && (seg.a === creature.headPointIndex || seg.b === creature.headPointIndex)) {
         const dx = bx - ax;
         const dy = by - ay;
         const dist = Math.hypot(dx, dy) || 1;
@@ -4120,7 +4278,15 @@ export function renderDrawnCreatures(
       }
       const melt = Math.max(0, Math.min(1, creature.segmentMelt?.[segKey(seg.a, seg.b)] ?? 0));
       const isSwordSeg = isSwordsman && (seg.a === 12 || seg.b === 12);
-      const baseStroke = isSwordSeg ? (creature.hitFlash > 0.2 ? '#EF4444' : '#0B0F17') : col;
+      const isClubSeg = isColossus && (seg.a === 12 || seg.b === 12);
+      const isHornSeg = isColossus && (seg.a === 13 || seg.b === 13 || seg.a === 14 || seg.b === 14);
+      const baseStroke = isSwordSeg || isClubSeg
+        ? creature.hitFlash > 0.2
+          ? '#EF4444'
+          : isClubSeg
+            ? '#1E1B4B'
+            : '#0B0F17'
+        : col;
       const strokeCol = melt > 0.52 ? '#0284C7' : melt > 0.12 ? '#1E3A5F' : baseStroke;
 
       ctx.save();
@@ -4128,7 +4294,19 @@ export function renderDrawnCreatures(
         ctx.globalAlpha *= Math.max(0.42, 1 - melt * 0.45);
       }
       ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = (isSwordSeg ? 4.4 : isSwordsman ? 4.8 : 4.0) * (1 - melt * 0.28);
+      ctx.lineWidth =
+        (isClubSeg
+          ? 8.8
+          : isSwordSeg
+            ? 4.4
+            : isHornSeg
+              ? 5.2
+              : isColossus
+                ? 7.4
+                : isSwordsman
+                  ? 4.8
+                  : 4.0) *
+        (1 - melt * 0.28);
       ctx.beginPath();
       ctx.moveTo(ax, ay);
       if (melt > 0.08) {
@@ -4155,6 +4333,15 @@ export function renderDrawnCreatures(
         ctx.moveTo(pA.x, pA.y);
         ctx.lineTo(pB.x, pB.y);
         ctx.stroke();
+      } else if (isClubSeg && melt < 0.75) {
+        const clubHead = seg.b === 12 ? pB : pA;
+        ctx.fillStyle = creature.hitFlash > 0.2 ? '#EF4444' : '#312E81';
+        ctx.beginPath();
+        ctx.arc(clubHead.x, clubHead.y, 7.2 * (1 - melt * 0.25), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = melt > 0.2 ? '#7DD3FC' : '#A78BFA';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
       }
     }
 
@@ -4168,7 +4355,7 @@ export function renderDrawnCreatures(
           const r = step.circleRadius ?? 8;
           if (center) {
             ctx.strokeStyle = col;
-            ctx.lineWidth = isSwordsman ? 4.4 : 3.8;
+            ctx.lineWidth = isColossus ? 6.4 : isSwordsman ? 4.4 : 3.8;
             ctx.beginPath();
             ctx.arc(center.x, center.y, r - 1.5, -Math.PI * 0.5, -Math.PI * 0.5 + t * Math.PI * 2);
             ctx.stroke();
@@ -4186,7 +4373,16 @@ export function renderDrawnCreatures(
             const curIdx = Math.min(segCount - 1, Math.floor(scaled));
             const localT = scaled - curIdx;
             ctx.strokeStyle = col;
-            ctx.lineWidth = step.label === 'sword' ? 4.4 : isSwordsman ? 4.8 : 4.0;
+            ctx.lineWidth =
+              step.label === 'club'
+                ? 8.8
+                : step.label === 'sword'
+                  ? 4.4
+                  : isColossus
+                    ? 7.2
+                    : isSwordsman
+                      ? 4.8
+                      : 4.0;
             ctx.beginPath();
             const startP = creature.points[trace[0]];
             if (startP) {
@@ -4217,10 +4413,10 @@ export function renderDrawnCreatures(
       if (headMelt > 0.02) {
         ctx.globalAlpha *= Math.max(0.45, 1 - headMelt * 0.42);
       }
-      if (isSwordsman) {
-        // Hollow black stickman ring head (droops slightly as water melts it)
+      if (isHumanoidInk) {
+        // Hollow stickman ring head (thicker & brow-marked for Ink Colossus)
         ctx.strokeStyle = headStrokeCol;
-        ctx.lineWidth = 4.4 * (1 - headMelt * 0.25);
+        ctx.lineWidth = (isColossus ? 6.4 : 4.4) * (1 - headMelt * 0.25);
         ctx.beginPath();
         ctx.ellipse(
           head.x,
@@ -4232,6 +4428,13 @@ export function renderDrawnCreatures(
           Math.PI * 2
         );
         ctx.stroke();
+
+        if (isColossus && isActive) {
+          ctx.fillStyle = creature.hitFlash > 0.2 ? '#FEF08A' : '#DDD6FE';
+          ctx.beginPath();
+          ctx.arc(head.x + creature.facing * 4.2, hy - 1.4, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
       } else {
         // Ink Hound sketched animal head
         ctx.fillStyle = headStrokeCol;
@@ -4260,11 +4463,28 @@ export function renderDrawnCreatures(
       ctx.fillStyle = col;
       for (let i = 0; i < creature.points.length; i++) {
         if (!mask[i] || i === creature.headPointIndex) continue;
+        if (isColossus && i === 12) continue;
         const pt = creature.points[i];
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 2.6, 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, isColossus ? 3.5 : 2.6, 0, Math.PI * 2);
         ctx.fill();
       }
+    }
+
+    // Colored ink residue on drawn creature feet after walking through a puddle
+    if (isActive && (creature.footInkSteps ?? 0) > 0 && creature.footInkColor) {
+      const footIndices = creature.kind === 'inkHound' ? [8, 9, 10, 11] : [9, 11];
+      ctx.save();
+      ctx.globalAlpha *= Math.min(1, 0.35 + ((creature.footInkSteps ?? 0) / 8) * 0.65);
+      ctx.fillStyle = creature.footInkColor;
+      for (const fi of footIndices) {
+        const fpt = mask[fi] ? creature.points[fi] : undefined;
+        if (!fpt) continue;
+        ctx.beginPath();
+        ctx.ellipse(fpt.x, fpt.y + 1, isColossus ? 4.6 : 3.2, isColossus ? 2.8 : 2.1, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
 
     // Water & dissolved-ink droplets dripping off eroded parts
@@ -4597,6 +4817,117 @@ export function renderWaterSprayDroplets(
     ctx.fill();
     ctx.restore();
   }
+  ctx.restore();
+}
+
+export function renderFallingInkDrips(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld,
+  filter?: (drip: NonNullable<DesktopWorld['fallingInkDrips']>[number]) => boolean
+): void {
+  const drips = world.fallingInkDrips;
+  if (!drips || drips.length === 0) return;
+  ctx.save();
+  for (const d of drips) {
+    if (filter && !filter(d)) continue;
+    ctx.fillStyle = d.color;
+    ctx.beginPath();
+    ctx.ellipse(d.x, d.y, d.radius * 0.85, d.radius * 1.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+export function renderInkPuddlesAndFootprints(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld,
+  surfaceKind: 'desktop' | 'top' | 'inner',
+  appId: AppId | null = null
+): void {
+  const puddles = world.inkPuddles;
+  const footprints = world.inkFootprints;
+  const hasPuddles =
+    Boolean(puddles && puddles.length > 0) &&
+    puddles!.some(
+      (p) => p.surfaceKind === surfaceKind && (surfaceKind !== 'inner' || p.appId === appId)
+    );
+  const hasFootprints =
+    Boolean(footprints && footprints.length > 0) &&
+    footprints!.some(
+      (fp) => fp.surfaceKind === surfaceKind && (surfaceKind !== 'inner' || fp.appId === appId)
+    );
+  if (!hasPuddles && !hasFootprints) return;
+
+  ctx.save();
+  if (surfaceKind === 'inner' && appId) {
+    const app = world.apps.find((a) => a.id === appId);
+    if (app) {
+      const r = app.currentRect;
+      ctx.beginPath();
+      ctx.rect(r.x + 2, r.y + WINDOW_TITLEBAR_HEIGHT, Math.max(0, r.width - 4), Math.max(0, r.height - WINDOW_TITLEBAR_HEIGHT));
+      ctx.clip();
+    }
+  } else {
+    ctx.beginPath();
+    ctx.rect(0, 0, world.width, world.height);
+    ctx.clip();
+  }
+
+  if (puddles) {
+    for (const p of puddles) {
+      if (p.surfaceKind !== surfaceKind) continue;
+      if (surfaceKind === 'inner' && p.appId !== appId) continue;
+      if (p.alpha <= 0.01) continue;
+      const rx = p.radius;
+      const ry = Math.max(2.6, p.radius * 0.22);
+      const py = p.y - 0.8;
+
+      ctx.save();
+      ctx.globalAlpha *= p.alpha;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.ellipse(p.x, py, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Secondary offset puddle lobe for natural melted ink silhouette
+      ctx.beginPath();
+      ctx.ellipse(p.x - rx * 0.35, py + 0.5, rx * 0.48, ry * 0.78, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Specular wet ink sheen
+      ctx.globalAlpha *= 0.34;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.ellipse(p.x - rx * 0.22, py - ry * 0.22, rx * 0.36, Math.max(0.9, ry * 0.28), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  if (footprints) {
+    for (const fp of footprints) {
+      if (fp.surfaceKind !== surfaceKind) continue;
+      if (surfaceKind === 'inner' && fp.appId !== appId) continue;
+      if (fp.alpha <= 0.01) continue;
+      const w = 4.2 * fp.scale;
+      const h = 2.1 * fp.scale;
+      const sideY = fp.stepSide === 'left' ? -0.9 : 0.9;
+
+      ctx.save();
+      ctx.globalAlpha *= fp.alpha;
+      ctx.translate(fp.x, fp.y - 0.7 + sideY);
+      ctx.fillStyle = fp.color;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, w, h, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Slight toe/heel distinction matching walking facing
+      ctx.beginPath();
+      ctx.ellipse(fp.facing * w * 0.65, 0, w * 0.42, h * 0.82, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
   ctx.restore();
 }
 

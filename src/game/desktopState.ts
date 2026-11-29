@@ -407,6 +407,10 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       spawnAnimTimer: 0,
     },
     selectionCages: [],
+    paintTrapBoxes: [],
+    fallingInkDrips: [],
+    inkPuddles: [],
+    inkFootprints: [],
     browser: createDefaultBrowserState(),
     notepad: createDefaultNotepadState(),
     paint: createDefaultPaintStudioState(),
@@ -1356,6 +1360,24 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
     if (cage.hitCooldown > 0) cage.hitCooldown = Math.max(0, cage.hitCooldown - dt);
     if (cage.hitFlash > 0) cage.hitFlash = Math.max(0, cage.hitFlash - dt * 4.5);
     if (cage.shakeTimer > 0) cage.shakeTimer = Math.max(0, cage.shakeTimer - dt);
+  }
+
+  // Paint Rectangle Trap Box timers
+  if (world.paintTrapBoxes) {
+    for (let i = world.paintTrapBoxes.length - 1; i >= 0; i--) {
+      const box = world.paintTrapBoxes[i];
+      if (!box.active) {
+        world.paintTrapBoxes.splice(i, 1);
+        continue;
+      }
+      if (box.hitCooldown > 0) box.hitCooldown = Math.max(0, box.hitCooldown - dt);
+      if (box.hitFlash > 0) box.hitFlash = Math.max(0, box.hitFlash - dt * 4.5);
+      if (box.shakeTimer > 0) box.shakeTimer = Math.max(0, box.shakeTimer - dt);
+      for (const side of ['top', 'right', 'bottom', 'left'] as const) {
+        const w = box.walls[side];
+        if (w.hitFlash > 0) w.hitFlash = Math.max(0, w.hitFlash - dt * 4.5);
+      }
+    }
   }
 }
 

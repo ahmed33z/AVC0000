@@ -45,8 +45,11 @@ import {
   renderDownloadedFile,
   renderDrawnCreatures,
   renderDroppedSwords,
+  renderFallingInkDrips,
+  renderInkPuddlesAndFootprints,
   renderNotepadLetters,
   renderPaintTools,
+  renderPaintTrapBoxes,
   renderParticles,
   renderRecycleBin,
   renderSecretBrush,
@@ -829,6 +832,7 @@ export default function App() {
         });
         renderDownloadedFile(ctx, sim.world, sim.elapsed);
         renderWindowsLayered(ctx, sim.world, focusActor, (appId) => {
+          renderInkPuddlesAndFootprints(ctx, sim.world, 'inner', appId);
           renderWarningBanner(ctx, sim.world, (w) => w.insideWindowId === appId, 'broken', focusActor);
           if (sim.partner.insideWindowId === appId && !sim.partner.eliminated) {
             renderStickman(ctx, sim.partner, sim.elapsed);
@@ -840,13 +844,17 @@ export default function App() {
             renderStickman(ctx, sim.player, sim.elapsed);
           }
           renderDrawnCreatures(ctx, sim.creatures, (c) => c.insideWindowId === appId);
+          renderFallingInkDrips(ctx, sim.world, (d) => d.insideWindowId === appId);
           renderDroppedSwords(ctx, sim.cursor, focusActor, (sw) => sw.insideWindowId === appId);
           renderSecretBrush(ctx, sim.world, (b) => b.insideWindowId === appId);
           renderPaintTools(ctx, sim.world, (t) => t.insideWindowId === appId);
           renderNotepadLetters(ctx, sim.world, (l) => l.insideWindowId === appId);
+          renderPaintTrapBoxes(ctx, sim.world, sim.elapsed, (b) => b.insideWindowId === appId);
           renderWarningBanner(ctx, sim.world, (w) => w.insideWindowId === appId, 'intact', focusActor);
         }, sim.elapsed);
+        renderInkPuddlesAndFootprints(ctx, sim.world, 'top');
         renderDrawnCreatures(ctx, sim.creatures, (c) => !c.insideWindowId);
+        renderFallingInkDrips(ctx, sim.world, (d) => !d.insideWindowId);
         renderSecretBrush(ctx, sim.world, (b) => !b.insideWindowId);
         renderPaintTools(ctx, sim.world, (t) => !t.insideWindowId);
         renderNotepadLetters(ctx, sim.world, (l) => !l.insideWindowId);
@@ -855,6 +863,7 @@ export default function App() {
         renderWarningBanner(ctx, sim.world, (w) => !w.insideWindowId, 'broken', focusActor);
         renderStartMenu(ctx, sim.world, focusActor);
         renderTaskbar(ctx, sim.world, focusActor);
+        renderInkPuddlesAndFootprints(ctx, sim.world, 'desktop');
         if (!sim.partner.insideWindowId && !sim.partner.trappedInBin && !sim.partner.eliminated) {
           renderStickman(ctx, sim.partner, sim.elapsed);
         }
@@ -865,6 +874,7 @@ export default function App() {
           renderStickman(ctx, sim.player, sim.elapsed);
         }
         renderWarningBanner(ctx, sim.world, (w) => !w.insideWindowId, 'intact', focusActor);
+        renderPaintTrapBoxes(ctx, sim.world, sim.elapsed, (b) => !b.insideWindowId);
         renderSelectionCages(ctx, sim.world, sim.elapsed);
         renderContextMenu(ctx, sim.world);
         renderCursorEnemy(
