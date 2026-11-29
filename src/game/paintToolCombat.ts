@@ -1,0 +1,1311 @@
+import { isEntityOccludedByOtherWindow } from './browserContent';
+import {
+  getCreatureCorePoint,
+  hitDownloadedFile,
+  hitRecycleBin,
+  CursorAndCreaturesEvents,
+} from './cursorAi';
+import {
+  isPointOccludedByFrontWindow,
+  pointInRect,
+} from './desktopState';
+import {
+  computePaintLayout,
+  PAINT_TOOL_ORDER,
+} from './paintEngine';
+import {
+  AppId,
+  CursorEnemyState,
+  DesktopWorld,
+  DrawnCreatureState,
+  PaintToolEntity,
+  PaintToolId,
+  Rect,
+  Stickman,
+  WaterSprayDroplet,
+} from './types';
+import { getOpenWindowSurfaces, INNER_FLOOR_INSET, resolveInsideWindowId } from './windowLayers';
+
+let nextWaterDropletId = 1;
+
+export interface PaintToolControlInput {
+  pressed: boolean;
+  rawHeld: boolean;
+  aimX: number;
+  aimY: number;
+  attackUsePressed: boolean;
+  attackUseHeld: boolean;
+}
+
+export interface PaintToolStepEvents {
+  pickedUpTool: boolean;
+  threwTool: boolean;
+  sprayedWater: boolean;
+  erasedStroke: boolean;
+  meltedPart: boolean;
+  dispelledCreature: boolean;
+  usedOtherTool: boolean;
+  impactX: number;
+  impactY: number;
+  hitParticles: Array<{ x: number; y: number; color: string; count: number; speed: number; kind?: 'dust' | 'spark' | 'ring' }>;
+}
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+export function paintSegKey(a: number, b: number): string {
+  return a <= b ? `${a}-${b}` : `${b}-${a}`;
+}
+
+export function isPriorityGrabbablePaintTool(id: PaintToolId): boolean {
+  return id === 'eyedropper' || id === 'eraser';
+}
+
+export function createDefaultPaintTools(): PaintToolEntity[] {
+  return PAINT_TOOL_ORDER.map((id) => ({
+    id,
+    status: 'docked',
+    carrierId: null,
+    lastThrowerId: null,
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    angle: 0,
+    grounded: false,
+    flightTime: 0,
+    insideWindowId: 'paint',
+    dockRect: { x: 0, y: 0, width: 0, height: 0 },
+    justPickedThisPress: false,
+    throwArmed: false,
+    throwHoldTime: 0,
+  }));
+}
+
+export function ensurePaintToolsInitialized(world: DesktopWorld): PaintToolEntity[] {
+  if (!world.paintTools || world.paintTools.length !== PAINT_TOOL_ORDER.length) {
+    world.paintTools = createDefaultPaintTools();
+  }
+  if (!world.paintWaterDroplets) {
+    world.paintWaterDroplets = [];
+  }
+  return world.paintTools;
+}
+
+export function syncPaintToolsDockLayout(world: DesktopWorld): void {
+  const tools = ensurePaintToolsInitialized(world);
+  const paintApp = world.apps.find((a) => a.id === 'paint');
+  if (
+    paintApp &&
+    (paintApp.status === 'open' || paintApp.status === 'opening') &&
+    paintApp.animProgress > 0.05 &&
+    world.paint.layout.toolButtons.length === 0
+  ) {
+    computePaintLayout(paintApp.currentRect, world.paint);
+  }
+  for (const tool of tools) {
+    const btn = world.paint.layout.toolButtons.find((b) => b.id === tool.id);
+    if (btn && btn.rect.width > 4) {
+      tool.dockRect = { ...btn.rect };
+      if (tool.status === 'docked') {
+        tool.x = btn.rect.x + btn.rect.width * 0.5;
+        tool.y = btn.rect.y + btn.rect.height * 0.5;
+        tool.vx = 0;
+        tool.vy = 0;
+        tool.angle = 0;
+        tool.grounded = false;
+        tool.insideWindowId = 'paint';
+      }
+    } else if (tool.status === 'docked') {
+      tool.dockRect = { x: 0, y: 0, width: 0, height: 0 };
+    }
+  }
+}
+
+export function resetPaintToolsToDock(
+  world: DesktopWorld,
+  includeCarried = false,
+  actors: Stickman[] = []
+): void {
+  const tools = ensurePaintToolsInitialized(world);
+  for (const tool of tools) {
+    if (!includeCarried && tool.status === 'carried') continue;
+    tool.status = 'docked';
+    tool.carrierId = null;
+    tool.lastThrowerId = null;
+    tool.vx = 0;
+    tool.vy = 0;
+    tool.angle = 0;
+    tool.grounded = false;
+    tool.flightTime = 0;
+    tool.insideWindowId = 'paint';
+    tool.justPickedThisPress = false;
+    tool.throwArmed = false;
+    tool.throwHoldTime = 0;
+  }
+  if (includeCarried) {
+    for (const actor of actors) {
+      actor.hasPaintTool = false;
+      actor.carriedPaintToolId = null;
+      actor.paintToolPickupReach = null;
+      actor.paintToolUseTimer = 0;
+      actor.paintToolSprayCooldown = 0;
+      actor.paintToolThrowAiming = false;
+      actor.paintToolThrowAnimTimer = 0;
+    }
+  }
+  syncPaintToolsDockLayout(world);
+}
+
+function minStickmanDistToPoint(st: Stickman, x: number, y: number): number {
+  const p = st.points;
+  const pts = [p.pelvis, p.chest, p.head, p.lHand, p.rHand, p.lFoot, p.rFoot];
+  let best = Infinity;
+  for (const pt of pts) {
+    const d = Math.hypot(pt.x - x, pt.y - y);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function minStickmanDistToRect(st: Stickman, r: Rect): number {
+  const p = st.points;
+  const pts = [p.pelvis, p.chest, p.head, p.lHand, p.rHand, p.lFoot, p.rFoot];
+  let best = Infinity;
+  for (const pt of pts) {
+    const dx = pt.x < r.x ? r.x - pt.x : pt.x > r.x + r.width ? pt.x - (r.x + r.width) : 0;
+    const dy = pt.y < r.y ? r.y - pt.y : pt.y > r.y + r.height ? pt.y - (r.y + r.height) : 0;
+    const d = Math.hypot(dx, dy);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function isStickmanFreeToGrabPaintTool(st: Stickman, world: DesktopWorld): boolean {
+  return (
+    !st.hasBrush &&
+    !st.hasWarningBanner &&
+    !st.hasLetter &&
+    !st.hasPaintTool &&
+    !st.swordPickupReach?.active &&
+    !st.brushPickupReach?.active &&
+    !st.warningPickupReach?.active &&
+    !st.letterPickupReach?.active &&
+    !st.paintToolPickupReach?.active &&
+    world.browser.warningBanner.grabHoldSource == null &&
+    !world.warningEntities.some((w) => w.grabHoldSource != null) &&
+    world.notepad?.grabHoldLetterId == null &&
+    st.hurtTimer <= 0 &&
+    !st.cursorGrabbed &&
+    !st.eliminated &&
+    !st.trappedInBin
+  );
+}
+
+export function clampPaintToolToViewport(
+  tool: PaintToolEntity,
+  worldWidth: number,
+  worldHeight: number,
+  taskbarHeight: number
+): void {
+  if (worldWidth <= 0 || worldHeight <= 0) return;
+  const minX = 14;
+  const maxX = Math.max(minX, worldWidth - 14);
+  const minY = 14;
+  const maxY = Math.max(minY, worldHeight - taskbarHeight - 7);
+  if (tool.x < minX) {
+    tool.x = minX;
+    if (tool.vx < 0) tool.vx = Math.abs(tool.vx) * 0.35;
+  } else if (tool.x > maxX) {
+    tool.x = maxX;
+    if (tool.vx > 0) tool.vx = -Math.abs(tool.vx) * 0.35;
+  }
+  if (tool.y < minY) {
+    tool.y = minY;
+    if (tool.vy < 0) tool.vy = Math.abs(tool.vy) * 0.35;
+  } else if (tool.y > maxY) {
+    tool.y = maxY;
+    if (tool.vy > 0) tool.vy = 0;
+  }
+}
+
+function distPointToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): { dist: number; closestX: number; closestY: number } {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 0.0001) {
+    return { dist: Math.hypot(px - ax, py - ay), closestX: ax, closestY: ay };
+  }
+  const t = clamp(((px - ax) * dx + (py - ay) * dy) / lenSq, 0, 1);
+  const cx = ax + dx * t;
+  const cy = ay + dy * t;
+  return { dist: Math.hypot(px - cx, py - cy), closestX: cx, closestY: cy };
+}
+
+function distSegmentToSegment(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): { dist: number; hitX: number; hitY: number } {
+  // Exact enough for short combat strokes by sampling 5 points + endpoints both ways
+  let bestDist = Infinity;
+  let hitX = cx;
+  let hitY = cy;
+  for (let i = 0; i <= 4; i++) {
+    const t = i / 4;
+    const sx = ax + (bx - ax) * t;
+    const sy = ay + (by - ay) * t;
+    const res = distPointToSegment(sx, sy, cx, cy, dx, dy);
+    if (res.dist < bestDist) {
+      bestDist = res.dist;
+      hitX = res.closestX;
+      hitY = res.closestY;
+    }
+  }
+  for (let i = 0; i <= 4; i++) {
+    const t = i / 4;
+    const tx = cx + (dx - cx) * t;
+    const ty = cy + (dy - cy) * t;
+    const res = distPointToSegment(tx, ty, ax, ay, bx, by);
+    if (res.dist < bestDist) {
+      bestDist = res.dist;
+      hitX = tx;
+      hitY = ty;
+    }
+  }
+  return { dist: bestDist, hitX, hitY };
+}
+
+function recomputeCreatureMaskFromSegments(creature: DrawnCreatureState): void {
+  const keepHead = creature.drawnPointMask[creature.headPointIndex] && !creature.headErased;
+  const mask = new Array<boolean>(creature.points.length).fill(false);
+  for (const seg of creature.drawnSegments) {
+    if (seg.a >= 0 && seg.a < mask.length) mask[seg.a] = true;
+    if (seg.b >= 0 && seg.b < mask.length) mask[seg.b] = true;
+  }
+  if (keepHead && creature.headPointIndex >= 0 && creature.headPointIndex < mask.length) {
+    mask[creature.headPointIndex] = true;
+  }
+  creature.drawnPointMask = mask;
+  creature.drawnPointCount = mask.filter(Boolean).length;
+}
+
+function hasAnySegmentInSet(creature: DrawnCreatureState, pairs: Array<[number, number]>): boolean {
+  return creature.drawnSegments.some((s) =>
+    pairs.some(([a, b]) => (s.a === a && s.b === b) || (s.a === b && s.b === a))
+  );
+}
+
+export function shouldCreatureCollapse(creature: DrawnCreatureState): boolean {
+  const headIntact = Boolean(creature.drawnPointMask[creature.headPointIndex] && !creature.headErased);
+  const segCount = creature.drawnSegments.length;
+  if (segCount === 0 && !headIntact) {
+    return true;
+  }
+  if (creature.status === 'drawing') {
+    // While still being drawn, only collapse if all drawn parts so far AND current step were destroyed
+    // AND at least one part had already been eroded.
+    const erasedCount = (creature.erasedSegmentKeys?.length ?? 0) + (creature.headErased ? 1 : 0);
+    if (erasedCount === 0) return false;
+    // If Cursor hasn't finished remaining steps yet, collapse if all completed/drawn parts + head are wiped out
+    if (segCount === 0 && !headIntact && creature.completedSteps >= 2) {
+      return true;
+    }
+    // Or if every step up to end was erased
+    if (creature.completedSteps >= creature.steps.length - 1 && segCount === 0 && !headIntact) {
+      return true;
+    }
+    return false;
+  }
+
+  // Active creatures collapse when core structure collapses or total integrity drops to 0
+  if (creature.hp <= 0) return true;
+  if (creature.kind === 'blackSwordsman') {
+    const hasCoreSpine = hasAnySegmentInSet(creature, [
+      [0, 1],
+      [1, 2],
+      [2, 3],
+    ]);
+    if (!headIntact && !hasCoreSpine) return true;
+    if (segCount === 0 && !headIntact) return true;
+    // If no legs, no arms, no head and only 1 lone spine stick left
+    if (!headIntact && segCount <= 1) return true;
+  } else {
+    const hasCoreSpine = hasAnySegmentInSet(creature, [
+      [0, 1],
+      [1, 2],
+      [2, 3],
+    ]);
+    if (!headIntact && !hasCoreSpine) return true;
+    if (segCount <= 1 && !headIntact) return true;
+  }
+  return false;
+}
+
+export function erodeCreaturePart(
+  creature: DrawnCreatureState,
+  target: { type: 'segment'; a: number; b: number } | { type: 'head' },
+  reason: 'melt' | 'erase'
+): boolean {
+  if (!creature.erasedSegmentKeys) creature.erasedSegmentKeys = [];
+  if (!creature.segmentMelt) creature.segmentMelt = {};
+
+  if (target.type === 'head') {
+    if (creature.headErased || !creature.drawnPointMask[creature.headPointIndex]) {
+      return false;
+    }
+    creature.headErased = true;
+    creature.headMelt = reason === 'melt' ? 1 : 0;
+    creature.drawnPointMask[creature.headPointIndex] = false;
+    // Also sever neck-head visual connection if isolated or keep neck intact
+    creature.drawnPointCount = creature.drawnPointMask.filter(Boolean).length;
+    creature.hp = Math.max(0, creature.hp - Math.max(14, Math.round(creature.maxHp * 0.24)));
+    creature.hitFlash = Math.max(creature.hitFlash, 0.72);
+    return true;
+  }
+
+  const key = paintSegKey(target.a, target.b);
+  const idx = creature.drawnSegments.findIndex((s) => paintSegKey(s.a, s.b) === key);
+  if (idx < 0) return false;
+
+  if (!creature.erasedSegmentKeys.includes(key)) {
+    creature.erasedSegmentKeys.push(key);
+  }
+  creature.drawnSegments.splice(idx, 1);
+  creature.constraints = creature.constraints.filter((c) => paintSegKey(c.a, c.b) !== key);
+  delete creature.segmentMelt[key];
+
+  if (creature.kind === 'blackSwordsman' && (target.a === 12 || target.b === 12)) {
+    creature.hasSword = false;
+    creature.swordSwingTimer = 0;
+    creature.swordDisarmedByTool = true;
+  }
+
+  recomputeCreatureMaskFromSegments(creature);
+  const dmg =
+    target.a === 12 || target.b === 12
+      ? 14
+      : Math.max(10, Math.round(creature.maxHp / Math.max(4, creature.steps.length + 2)));
+  creature.hp = Math.max(0, creature.hp - dmg);
+  creature.hitFlash = Math.max(creature.hitFlash, 0.68);
+  return true;
+}
+
+function dispelCreatureFromTool(
+  world: DesktopWorld,
+  cursor: CursorEnemyState,
+  creatures: DrawnCreatureState[],
+  idx: number,
+  events: PaintToolStepEvents
+): void {
+  const creature = creatures[idx];
+  if (!creature) return;
+  for (const w of world.warningEntities ?? []) {
+    if (w.pinnedEnemy?.kind === 'creature' && w.pinnedEnemy.creatureId === creature.id) {
+      w.pinnedEnemy = null;
+    }
+  }
+  if (cursor.activeCreatureId === creature.id) {
+    cursor.activeCreatureId = null;
+    if (cursor.mode === 'drawing') {
+      cursor.mode = 'stalk';
+      cursor.visual = 'pointer';
+      cursor.drawCooldown = 5.5;
+      cursor.decisionCooldown = 0.65;
+      cursor.stunTimer = Math.max(cursor.stunTimer, 0.28);
+    }
+  }
+  const core = getCreatureCorePoint(creature);
+  events.dispelledCreature = true;
+  events.impactX = core.x;
+  events.impactY = core.y;
+  creatures.splice(idx, 1);
+}
+
+function addCreatureWaterDrip(
+  creature: DrawnCreatureState,
+  x: number,
+  y: number,
+  color = '#0EA5E9'
+): void {
+  if (!creature.waterDrips) creature.waterDrips = [];
+  creature.waterDrips.push({
+    x: x + (Math.random() - 0.5) * 4,
+    y: y + 1,
+    vy: 28 + Math.random() * 44,
+    life: 0,
+    maxLife: 0.36 + Math.random() * 0.22,
+    radius: 1.8 + Math.random() * 1.4,
+    color,
+  });
+  if (creature.waterDrips.length > 26) {
+    creature.waterDrips.shift();
+  }
+}
+
+function applyWaterDropletImpact(
+  droplet: WaterSprayDroplet,
+  world: DesktopWorld,
+  cursor: CursorEnemyState,
+  creatures: DrawnCreatureState[],
+  events: PaintToolStepEvents
+): boolean {
+  const hitPad = droplet.radius + 9;
+  for (let ci = creatures.length - 1; ci >= 0; ci--) {
+    const c = creatures[ci];
+    if (!c.segmentMelt) c.segmentMelt = {};
+
+    let bestType: 'head' | 'segment' | 'live' | null = null;
+    let bestDist = Infinity;
+    let bestHitX = droplet.x;
+    let bestHitY = droplet.y;
+    let bestSeg: { a: number; b: number } | null = null;
+
+    // 1. Check head circle if drawn
+    const headPt = c.points[c.headPointIndex];
+    if (headPt && c.drawnPointMask[c.headPointIndex] && !c.headErased) {
+      const hd = Math.hypot(droplet.x - headPt.x, droplet.y - headPt.y) - headPt.radius * 0.85;
+      if (hd <= hitPad && hd < bestDist) {
+        bestDist = hd;
+        bestType = 'head';
+        bestHitX = droplet.x;
+        bestHitY = droplet.y;
+      }
+    }
+
+    // 2. Check drawn permanent segments
+    for (const seg of c.drawnSegments) {
+      const pA = c.points[seg.a];
+      const pB = c.points[seg.b];
+      if (!pA || !pB) continue;
+      const res = distPointToSegment(droplet.x, droplet.y, pA.x, pA.y, pB.x, pB.y);
+      if (res.dist <= hitPad && res.dist < bestDist) {
+        bestDist = res.dist;
+        bestType = 'segment';
+        bestSeg = seg;
+        bestHitX = res.closestX;
+        bestHitY = res.closestY;
+      }
+    }
+
+    // 3. Check in-progress live drawing stroke if cursor is mid-stroke
+    if (!bestType && c.status === 'drawing') {
+      const step = c.steps[c.completedSteps];
+      if (step && c.stepProgress > 0.08) {
+        if (step.kind === 'circle' && step.circlePointIndex !== undefined) {
+          const cpt = c.points[step.circlePointIndex];
+          const r = step.circleRadius ?? 8;
+          if (cpt && Math.hypot(droplet.x - cpt.x, droplet.y - cpt.y) <= r + hitPad) {
+            bestType = 'live';
+            bestHitX = cpt.x;
+            bestHitY = cpt.y;
+          }
+        } else if (step.segments.length > 0) {
+          for (const seg of step.segments) {
+            const pA = c.points[seg.a];
+            const pB = c.points[seg.b];
+            if (!pA || !pB) continue;
+            const res = distPointToSegment(droplet.x, droplet.y, pA.x, pA.y, pB.x, pB.y);
+            if (res.dist <= hitPad) {
+              bestType = 'live';
+              bestHitX = res.closestX;
+              bestHitY = res.closestY;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (!bestType) continue;
+
+    events.impactX = bestHitX;
+    events.impactY = bestHitY;
+    addCreatureWaterDrip(c, bestHitX, bestHitY, '#0EA5E9');
+    addCreatureWaterDrip(c, bestHitX + 2, bestHitY + 1, '#1E293B');
+    events.hitParticles.push({
+      x: bestHitX,
+      y: bestHitY,
+      color: '#38BDF8',
+      count: 4,
+      speed: 115,
+      kind: 'spark',
+    });
+
+    if (bestType === 'head') {
+      c.headMelt = (c.headMelt ?? 0) + 0.44;
+      c.hitFlash = Math.max(c.hitFlash, 0.35);
+      if (c.headMelt >= 1) {
+        erodeCreaturePart(c, { type: 'head' }, 'melt');
+        events.meltedPart = true;
+        events.hitParticles.push({
+          x: bestHitX,
+          y: bestHitY,
+          color: '#0EA5E9',
+          count: 8,
+          speed: 145,
+          kind: 'spark',
+        });
+      }
+    } else if (bestType === 'segment' && bestSeg) {
+      const key = paintSegKey(bestSeg.a, bestSeg.b);
+      c.segmentMelt[key] = (c.segmentMelt[key] ?? 0) + 0.44;
+      c.hitFlash = Math.max(c.hitFlash, 0.35);
+      if (c.segmentMelt[key] >= 1) {
+        erodeCreaturePart(c, { type: 'segment', a: bestSeg.a, b: bestSeg.b }, 'melt');
+        events.meltedPart = true;
+        events.hitParticles.push({
+          x: bestHitX,
+          y: bestHitY,
+          color: '#0EA5E9',
+          count: 8,
+          speed: 145,
+          kind: 'spark',
+        });
+      }
+    } else if (bestType === 'live') {
+      c.stepProgress = Math.max(0, c.stepProgress - 0.38);
+      c.headMelt = (c.headMelt ?? 0) + 0.25;
+      c.hitFlash = Math.max(c.hitFlash, 0.35);
+      if (c.status === 'drawing') {
+        cursor.stunTimer = Math.max(cursor.stunTimer, 0.14);
+      }
+    }
+
+    if (shouldCreatureCollapse(c)) {
+      dispelCreatureFromTool(world, cursor, creatures, ci, events);
+    }
+    return true;
+  }
+  return false;
+}
+
+function applyEraserSweepToCreatures(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  world: DesktopWorld,
+  cursor: CursorEnemyState,
+  creatures: DrawnCreatureState[],
+  events: PaintToolStepEvents
+): void {
+  const eraserHitR = 16;
+  for (let ci = creatures.length - 1; ci >= 0; ci--) {
+    const c = creatures[ci];
+    if ((c.eraserHitCooldown ?? 0) > 0) continue;
+
+    const candidates: Array<{
+      dist: number;
+      hitX: number;
+      hitY: number;
+      part: { type: 'head' } | { type: 'segment'; a: number; b: number };
+    }> = [];
+
+    const headPt = c.points[c.headPointIndex];
+    if (headPt && c.drawnPointMask[c.headPointIndex] && !c.headErased) {
+      const hRes = distPointToSegment(headPt.x, headPt.y, ax, ay, bx, by);
+      const hDist = hRes.dist - headPt.radius * 0.85;
+      if (hDist <= eraserHitR) {
+        candidates.push({
+          dist: hDist,
+          hitX: headPt.x,
+          hitY: headPt.y,
+          part: { type: 'head' },
+        });
+      }
+    }
+
+    for (const seg of c.drawnSegments) {
+      const pA = c.points[seg.a];
+      const pB = c.points[seg.b];
+      if (!pA || !pB) continue;
+      const res = distSegmentToSegment(ax, ay, bx, by, pA.x, pA.y, pB.x, pB.y);
+      if (res.dist <= eraserHitR) {
+        candidates.push({
+          dist: res.dist,
+          hitX: res.hitX,
+          hitY: res.hitY,
+          part: { type: 'segment', a: seg.a, b: seg.b },
+        });
+      }
+    }
+
+    // Also scrub live drawing stroke if cursor is mid-step
+    let hitLiveStroke = false;
+    if (c.status === 'drawing') {
+      const step = c.steps[c.completedSteps];
+      if (step && c.stepProgress > 0.05) {
+        if (step.kind === 'circle' && step.circlePointIndex !== undefined) {
+          const cpt = c.points[step.circlePointIndex];
+          const r = step.circleRadius ?? 8;
+          if (cpt && distPointToSegment(cpt.x, cpt.y, ax, ay, bx, by).dist <= r + eraserHitR) {
+            hitLiveStroke = true;
+          }
+        } else {
+          for (const seg of step.segments) {
+            const pA = c.points[seg.a];
+            const pB = c.points[seg.b];
+            if (!pA || !pB) continue;
+            if (distSegmentToSegment(ax, ay, bx, by, pA.x, pA.y, pB.x, pB.y).dist <= eraserHitR) {
+              hitLiveStroke = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (candidates.length === 0 && !hitLiveStroke) continue;
+
+    c.eraserHitCooldown = 0.095;
+    // Sort closest first so eraser removes up to 2 locally contacted strokes per scrub pass
+    // (preserving partial erasure instead of deleting the entire body from one touch)
+    candidates.sort((u, v) => u.dist - v.dist);
+    const maxPartsPerSwipe = 2;
+    let erasedAny = false;
+    for (let k = 0; k < Math.min(maxPartsPerSwipe, candidates.length); k++) {
+      const hit = candidates[k];
+      if (erodeCreaturePart(c, hit.part, 'erase')) {
+        erasedAny = true;
+        events.erasedStroke = true;
+        events.impactX = hit.hitX;
+        events.impactY = hit.hitY;
+        events.hitParticles.push({
+          x: hit.hitX,
+          y: hit.hitY,
+          color: '#F8FAFC',
+          count: 5,
+          speed: 120,
+          kind: 'dust',
+        });
+      }
+    }
+
+    if (hitLiveStroke && c.status === 'drawing') {
+      c.stepProgress = Math.max(0, c.stepProgress - 0.65);
+      c.hitFlash = Math.max(c.hitFlash, 0.55);
+      cursor.stunTimer = Math.max(cursor.stunTimer, 0.22);
+      erasedAny = true;
+      events.erasedStroke = true;
+      const core = getCreatureCorePoint(c);
+      events.impactX = core.x;
+      events.impactY = core.y;
+      events.hitParticles.push({
+        x: core.x,
+        y: core.y,
+        color: '#F8FAFC',
+        count: 4,
+        speed: 105,
+        kind: 'dust',
+      });
+    }
+
+    if (erasedAny && shouldCreatureCollapse(c)) {
+      dispelCreatureFromTool(world, cursor, creatures, ci, events);
+    }
+  }
+}
+
+export function stepPaintToolPhysics(
+  world: DesktopWorld,
+  actors: Stickman[],
+  activeStickman: Stickman,
+  ctrl: PaintToolControlInput,
+  isPaintDockUnoccluded: boolean,
+  dt: number,
+  cursor: CursorEnemyState,
+  creatures: DrawnCreatureState[]
+): PaintToolStepEvents {
+  const events: PaintToolStepEvents = {
+    pickedUpTool: false,
+    threwTool: false,
+    sprayedWater: false,
+    erasedStroke: false,
+    meltedPart: false,
+    dispelledCreature: false,
+    usedOtherTool: false,
+    impactX: 0,
+    impactY: 0,
+    hitParticles: [],
+  };
+
+  const tools = ensurePaintToolsInitialized(world);
+  syncPaintToolsDockLayout(world);
+
+  const paintApp = world.apps.find((a) => a.id === 'paint');
+  const paintOpen = Boolean(
+    paintApp && (paintApp.status === 'open' || paintApp.status === 'opening') && paintApp.animProgress > 0.45
+  );
+
+  // 1. Update creature drip/cooldown timers
+  for (const c of creatures) {
+    if ((c.eraserHitCooldown ?? 0) > 0) {
+      c.eraserHitCooldown = Math.max(0, (c.eraserHitCooldown ?? 0) - dt);
+    }
+    if (c.waterDrips && c.waterDrips.length > 0) {
+      for (let i = c.waterDrips.length - 1; i >= 0; i--) {
+        const d = c.waterDrips[i];
+        d.life += dt;
+        d.vy += 260 * dt;
+        d.y += d.vy * dt;
+        if (d.life >= d.maxLife) {
+          c.waterDrips.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  // 2. Complete ongoing Paint Tool reach-and-grab animation
+  if (!activeStickman.hasPaintTool && activeStickman.paintToolPickupReach?.active) {
+    const reach = activeStickman.paintToolPickupReach;
+    const targetTool = tools.find((t) => t.id === reach.toolId);
+    const canFinish =
+      Boolean(targetTool) &&
+      !activeStickman.hasBrush &&
+      !activeStickman.hasWarningBanner &&
+      !activeStickman.hasLetter &&
+      activeStickman.hurtTimer <= 0 &&
+      !activeStickman.cursorGrabbed &&
+      !activeStickman.eliminated &&
+      !activeStickman.trappedInBin &&
+      ((reach.source === 'dock' && targetTool!.status === 'docked' && paintOpen) ||
+        (reach.source === 'world' && targetTool!.status === 'thrown'));
+
+    if (!canFinish || !targetTool) {
+      activeStickman.paintToolPickupReach = null;
+    } else {
+      reach.targetX =
+        reach.source === 'dock' && targetTool.dockRect.width > 4
+          ? targetTool.dockRect.x + targetTool.dockRect.width * 0.5
+          : targetTool.x;
+      reach.targetY =
+        reach.source === 'dock' && targetTool.dockRect.height > 4
+          ? targetTool.dockRect.y + targetTool.dockRect.height * 0.5
+          : targetTool.y;
+      if (!reach.picked && reach.elapsed >= reach.duration * 0.48) {
+        reach.picked = true;
+        activeStickman.hasPaintTool = true;
+        activeStickman.carriedPaintToolId = targetTool.id;
+        activeStickman.paintToolThrowAiming = false;
+        activeStickman.paintToolUseTimer = 0;
+        activeStickman.paintToolSprayCooldown = 0;
+        targetTool.status = 'carried';
+        targetTool.carrierId = activeStickman.id;
+        targetTool.lastThrowerId = null;
+        targetTool.justPickedThisPress = Boolean(ctrl.rawHeld);
+        targetTool.throwArmed = false;
+        targetTool.throwHoldTime = 0;
+        targetTool.grounded = false;
+        targetTool.vx = 0;
+        targetTool.vy = 0;
+        targetTool.angle = 0;
+        targetTool.insideWindowId = activeStickman.insideWindowId;
+        events.pickedUpTool = true;
+        events.impactX = reach.targetX;
+        events.impactY = reach.targetY;
+      }
+    }
+  }
+
+  // 3. Find prioritized grabbable tool (world loose tools first, then docked Paint tools;
+  // Eyedropper & Eraser always take priority over nearby other tools)
+  world.hoveredPaintToolId = null;
+  const freeToGrab = isStickmanFreeToGrabPaintTool(activeStickman, world);
+
+  if (freeToGrab) {
+    let bestWorldTool: PaintToolEntity | null = null;
+    let bestWorldScore = Infinity;
+    for (const tool of tools) {
+      if (tool.status !== 'thrown' || tool.flightTime < 0.14) continue;
+      if (
+        tool.insideWindowId &&
+        activeStickman.insideWindowId !== tool.insideWindowId &&
+        isEntityOccludedByOtherWindow(world, tool.insideWindowId, tool.x, tool.y)
+      ) {
+        continue;
+      }
+      const d = minStickmanDistToPoint(activeStickman, tool.x, tool.y);
+      if (d <= 64) {
+        const score = d - (isPriorityGrabbablePaintTool(tool.id) ? 20 : 0);
+        if (score < bestWorldScore) {
+          bestWorldScore = score;
+          bestWorldTool = tool;
+        }
+      }
+    }
+
+    let bestDockTool: PaintToolEntity | null = null;
+    let bestDockScore = Infinity;
+    if (paintOpen && isPaintDockUnoccluded) {
+      for (const tool of tools) {
+        if (tool.status !== 'docked' || tool.dockRect.width < 4) continue;
+        const cx = tool.dockRect.x + tool.dockRect.width * 0.5;
+        const cy = tool.dockRect.y + tool.dockRect.height * 0.5;
+        if (isEntityOccludedByOtherWindow(world, 'paint', cx, cy)) continue;
+        const d = minStickmanDistToRect(activeStickman, tool.dockRect);
+        if (d <= 56) {
+          const score = d - (isPriorityGrabbablePaintTool(tool.id) ? 22 : 0);
+          if (score < bestDockScore) {
+            bestDockScore = score;
+            bestDockTool = tool;
+          }
+        }
+      }
+    }
+
+    const previewTool = bestWorldTool ?? bestDockTool;
+    if (previewTool) {
+      world.hoveredPaintToolId = previewTool.id;
+    }
+
+    if (ctrl.pressed && previewTool) {
+      const source = bestWorldTool ? 'world' : 'dock';
+      const tx =
+        source === 'dock' && previewTool.dockRect.width > 4
+          ? previewTool.dockRect.x + previewTool.dockRect.width * 0.5
+          : previewTool.x;
+      const ty =
+        source === 'dock' && previewTool.dockRect.height > 4
+          ? previewTool.dockRect.y + previewTool.dockRect.height * 0.5
+          : previewTool.y;
+      const reachDir: 1 | -1 =
+        Math.abs(tx - activeStickman.points.pelvis.x) > 3
+          ? tx >= activeStickman.points.pelvis.x
+            ? 1
+            : -1
+          : activeStickman.facing;
+      activeStickman.facing = reachDir;
+      activeStickman.paintToolPickupReach = {
+        active: true,
+        source,
+        toolId: previewTool.id,
+        side: reachDir === 1 ? 'right' : 'left',
+        targetX: tx,
+        targetY: ty,
+        elapsed: 0,
+        duration: source === 'world' ? 0.18 : 0.22,
+        picked: false,
+      };
+    }
+  }
+
+  // 4. Step carried Paint Tools (wielding, Attack usage: Eyedropper water spray / Eraser wipe, PickThrow aim & throw)
+  for (const tool of tools) {
+    if (tool.status !== 'carried') continue;
+    const carrier = actors.find((a) => a.id === tool.carrierId);
+    if (
+      !carrier ||
+      carrier.eliminated ||
+      carrier.trappedInBin ||
+      !carrier.hasPaintTool ||
+      carrier.carriedPaintToolId !== tool.id
+    ) {
+      if (carrier && carrier.carriedPaintToolId === tool.id) {
+        carrier.hasPaintTool = false;
+        carrier.carriedPaintToolId = null;
+        carrier.paintToolThrowAiming = false;
+      }
+      tool.status = 'thrown';
+      tool.carrierId = null;
+      tool.grounded = false;
+      tool.flightTime = 0;
+      tool.vx = (carrier?.facing ?? 1) * 140;
+      tool.vy = -110;
+      tool.justPickedThisPress = false;
+      tool.throwArmed = false;
+      tool.throwHoldTime = 0;
+      continue;
+    }
+
+    const vf = carrier.turnVisualFacing ?? carrier.facing;
+    const hand = carrier.facing === 1 ? carrier.points.rHand : carrier.points.lHand;
+    tool.x = hand.x;
+    tool.y = hand.y;
+    tool.insideWindowId = carrier.insideWindowId;
+    tool.angle = vf >= 0 ? -0.35 : Math.PI + 0.35;
+
+    const isActiveCarrier =
+      carrier === activeStickman && carrier.hurtTimer <= 0 && !carrier.cursorGrabbed;
+
+    // 4a. Active Tool Usage on Attack input (Eyedropper sprays water, Eraser wipes cursor strokes)
+    if (isActiveCarrier && !carrier.paintToolThrowAiming) {
+      if (tool.id === 'eyedropper') {
+        const wantsSpray = ctrl.attackUsePressed || ctrl.attackUseHeld;
+        if (wantsSpray && (carrier.paintToolSprayCooldown ?? 0) <= 0) {
+          carrier.paintToolSprayCooldown = 0.085;
+          carrier.paintToolUseTimer = 0.16;
+          const nozzleOffset = 14;
+          const aimX = Math.abs(ctrl.aimX) > 0.12 ? ctrl.aimX : carrier.facing;
+          const aimY = Math.abs(ctrl.aimY) > 0.12 ? ctrl.aimY : -0.1;
+          const mag = Math.hypot(aimX, aimY) || 1;
+          const nx = aimX / mag;
+          const ny = aimY / mag;
+          if (Math.abs(nx) > 0.2) {
+            carrier.facing = nx >= 0 ? 1 : -1;
+          }
+          const nozzleX = hand.x + nx * nozzleOffset;
+          const nozzleY = hand.y + ny * nozzleOffset;
+          const droplets = world.paintWaterDroplets ?? (world.paintWaterDroplets = []);
+          const fanOffsets = [-0.09, 0, 0.09];
+          for (const spreadA of fanOffsets) {
+            const baseA = Math.atan2(ny, nx) + spreadA;
+            const speed = 470 + Math.random() * 65;
+            droplets.push({
+              id: nextWaterDropletId++,
+              x: nozzleX,
+              y: nozzleY,
+              vx: Math.cos(baseA) * speed,
+              vy: Math.sin(baseA) * speed,
+              radius: 3.1,
+              life: 0,
+              maxLife: 0.72,
+              color: '#38BDF8',
+              ownerId: carrier.id,
+              insideWindowId: carrier.insideWindowId,
+            });
+          }
+          if (droplets.length > 64) {
+            droplets.splice(0, droplets.length - 64);
+          }
+          events.sprayedWater = true;
+          events.impactX = nozzleX;
+          events.impactY = nozzleY;
+          events.hitParticles.push({
+            x: nozzleX,
+            y: nozzleY,
+            color: '#7DD3FC',
+            count: 3,
+            speed: 90,
+            kind: 'spark',
+          });
+        }
+      } else if (tool.id === 'eraser') {
+        const wantsErase =
+          ctrl.attackUsePressed || (ctrl.attackUseHeld && (carrier.paintToolUseTimer ?? 0) <= 0.03);
+        if (wantsErase) {
+          carrier.paintToolUseTimer = 0.2;
+        }
+        if ((carrier.paintToolUseTimer ?? 0) > 0.04) {
+          const sweepEndX = hand.x + carrier.facing * 20;
+          const sweepEndY = hand.y + (Math.abs(ctrl.aimY) > 0.2 ? ctrl.aimY * 14 : -2);
+          applyEraserSweepToCreatures(
+            hand.x,
+            hand.y,
+            sweepEndX,
+            sweepEndY,
+            world,
+            cursor,
+            creatures,
+            events
+          );
+        }
+      } else if (ctrl.attackUsePressed && (carrier.paintToolUseTimer ?? 0) <= 0.02) {
+        carrier.paintToolUseTimer = 0.22;
+        events.usedOtherTool = true;
+        const reachX = hand.x + carrier.facing * 20;
+        const reachY = hand.y;
+        events.impactX = reachX;
+        events.impactY = reachY;
+        for (const c of creatures) {
+          if (c.status !== 'active' || c.hitFlash > 0.35) continue;
+          const core = getCreatureCorePoint(c);
+          if (Math.hypot(core.x - reachX, core.y - reachY) < 38) {
+            c.hp = Math.max(0, c.hp - 10);
+            c.hitFlash = 0.75;
+            const pushDir = core.x >= carrier.points.pelvis.x ? 1 : -1;
+            for (const pt of c.points) {
+              pt.prevX = pt.x - pushDir * 240 * (1 / 60);
+            }
+          }
+        }
+      }
+    }
+
+    // 4b. Pick/Throw aim & throw release (kept on pickThrow so Attack triggers tool abilities cleanly)
+    if (tool.justPickedThisPress) {
+      if (!ctrl.rawHeld) {
+        tool.justPickedThisPress = false;
+      }
+      continue;
+    }
+
+    if (isActiveCarrier) {
+      if (ctrl.pressed && !tool.throwArmed) {
+        tool.throwArmed = true;
+        tool.throwHoldTime = 0;
+      }
+      if (tool.throwArmed && ctrl.rawHeld) {
+        tool.throwHoldTime += dt;
+        if (tool.throwHoldTime >= 0.16) {
+          carrier.paintToolThrowAiming = true;
+          const aimMag = Math.hypot(ctrl.aimX, ctrl.aimY);
+          if (aimMag > 0.1) {
+            carrier.paintToolThrowAimX = ctrl.aimX / aimMag;
+            carrier.paintToolThrowAimY = ctrl.aimY / aimMag;
+            if (Math.abs(carrier.paintToolThrowAimX) > 0.15 && carrier.wallClingSide === 0) {
+              carrier.facing = carrier.paintToolThrowAimX > 0 ? 1 : -1;
+            }
+          } else {
+            carrier.paintToolThrowAimX = carrier.facing;
+            carrier.paintToolThrowAimY = -0.18;
+          }
+        }
+      } else if (tool.throwArmed && !ctrl.rawHeld) {
+        const aimed = tool.throwHoldTime >= 0.16;
+        let dirX: number = carrier.facing * 0.92;
+        let dirY = -0.36;
+        if (aimed) {
+          const ax = carrier.paintToolThrowAimX ?? carrier.facing;
+          const ay = carrier.paintToolThrowAimY ?? -0.18;
+          const mag = Math.hypot(ax, ay) || 1;
+          dirX = ax / mag;
+          dirY = ay / mag;
+        } else {
+          const mag = Math.hypot(dirX, dirY) || 1;
+          dirX /= mag;
+          dirY /= mag;
+        }
+        const speed = aimed ? 640 : 540;
+        const spawnHand = carrier.facing === 1 ? carrier.points.rHand : carrier.points.lHand;
+        tool.x = spawnHand.x + dirX * 10;
+        tool.y = spawnHand.y + dirY * 10;
+        tool.vx = dirX * speed;
+        tool.vy = dirY * speed;
+        tool.angle = Math.atan2(tool.vy, tool.vx);
+        tool.grounded = false;
+        tool.flightTime = 0;
+        tool.insideWindowId = carrier.insideWindowId;
+        tool.status = 'thrown';
+        tool.lastThrowerId = carrier.id;
+        tool.carrierId = null;
+        tool.throwArmed = false;
+        tool.throwHoldTime = 0;
+        carrier.hasPaintTool = false;
+        carrier.carriedPaintToolId = null;
+        carrier.paintToolThrowAiming = false;
+        carrier.paintToolThrowAnimTimer = 0.22;
+        clampPaintToolToViewport(tool, world.width, world.height, world.taskbarHeight);
+        events.threwTool = true;
+        events.impactX = tool.x;
+        events.impactY = tool.y;
+      }
+    } else {
+      carrier.paintToolThrowAiming = false;
+      tool.throwArmed = false;
+      tool.throwHoldTime = 0;
+    }
+  }
+
+  // 5. Step thrown Paint Tools in the world (gravity, surface landings, viewport bounds, impacts)
+  const floorY = world.height - world.taskbarHeight;
+  const openSurfaces = getOpenWindowSurfaces(world);
+  const proxyCEvents: CursorAndCreaturesEvents = {
+    grabbedPlayer: false,
+    threwPlayer: false,
+    openedAppId: null,
+    toggledStartMenu: false,
+    smashedPlayer: false,
+    crushedAtEdge: false,
+    startedDrawing: false,
+    completedStep: false,
+    awakenedCreature: false,
+    interruptedDrawing: false,
+    creatureHitPlayer: false,
+    creatureDispelled: false,
+    playerHitCreature: false,
+    pickedUpSword: false,
+    threwSword: false,
+    capturedInBin: false,
+    openedContextMenu: false,
+    menuOptionTriggered: null,
+    deletedPlayer: false,
+    rescuedPlayer: false,
+    hitRecycleBin: false,
+    promotedPlayer: false,
+    cursorDistracted: false,
+    selectionBoxTrapped: false,
+    selectionBoxBroken: false,
+    hitDownloadedFile: false,
+    spawnedVirus: false,
+    impactX: 0,
+    impactY: 0,
+  };
+
+  for (const tool of tools) {
+    if (tool.status !== 'thrown') continue;
+    tool.flightTime += dt;
+    const prevY = tool.y;
+
+    if (!tool.grounded) {
+      tool.vy += 1080 * dt;
+      tool.x += tool.vx * dt;
+      tool.y += tool.vy * dt;
+      tool.angle += (tool.vx >= 0 ? 1 : -1) * 12 * dt;
+
+      // Impact with Recycle Bin / Downloaded File when thrown fast
+      if (Math.hypot(tool.vx, tool.vy) > 170) {
+        if (world.recycleBin.trappedCharacterId && pointInRect(tool.x, tool.y, world.recycleBin.rect, 10)) {
+          const thrower = actors.find((a) => a.id === tool.lastThrowerId) ?? activeStickman;
+          if (hitRecycleBin(world, actors, cursor, 1, tool.x, tool.y, dt, proxyCEvents, thrower)) {
+            tool.vx = -tool.vx * 0.4;
+            tool.vy = -190;
+          }
+        } else if (world.downloadedFile.active && pointInRect(tool.x, tool.y, world.downloadedFile.rect, 10)) {
+          if (hitDownloadedFile(world, cursor, tool.x, tool.y, proxyCEvents)) {
+            tool.vx = -tool.vx * 0.4;
+            tool.vy = -190;
+          }
+        }
+      }
+
+      // Thrown Eraser / Eyedropper / Tool hitting Drawn Creatures mid-flight
+      if (Math.hypot(tool.vx, tool.vy) > 180) {
+        if (tool.id === 'eraser') {
+          applyEraserSweepToCreatures(
+            tool.x - tool.vx * dt,
+            tool.y - tool.vy * dt,
+            tool.x,
+            tool.y,
+            world,
+            cursor,
+            creatures,
+            events
+          );
+        } else if (tool.id === 'eyedropper') {
+          for (let ci = creatures.length - 1; ci >= 0; ci--) {
+            const c = creatures[ci];
+            const core = getCreatureCorePoint(c);
+            if (Math.hypot(tool.x - core.x, tool.y - core.y) < 32) {
+              const fakeDrop: WaterSprayDroplet = {
+                id: -1,
+                x: tool.x,
+                y: tool.y,
+                vx: tool.vx,
+                vy: tool.vy,
+                radius: 5,
+                life: 0,
+                maxLife: 0.2,
+                color: '#38BDF8',
+                ownerId: tool.lastThrowerId ?? activeStickman.id,
+                insideWindowId: tool.insideWindowId,
+              };
+              applyWaterDropletImpact(fakeDrop, world, cursor, creatures, events);
+              tool.vx = -tool.vx * 0.35;
+              tool.vy = -170;
+              break;
+            }
+          }
+        }
+      }
+
+      // Surface landings (open unoccluded window tops & inner floors)
+      let landed = false;
+      if (tool.vy >= 0) {
+        for (const surf of openSurfaces) {
+          if (surf.kind !== 'top' && surf.kind !== 'inner') continue;
+          const minSurfX = surf.rect.x + (surf.kind === 'inner' ? INNER_FLOOR_INSET : 4);
+          const maxSurfX = surf.rect.x + surf.rect.width - (surf.kind === 'inner' ? INNER_FLOOR_INSET : 4);
+          if (tool.x < minSurfX || tool.x > maxSurfX) continue;
+          if (isPointOccludedByFrontWindow(world, surf.appId, tool.x, surf.surfaceY)) continue;
+          if (prevY + 7 <= surf.surfaceY + 12 && tool.y + 7 >= surf.surfaceY) {
+            tool.y = surf.surfaceY - 7;
+            tool.vy = 0;
+            tool.vx *= 0.25;
+            tool.grounded = true;
+            tool.angle = 0.08;
+            tool.insideWindowId = surf.kind === 'inner' ? surf.appId : null;
+            landed = true;
+            break;
+          }
+        }
+      }
+
+      if (!landed && tool.y >= floorY - 7) {
+        tool.y = floorY - 7;
+        tool.vy = 0;
+        tool.vx *= 0.25;
+        tool.grounded = true;
+        tool.angle = 0.08;
+        tool.insideWindowId = resolveInsideWindowId(world, tool.x, tool.y + 6, tool.y - 6, null, null, 0, null, null);
+      }
+
+      clampPaintToolToViewport(tool, world.width, world.height, world.taskbarHeight);
+    } else {
+      tool.vx *= Math.pow(0.001, dt);
+      tool.x += tool.vx * dt;
+      // Keep resting on desktop or follow surface check
+      let onSurf = false;
+      for (const surf of openSurfaces) {
+        if (surf.kind !== 'top' && surf.kind !== 'inner') continue;
+        const minSurfX = surf.rect.x + (surf.kind === 'inner' ? INNER_FLOOR_INSET : 4);
+        const maxSurfX = surf.rect.x + surf.rect.width - (surf.kind === 'inner' ? INNER_FLOOR_INSET : 4);
+        if (tool.x < minSurfX || tool.x > maxSurfX) continue;
+        if (Math.abs(tool.y + 7 - surf.surfaceY) <= 10) {
+          tool.y = surf.surfaceY - 7;
+          onSurf = true;
+          break;
+        }
+      }
+      if (!onSurf && tool.y < floorY - 8) {
+        tool.grounded = false;
+      } else if (!onSurf) {
+        tool.y = floorY - 7;
+      }
+      clampPaintToolToViewport(tool, world.width, world.height, world.taskbarHeight);
+    }
+  }
+
+  // 6. Step Eyedropper Water Spray Droplets
+  const droplets = world.paintWaterDroplets;
+  if (droplets && droplets.length > 0) {
+    for (let i = droplets.length - 1; i >= 0; i--) {
+      const d = droplets[i];
+      d.life += dt;
+      d.vy += 460 * dt;
+      d.vx *= Math.pow(0.45, dt);
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+
+      if (applyWaterDropletImpact(d, world, cursor, creatures, events)) {
+        droplets.splice(i, 1);
+        continue;
+      }
+
+      const outOfBounds =
+        d.life >= d.maxLife ||
+        d.x < 4 ||
+        d.x > world.width - 4 ||
+        d.y < 4 ||
+        d.y >= floorY;
+      if (outOfBounds) {
+        if (d.y >= floorY) {
+          events.hitParticles.push({
+            x: clamp(d.x, 8, world.width - 8),
+            y: floorY - 2,
+            color: '#7DD3FC',
+            count: 2,
+            speed: 75,
+            kind: 'spark',
+          });
+        }
+        droplets.splice(i, 1);
+      }
+    }
+  }
+
+  return events;
+}

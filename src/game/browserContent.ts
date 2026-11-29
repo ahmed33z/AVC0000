@@ -754,10 +754,12 @@ export function stepSecretBrushPhysics(
       !activeStickman.hasBrush &&
       !activeStickman.hasWarningBanner &&
       !activeStickman.hasLetter &&
+      !activeStickman.hasPaintTool &&
       !activeStickman.swordPickupReach?.active &&
       !activeStickman.brushPickupReach?.active &&
       !activeStickman.warningPickupReach?.active &&
       !activeStickman.letterPickupReach?.active &&
+      !activeStickman.paintToolPickupReach?.active &&
       activeStickman.hurtTimer <= 0 &&
       !activeStickman.cursorGrabbed &&
       !activeStickman.eliminated &&
@@ -912,10 +914,12 @@ export function stepSecretBrushPhysics(
       !activeStickman.hasBrush &&
       !activeStickman.hasWarningBanner &&
       !activeStickman.hasLetter &&
+      !activeStickman.hasPaintTool &&
       !activeStickman.swordPickupReach?.active &&
       !activeStickman.brushPickupReach?.active &&
       !activeStickman.warningPickupReach?.active &&
       !activeStickman.letterPickupReach?.active &&
+      !activeStickman.paintToolPickupReach?.active &&
       activeStickman.hurtTimer <= 0 &&
       !activeStickman.cursorGrabbed &&
       minStickmanDistToPoint(activeStickman, brush.x, brush.y) <= 68
@@ -985,10 +989,12 @@ export function stepSecretBrushPhysics(
       !activeStickman.hasBrush &&
       !activeStickman.hasWarningBanner &&
       !activeStickman.hasLetter &&
+      !activeStickman.hasPaintTool &&
       !activeStickman.swordPickupReach?.active &&
       !activeStickman.brushPickupReach?.active &&
       !activeStickman.warningPickupReach?.active &&
       !activeStickman.letterPickupReach?.active &&
+      !activeStickman.paintToolPickupReach?.active &&
       activeStickman.hurtTimer <= 0 &&
       !activeStickman.cursorGrabbed &&
       minStickmanDistToPoint(activeStickman, brush.x, brush.y) <= 68
@@ -2124,9 +2130,13 @@ export function stepWarningBannerPhysics(
   const stickmanCanGrab =
     !activeStickman.hasBrush &&
     !activeStickman.hasWarningBanner &&
+    !activeStickman.hasLetter &&
+    !activeStickman.hasPaintTool &&
     !activeStickman.swordPickupReach?.active &&
     !activeStickman.brushPickupReach?.active &&
     !activeStickman.warningPickupReach?.active &&
+    !activeStickman.letterPickupReach?.active &&
+    !activeStickman.paintToolPickupReach?.active &&
     activeStickman.hurtTimer <= 0 &&
     !activeStickman.cursorGrabbed &&
     !activeStickman.eliminated &&

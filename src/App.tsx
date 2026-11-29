@@ -16,6 +16,9 @@ import {
   endBrowserSearchPress,
   getAppsInZOrder,
   handleBrowserPointClick,
+  handlePaintWorldPointerDown,
+  handlePaintWorldPointerMove,
+  handlePaintWorldPointerUp,
   isPointOccludedByFrontWindow,
   layoutDesktopWorld,
   minimizeAppFromStickman,
@@ -29,6 +32,7 @@ import {
   triggerStartMenuByCursor,
   updateContextMenuHover,
 } from './game/desktopState';
+import { paintRedo, paintUndo } from './game/paintEngine';
 import {
   clearAllRawInputs,
   createRawInputSnapshot,
@@ -42,6 +46,7 @@ import {
   renderDrawnCreatures,
   renderDroppedSwords,
   renderNotepadLetters,
+  renderPaintTools,
   renderParticles,
   renderRecycleBin,
   renderSecretBrush,
@@ -52,6 +57,7 @@ import {
   renderTaskbar,
   renderVirusEntity,
   renderWarningBanner,
+  renderWaterSprayDroplets,
   renderWindowsLayered,
 } from './game/renderer';
 import {
@@ -417,7 +423,7 @@ export default function App() {
       // Check open windows in topmost-first Z-order (occluded background windows cannot be clicked through)
       const appsTopToBottom = getAppsInZOrder(world, true);
       for (const app of appsTopToBottom) {
-        if (app.status !== 'open' || app.animProgress < 0.5) continue;
+        if ((app.status !== 'open' && app.status !== 'opening') || app.animProgress < 0.7) continue;
         if (pointInRect(pt.x, pt.y, app.closeButtonRect, 2)) {
           if (closeAppFromStickman(world, app.id)) {
             soundEngine.play('windowClose');
@@ -456,14 +462,19 @@ export default function App() {
               }
               soundEngine.play('startToggle');
             }
+          } else if (app.id === 'paint') {
+            world.browser.searchFocused = false;
+            handlePaintWorldPointerDown(world, pt.x, pt.y);
           } else {
             world.browser.searchFocused = false;
+            world.paint.colorPickerOpen = false;
           }
           return;
         }
       }
 
       world.browser.searchFocused = false;
+      world.paint.colorPickerOpen = false;
 
       // Check desktop/world warning box or shattered dismiss label clicks
       if (dismissWorldWarningAtPoint(world, pt.x, pt.y)) {
@@ -616,6 +627,27 @@ export default function App() {
         }
       }
 
+      if (
+        phaseRef.current === 'playing' &&
+        !rt.sim.world.browser.searchFocused &&
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey
+      ) {
+        const paintApp = rt.sim.world.apps.find((a) => a.id === 'paint');
+        if (paintApp && paintApp.status === 'open') {
+          if (e.code === 'KeyZ' && !e.shiftKey) {
+            e.preventDefault();
+            paintUndo(rt.sim.world.paint);
+            return;
+          }
+          if (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey)) {
+            e.preventDefault();
+            paintRedo(rt.sim.world.paint);
+            return;
+          }
+        }
+      }
+
       if (e.code === 'Escape' || e.code === 'KeyP') {
         if (!e.repeat) togglePause();
         return;
@@ -679,6 +711,10 @@ export default function App() {
       if (rt) {
         endBrowserScrollbarPress(rt.sim.world);
         endBrowserSearchPress(rt.sim.world);
+        handlePaintWorldPointerUp(rt.sim.world);
+      }
+      if (canvasRef.current) {
+        canvasRef.current.style.cursor = 'default';
       }
     };
 
@@ -690,6 +726,14 @@ export default function App() {
       if (!pt) return;
       if (rt.sim.world.browser.scrollbar.draggingThumb) {
         moveBrowserScrollbarDrag(rt.sim.world, pt.y);
+      }
+      const paintHover = handlePaintWorldPointerMove(rt.sim.world, pt.x, pt.y);
+      if (canvasRef.current) {
+        canvasRef.current.style.cursor = paintHover.overCanvas
+          ? 'none'
+          : paintHover.overInteractive
+            ? 'pointer'
+            : 'default';
       }
       if (!rt.sim.world.contextMenu.isOpen) return;
       if (rt.sim.cursor.mode === 'binMenuNavigate') return;
@@ -703,6 +747,7 @@ export default function App() {
           endBrowserScrollbarPress(rt.sim.world);
         }
         endBrowserSearchPress(rt.sim.world, 'pointer');
+        handlePaintWorldPointerUp(rt.sim.world);
       }
     };
 
@@ -797,12 +842,15 @@ export default function App() {
           renderDrawnCreatures(ctx, sim.creatures, (c) => c.insideWindowId === appId);
           renderDroppedSwords(ctx, sim.cursor, focusActor, (sw) => sw.insideWindowId === appId);
           renderSecretBrush(ctx, sim.world, (b) => b.insideWindowId === appId);
+          renderPaintTools(ctx, sim.world, (t) => t.insideWindowId === appId);
           renderNotepadLetters(ctx, sim.world, (l) => l.insideWindowId === appId);
           renderWarningBanner(ctx, sim.world, (w) => w.insideWindowId === appId, 'intact', focusActor);
         }, sim.elapsed);
         renderDrawnCreatures(ctx, sim.creatures, (c) => !c.insideWindowId);
         renderSecretBrush(ctx, sim.world, (b) => !b.insideWindowId);
+        renderPaintTools(ctx, sim.world, (t) => !t.insideWindowId);
         renderNotepadLetters(ctx, sim.world, (l) => !l.insideWindowId);
+        renderWaterSprayDroplets(ctx, sim.world);
         renderVirusEntity(ctx, sim.world, sim.elapsed);
         renderWarningBanner(ctx, sim.world, (w) => !w.insideWindowId, 'broken', focusActor);
         renderStartMenu(ctx, sim.world, focusActor);

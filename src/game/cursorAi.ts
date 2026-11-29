@@ -402,6 +402,11 @@ export function createSketchCreatureInPaint(
       ledgeClimbStartY: 0,
       ledgeClimbTargetX: 0,
       ledgeClimbTargetY: 0,
+      segmentMelt: {},
+      headMelt: 0,
+      erasedSegmentKeys: [],
+      headErased: false,
+      waterDrips: [],
     };
   }
 
@@ -547,6 +552,11 @@ export function createSketchCreatureInPaint(
     dropThroughAppId: null,
     dropThroughKind: null,
     dropThroughTimer: 0,
+    segmentMelt: {},
+    headMelt: 0,
+    erasedSegmentKeys: [],
+    headErased: false,
+    waterDrips: [],
   };
 }
 
@@ -570,15 +580,19 @@ function addCreatureConstraint(
 export function finalizeCreatureStep(creature: DrawnCreatureState, stepIdx: number): void {
   const step = creature.steps[stepIdx];
   if (!step) return;
-  if (step.kind === 'circle') {
+  const erasedSet = new Set(creature.erasedSegmentKeys ?? []);
+  const segKey = (a: number, b: number) => (a <= b ? `${a}-${b}` : `${b}-${a}`);
+  if (step.kind === 'circle' && !creature.headErased) {
     creature.headProgress = 1;
   }
   for (const ptIdx of step.addPoints) {
+    if (ptIdx === creature.headPointIndex && creature.headErased) continue;
     creature.drawnPointMask[ptIdx] = true;
   }
   creature.drawnPointCount = creature.drawnPointMask.filter(Boolean).length;
 
   for (const seg of step.segments) {
+    if (erasedSet.has(segKey(seg.a, seg.b))) continue;
     creature.drawnPointMask[seg.a] = true;
     creature.drawnPointMask[seg.b] = true;
     const exists = creature.drawnSegments.some(
@@ -590,7 +604,12 @@ export function finalizeCreatureStep(creature: DrawnCreatureState, stepIdx: numb
     }
   }
   creature.drawnPointCount = creature.drawnPointMask.filter(Boolean).length;
-  if (step.label === 'sword' && creature.kind === 'blackSwordsman') {
+  if (
+    step.label === 'sword' &&
+    creature.kind === 'blackSwordsman' &&
+    !creature.swordDisarmedByTool &&
+    !erasedSet.has(segKey(7, 12))
+  ) {
     creature.hasSword = true;
   }
 }
@@ -861,7 +880,7 @@ export interface CursorAndCreaturesEvents {
   impactY: number;
 }
 
-function getCreatureCorePoint(creature: DrawnCreatureState): VerletPoint {
+export function getCreatureCorePoint(creature: DrawnCreatureState): VerletPoint {
   if (creature.drawnPointMask[0]) return creature.points[0];
   const idx = creature.drawnPointMask.findIndex(Boolean);
   return creature.points[idx >= 0 ? idx : 0];
@@ -1018,8 +1037,13 @@ function stepActiveDrawnCreature(
     pt.prevY = y;
   };
 
-  const hasBothLegs = mask[9] && mask[11];
-  const hasOneLeg = mask[9] || mask[11];
+  const erasedSet = new Set(creature.erasedSegmentKeys ?? []);
+  const hasSeg = (a: number, b: number) => !erasedSet.has(a <= b ? `${a}-${b}` : `${b}-${a}`);
+  const hasLeftLeg = mask[9] && hasSeg(0, 8) && hasSeg(8, 9);
+  const hasRightLeg = mask[11] && hasSeg(0, 10) && hasSeg(10, 11);
+  const hasBothLegs = hasLeftLeg && hasRightLeg;
+  const hasOneLeg = hasLeftLeg || hasRightLeg;
+  const canUseSword = Boolean(creature.hasSword && !creature.swordDisarmedByTool && hasSeg(7, 12));
 
   // Check if enemy is currently impaled / pinned by a thrown warning triangle
   const pinningTri =
@@ -1085,7 +1109,7 @@ function stepActiveDrawnCreature(
     setPt(5, lArm.endX, lArm.endY);
     setPt(6, rArm.x, rArm.y);
     setPt(7, rArm.endX, rArm.endY);
-    if (creature.hasSword) {
+    if (canUseSword && mask[12]) {
       const swordAng = Math.atan2(rArm.endY - rArm.y, rArm.endX - rArm.x) + armA * 0.45;
       setPt(12, rArm.endX + Math.cos(swordAng) * 23, rArm.endY + Math.sin(swordAng) * 23);
     }
@@ -1166,7 +1190,7 @@ function stepActiveDrawnCreature(
     setPt(5, lArm.endX, lArm.endY);
     setPt(6, rArm.x, rArm.y);
     setPt(7, rArm.endX, rArm.endY);
-    if (creature.hasSword) {
+    if (canUseSword && mask[12]) {
       setPt(12, rArm.endX + side * 20, rArm.endY - 21);
     }
 
@@ -1246,7 +1270,7 @@ function stepActiveDrawnCreature(
 
     // 1. Horizontal acceleration toward planned route target + anti-stacking separation
     const sameSurfaceAsPlayer = Math.abs(core.y - player.points.pelvis.y) <= 58;
-    const stopRange = sameSurfaceAsPlayer ? (creature.hasSword ? 36 : 26) : 8;
+    const stopRange = sameSurfaceAsPlayer ? (canUseSword ? 36 : 26) : 8;
     let desiredVx = Math.abs(dxToGoal) > stopRange ? chaseDir * moveSpeed : 0;
     if (Math.abs(spread.separationPushVx) > 1) {
       desiredVx = clamp(desiredVx + spread.separationPushVx, -moveSpeed, moveSpeed);
@@ -1529,7 +1553,7 @@ function stepActiveDrawnCreature(
     setPt(4, offArm.x, offArm.y);
     setPt(5, offArm.endX, offArm.endY);
 
-    if (creature.swordSwingTimer > 0) {
+    if (creature.swordSwingTimer > 0 && canUseSword) {
       const sp = 1 - clamp(creature.swordSwingTimer / 0.26, 0, 1);
       const swingAngle = -1.35 + sp * 2.55;
       const handX = neckX + f * (9 + Math.cos(swingAngle) * 14);
@@ -1537,7 +1561,7 @@ function stepActiveDrawnCreature(
       const swArm = solveTwoBone(neckX, neckY, handX, handY, 13.5, 13.5, -f, 0.45);
       setPt(6, swArm.x, swArm.y);
       setPt(7, swArm.endX, swArm.endY);
-      if (creature.hasSword) {
+      if (canUseSword && mask[12]) {
         setPt(12, swArm.endX + f * Math.cos(swingAngle) * 31, swArm.endY + Math.sin(swingAngle) * 31);
       }
     } else {
@@ -1546,7 +1570,7 @@ function stepActiveDrawnCreature(
       const swArm = solveTwoBone(neckX, neckY, swHandX, swHandY, 13.5, 13.5, -f, 0.72);
       setPt(6, swArm.x, swArm.y);
       setPt(7, swArm.endX, swArm.endY);
-      if (creature.hasSword) {
+      if (canUseSword && mask[12]) {
         setPt(12, swArm.endX + f * 22, swArm.endY - 19);
       }
     }
@@ -1602,7 +1626,7 @@ function stepActiveDrawnCreature(
       events.creatureDispelled = true;
       events.impactX = core.x;
       events.impactY = core.y;
-      if (creature.kind === 'blackSwordsman' && creature.hasSword) {
+      if (creature.kind === 'blackSwordsman' && canUseSword) {
         const dropPt = mask[7] ? creature.points[7] : core;
         spawnCreatureDroppedSword(cursor, world, creature, dropPt.y, chaseDir);
       }
@@ -1617,16 +1641,16 @@ function stepActiveDrawnCreature(
   }
 
   // Creature attacking player
-  const strikeRange = creature.hasSword ? 52 : 38;
+  const strikeRange = canUseSword ? 52 : 38;
   if (distToPlayer < strikeRange && creature.attackCooldown <= 0 && !player.cursorGrabbed) {
-    creature.attackCooldown = creature.hasSword ? 0.95 : 1.05;
+    creature.attackCooldown = canUseSword ? 0.95 : 1.05;
     creature.lungeTimer = 0.25;
-    if (creature.hasSword) creature.swordSwingTimer = 0.25;
+    if (canUseSword) creature.swordSwingTimer = 0.25;
     const knockDir = pPelvis.x >= core.x ? 1 : -1;
-    const knockSpeed = creature.hasSword ? 310 : 210;
+    const knockSpeed = canUseSword ? 310 : 210;
     launchStickmanWithVelocity(player, knockDir * knockSpeed, -220, clampedDt, false);
     if (player.invulnTimer <= 0) {
-      const dmg = creature.hasSword && creature.isComplete ? 12 : creature.isComplete ? 8 : 5;
+      const dmg = canUseSword && creature.isComplete ? 12 : creature.isComplete ? 8 : 5;
       player.hp = Math.max(0, player.hp - dmg);
       player.hurtTimer = 0.18;
       player.hurtFlash = 0.88;
@@ -3564,9 +3588,11 @@ export function stepCursorAndCreatures(
     const blockedByCarriedItem = Boolean(
       swordUser.hasWarningBanner ||
         swordUser.hasBrush ||
+        swordUser.hasPaintTool ||
         swordUser.hasLetter ||
         swordUser.warningPickupReach?.active ||
         swordUser.brushPickupReach?.active ||
+        swordUser.paintToolPickupReach?.active ||
         swordUser.letterPickupReach?.active ||
         world.browser.warningBanner.grabHoldSource != null ||
         world.warningEntities.some((w) => w.grabHoldSource != null) ||
@@ -3575,9 +3601,11 @@ export function stepCursorAndCreatures(
     if (
       !swordUser.hasSword &&
       !swordUser.hasBrush &&
+      !swordUser.hasPaintTool &&
       !swordUser.hasWarningBanner &&
       !swordUser.hasLetter &&
       !swordUser.brushPickupReach?.active &&
+      !swordUser.paintToolPickupReach?.active &&
       !swordUser.warningPickupReach?.active &&
       !swordUser.letterPickupReach?.active
     ) {

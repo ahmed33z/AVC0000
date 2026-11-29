@@ -192,7 +192,8 @@ export function resolvePlayerInputIntent(
   isStickmanSwordUser: boolean,
   activeHasSword: boolean,
   dt: number,
-  activeHasCarriedItem = false
+  activeHasCarriedItem = false,
+  activeHasPaintTool = false
 ): ResolvedPlayerIntent {
   const held = raw.keysHeld;
   const just = raw.keysJustPressed;
@@ -271,15 +272,16 @@ export function resolvePlayerInputIntent(
     charge.chargedThrowAimY = 0;
     charge.chargedAimGraceTimer = 0;
   }
+  const canAttackThrowCarried = activeHasCarriedItem && !activeHasPaintTool;
   if (unifiedAttackDash) {
-    charge.attackStartedWithCarriedItem = allowAttackThrow && activeHasCarriedItem;
+    charge.attackStartedWithCarriedItem = allowAttackThrow && canAttackThrowCarried;
     charge.attackStartedWithSword = allowAttackThrow && activeSwordOnly;
   }
 
   const attackSwordThrowAllowed =
     allowAttackThrow && activeSwordOnly && charge.attackStartedWithSword;
   const attackCarryThrowAllowed =
-    allowAttackThrow && activeHasCarriedItem && charge.attackStartedWithCarriedItem;
+    allowAttackThrow && canAttackThrowCarried && charge.attackStartedWithCarriedItem;
   const attackAnyThrowAllowed = attackSwordThrowAllowed || attackCarryThrowAllowed;
 
   const attackThrowReleased =

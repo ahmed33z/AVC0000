@@ -298,10 +298,12 @@ function isStickmanFreeToGrabLetter(st: Stickman): boolean {
     !st.hasBrush &&
     !st.hasWarningBanner &&
     !st.hasLetter &&
+    !st.hasPaintTool &&
     !st.swordPickupReach?.active &&
     !st.brushPickupReach?.active &&
     !st.warningPickupReach?.active &&
     !st.letterPickupReach?.active &&
+    !st.paintToolPickupReach?.active &&
     st.hurtTimer <= 0 &&
     !st.cursorGrabbed &&
     !st.eliminated &&
@@ -344,6 +346,7 @@ export function stepNotepadLetterPhysics(
       Boolean(targetLetter) &&
       !activeStickman.hasBrush &&
       !activeStickman.hasWarningBanner &&
+      !activeStickman.hasPaintTool &&
       activeStickman.hurtTimer <= 0 &&
       !activeStickman.cursorGrabbed &&
       !activeStickman.eliminated &&
@@ -391,6 +394,7 @@ export function stepNotepadLetterPhysics(
     Boolean(activeStickman.swordPickupReach?.active) ||
     Boolean(activeStickman.warningPickupReach?.active) ||
     Boolean(activeStickman.brushPickupReach?.active) ||
+    Boolean(activeStickman.paintToolPickupReach?.active) ||
     world.browser.warningBanner.grabHoldSource != null ||
     world.warningEntities.some((w) => w.grabHoldSource != null);
 

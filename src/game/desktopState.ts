@@ -20,6 +20,20 @@ import {
   tryPlaceCarriedLetterInSearchBar,
 } from './notepadLetters';
 import {
+  computePaintLayout,
+  createDefaultPaintStudioState,
+  handlePaintPointerDown,
+  handlePaintPointerMove,
+  handlePaintPointerUp,
+  resetPaintStudioInPlace,
+  updatePaintHover,
+} from './paintEngine';
+import {
+  createDefaultPaintTools,
+  resetPaintToolsToDock,
+  syncPaintToolsDockLayout,
+} from './paintToolCombat';
+import {
   AppId,
   BrowserPageEntry,
   BrowserPageKind,
@@ -394,6 +408,10 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
     selectionCages: [],
     browser: createDefaultBrowserState(),
     notepad: createDefaultNotepadState(),
+    paint: createDefaultPaintStudioState(),
+    paintTools: createDefaultPaintTools(),
+    paintWaterDroplets: [],
+    hoveredPaintToolId: null,
     warningEntities: [],
     nextWarningEntityId: 1,
     dissolveSquares: [],
@@ -597,6 +615,7 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
     updateAppCurrentRect(app, width, height);
   }
   updateBrowserLayoutRects(world);
+  updatePaintLayoutRects(world);
   layoutNotepadLetters(world);
 }
 
@@ -1012,6 +1031,8 @@ export function moveWindowByCursor(
   updateAppCurrentRect(app, world.width, world.height);
   if (app.id === 'browser') {
     updateBrowserLayoutRects(world);
+  } else if (app.id === 'paint') {
+    updatePaintLayoutRects(world);
   }
 
   return {
@@ -1053,6 +1074,8 @@ export function applyWindowPushFromStickman(
   updateAppCurrentRect(app, world.width, world.height);
   if (app.id === 'browser') {
     updateBrowserLayoutRects(world);
+  } else if (app.id === 'paint') {
+    updatePaintLayoutRects(world);
   }
   return moved;
 }
@@ -1092,6 +1115,10 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
         app.pushVx = 0;
         app.dragOffsetY = 0;
         app.dragVy = 0;
+        if (app.id === 'paint' && world.paint.pendingFreshReset) {
+          resetPaintStudioInPlace(world.paint);
+          resetPaintToolsToDock(world, false);
+        }
       }
       updateAppCurrentRect(app, world.width, world.height);
     } else if (app.status === 'minimizing') {
@@ -1181,6 +1208,7 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
   }
 
   updateBrowserLayoutRects(world);
+  updatePaintLayoutRects(world);
   layoutNotepadLetters(world);
   layoutSystemTray(world);
 
@@ -1412,6 +1440,9 @@ export function openAppFromStickman(world: DesktopWorld, appId: AppId): boolean 
   ) {
     if (appId === 'browser' && world.browser.pendingFreshReset) {
       resetBrowserToFreshSessionInPlace(world);
+    } else if (appId === 'paint' && world.paint.pendingFreshReset) {
+      resetPaintStudioInPlace(world.paint);
+      resetPaintToolsToDock(world, false);
     }
     app.status = 'opening';
     app.interactionPulse = 1;
@@ -1419,6 +1450,8 @@ export function openAppFromStickman(world: DesktopWorld, appId: AppId): boolean 
     world.startMenu.isOpen = false;
     if (appId === 'browser') {
       browserRefresh(world);
+    } else if (appId === 'paint') {
+      updatePaintLayoutRects(world);
     }
     return true;
   }
@@ -1434,6 +1467,13 @@ export function minimizeAppFromStickman(world: DesktopWorld, appId: AppId): bool
     app.status = 'minimizing';
     app.minimizeHitFlash = 1;
     app.pushVx = 0;
+    if (appId === 'paint') {
+      handlePaintPointerUp(world.paint);
+      world.paint.colorPickerOpen = false;
+      world.paint.hoverCanvasPos = null;
+      world.paint.hoverWorldPos = null;
+      world.paint.hoverUiTarget = null;
+    }
     return true;
   }
   return false;
@@ -1449,6 +1489,13 @@ export function closeAppFromStickman(world: DesktopWorld, appId: AppId): boolean
     world.closedCount += 1;
     if (appId === 'browser') {
       world.browser.pendingFreshReset = true;
+    } else if (appId === 'paint') {
+      handlePaintPointerUp(world.paint);
+      world.paint.pendingFreshReset = true;
+      world.paint.colorPickerOpen = false;
+      world.paint.hoverCanvasPos = null;
+      world.paint.hoverWorldPos = null;
+      world.paint.hoverUiTarget = null;
     }
     return true;
   }
@@ -1467,6 +1514,10 @@ export function toggleMaximizeAppFromStickman(
     app.maximizeHitFlash = 1;
     app.interactionPulse = 1;
     app.pushVx = 0;
+    if (appId === 'paint') {
+      world.paint.colorPickerOpen = false;
+      updatePaintLayoutRects(world);
+    }
     return app.isMaximized ? 'maximized' : 'restored';
   }
   return null;
@@ -1475,6 +1526,67 @@ export function toggleMaximizeAppFromStickman(
 export function getActiveBrowserTab(world: DesktopWorld): BrowserTab {
   const found = world.browser.tabs.find((t) => t.id === world.browser.activeTabId);
   return found ?? world.browser.tabs[0];
+}
+
+export function updatePaintLayoutRects(world: DesktopWorld): void {
+  const app = world.apps.find((a) => a.id === 'paint');
+  if (!app || app.status === 'closed' || app.status === 'minimized' || app.animProgress <= 0.05) {
+    computePaintLayout({ x: 0, y: 0, width: 0, height: 0 }, world.paint);
+    syncPaintToolsDockLayout(world);
+    return;
+  }
+  computePaintLayout(app.currentRect, world.paint);
+  syncPaintToolsDockLayout(world);
+}
+
+export function handlePaintWorldPointerDown(world: DesktopWorld, wx: number, wy: number): boolean {
+  const paintApp = world.apps.find((a) => a.id === 'paint');
+  if (!paintApp || (paintApp.status !== 'open' && paintApp.status !== 'opening') || paintApp.animProgress < 0.7) {
+    return false;
+  }
+  if (!pointInRect(wx, wy, paintApp.currentRect, 0)) {
+    return false;
+  }
+  if (isPointOccludedByFrontWindow(world, 'paint', wx, wy)) {
+    return false;
+  }
+  bringWindowToFront(world, 'paint');
+  return handlePaintPointerDown(world.paint, paintApp.currentRect, wx, wy);
+}
+
+export function handlePaintWorldPointerMove(
+  world: DesktopWorld,
+  wx: number,
+  wy: number
+): { handled: boolean; overCanvas: boolean; overInteractive: boolean } {
+  const paintApp = world.apps.find((a) => a.id === 'paint');
+  if (!paintApp || (paintApp.status !== 'open' && paintApp.status !== 'opening') || paintApp.animProgress < 0.7) {
+    world.paint.hoverCanvasPos = null;
+    world.paint.hoverWorldPos = null;
+    world.paint.hoverUiTarget = null;
+    return { handled: false, overCanvas: false, overInteractive: false };
+  }
+  const activeDragHandled = handlePaintPointerMove(world.paint, paintApp.currentRect, wx, wy);
+  const occluded =
+    world.contextMenu.isOpen ||
+    (world.startMenu.isOpen && pointInRect(wx, wy, world.startMenu.menuRect, 0)) ||
+    !pointInRect(wx, wy, paintApp.currentRect, 0) ||
+    isPointOccludedByFrontWindow(world, 'paint', wx, wy);
+  if (!activeDragHandled) {
+    updatePaintHover(world.paint, paintApp.currentRect, wx, wy, occluded);
+  }
+  const overCanvas =
+    (activeDragHandled &&
+      (world.paint.activeDrag === 'stroke' ||
+        world.paint.activeDrag === 'shape' ||
+        world.paint.activeDrag === 'eyedropper')) ||
+    (!occluded && world.paint.hoverUiTarget === 'canvas');
+  const overInteractive = !occluded && world.paint.hoverUiTarget !== null && world.paint.hoverUiTarget !== 'canvas';
+  return { handled: activeDragHandled, overCanvas, overInteractive };
+}
+
+export function handlePaintWorldPointerUp(world: DesktopWorld): boolean {
+  return handlePaintPointerUp(world.paint);
 }
 
 export function updateBrowserLayoutRects(world: DesktopWorld): void {

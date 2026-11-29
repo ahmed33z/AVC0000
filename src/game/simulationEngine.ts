@@ -36,6 +36,7 @@ import {
   resolvePlayerInputIntent,
 } from './inputController';
 import { stepNotepadLetterPhysics } from './notepadLetters';
+import { stepPaintToolPhysics } from './paintToolCombat';
 import {
   clampStickmanToViewport,
   createStickman,
@@ -269,9 +270,11 @@ export function stepFixedSimulationTick(
   const activeHasCarriedItem = Boolean(
     activeStickman.hasWarningBanner ||
       activeStickman.hasBrush ||
+      activeStickman.hasPaintTool ||
       activeStickman.hasLetter ||
       activeStickman.warningPickupReach?.active ||
       activeStickman.brushPickupReach?.active ||
+      activeStickman.paintToolPickupReach?.active ||
       activeStickman.letterPickupReach?.active ||
       sim.world.browser.warningBanner.grabHoldSource != null ||
       sim.world.warningEntities.some((w) => w.grabHoldSource != null) ||
@@ -285,7 +288,8 @@ export function stepFixedSimulationTick(
     true,
     activeStickman.hasSword,
     dt,
-    activeHasCarriedItem
+    activeHasCarriedItem,
+    Boolean(activeStickman.hasPaintTool)
   );
   // Consume discrete tap edges only when an actual fixed physics tick executes
   clearRawInputEdges(rawInput);
@@ -397,6 +401,38 @@ export function stepFixedSimulationTick(
     sim.creatures
   );
 
+  const paintApp = sim.world.apps.find((a) => a.id === 'paint');
+  const paintRailR = sim.world.paint.layout.toolRailRect;
+  const isPaintDockUnoccluded = Boolean(
+    paintApp &&
+      (paintApp.status === 'open' || paintApp.status === 'opening') &&
+      paintApp.animProgress > 0.45 &&
+      paintRailR.width > 4 &&
+      !isPointOccludedByFrontWindow(
+        sim.world,
+        'paint',
+        paintRailR.x + paintRailR.width * 0.5,
+        paintRailR.y + paintRailR.height * 0.5
+      )
+  );
+  const paintEvents = stepPaintToolPhysics(
+    sim.world,
+    [sim.player, sim.redPlayer, sim.partner],
+    activeStickman,
+    {
+      pressed: resolved.intent.pickThrowPressed,
+      rawHeld: resolved.pickThrowHeld,
+      aimX: resolved.intent.throwAimX ?? activeStickman.facing,
+      aimY: resolved.intent.throwAimY ?? 0,
+      attackUsePressed: resolved.intent.attackPressed,
+      attackUseHeld: resolved.attackHeld,
+    },
+    isPaintDockUnoccluded,
+    dt,
+    sim.cursor,
+    sim.creatures
+  );
+
   const notepadApp = sim.world.apps.find((a) => a.id === 'notepad');
   const isNotepadDockUnoccluded = Boolean(
     notepadApp &&
@@ -423,9 +459,11 @@ export function stepFixedSimulationTick(
   if (
     activeStickman.hasWarningBanner ||
     activeStickman.hasBrush ||
+    activeStickman.hasPaintTool ||
     activeStickman.hasLetter ||
     activeStickman.warningPickupReach?.active ||
     activeStickman.brushPickupReach?.active ||
+    activeStickman.paintToolPickupReach?.active ||
     activeStickman.letterPickupReach?.active ||
     sim.world.browser.warningBanner.grabHoldSource != null ||
     sim.world.warningEntities.some((w) => w.grabHoldSource != null) ||
@@ -624,6 +662,31 @@ export function stepFixedSimulationTick(
   if (letterEvents.placedLetter) {
     sounds.push('startToggle');
     spawnBurst(sim, letterEvents.impactX, letterEvents.impactY, 7, '#10B981', 120, 'spark');
+  }
+  if (paintEvents.pickedUpTool) {
+    sounds.push('swordPickup');
+    spawnBurst(sim, paintEvents.impactX, paintEvents.impactY, 6, '#38BDF8', 115, 'spark');
+  }
+  if (paintEvents.threwTool) {
+    sounds.push('swordSwing');
+    spawnBurst(sim, paintEvents.impactX, paintEvents.impactY, 5, '#7DD3FC', 125, 'spark');
+  }
+  if (paintEvents.sprayedWater) {
+    sounds.push('dash');
+  }
+  if (paintEvents.erasedStroke || paintEvents.usedOtherTool) {
+    sounds.push('attack');
+  }
+  if (paintEvents.meltedPart) {
+    sim.trauma = Math.min(1, sim.trauma + 0.12);
+  }
+  if (paintEvents.dispelledCreature) {
+    sounds.push('windowClose');
+    sim.hitstop = Math.max(sim.hitstop, 0.032);
+    sim.trauma = Math.min(1, sim.trauma + 0.22);
+  }
+  for (const hp of paintEvents.hitParticles) {
+    spawnBurst(sim, hp.x, hp.y, hp.count, hp.color, hp.speed, hp.kind ?? 'spark');
   }
 
   const emitStickmanFeedback = (

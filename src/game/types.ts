@@ -210,6 +210,18 @@ export interface LetterPickupReachState {
   picked: boolean;
 }
 
+export interface PaintToolPickupReachState {
+  active: boolean;
+  source: 'dock' | 'world';
+  toolId: PaintToolId;
+  side: 'left' | 'right';
+  targetX: number;
+  targetY: number;
+  elapsed: number;
+  duration: number;
+  picked: boolean;
+}
+
 export interface WarningPickupReachState {
   active: boolean;
   source: 'dock' | 'world';
@@ -293,6 +305,7 @@ export interface Stickman {
   brushPickupReach?: BrushPickupReachState | null;
   warningPickupReach?: WarningPickupReachState | null;
   letterPickupReach?: LetterPickupReachState | null;
+  paintToolPickupReach?: PaintToolPickupReachState | null;
   pushingSide: -1 | 0 | 1;
   pushTargetEdgeX: number;
   dashTimer: number;
@@ -329,6 +342,14 @@ export interface Stickman {
   letterThrowAimX?: number;
   letterThrowAimY?: number;
   letterThrowAnimTimer?: number;
+  hasPaintTool?: boolean;
+  carriedPaintToolId?: PaintToolId | null;
+  paintToolUseTimer?: number;
+  paintToolSprayCooldown?: number;
+  paintToolThrowAiming?: boolean;
+  paintToolThrowAimX?: number;
+  paintToolThrowAimY?: number;
+  paintToolThrowAnimTimer?: number;
   coopBoostCooldown: number;
   coopBoostFlash: number;
   launchGraceTimer: number;
@@ -812,6 +833,127 @@ export interface NotepadState {
   grabHoldTime?: number;
 }
 
+export type PaintToolId =
+  | 'brush'
+  | 'eraser'
+  | 'fill'
+  | 'line'
+  | 'rect'
+  | 'ellipse'
+  | 'eyedropper';
+
+export type PaintShapeStyle = 'outline' | 'filled';
+
+export type PaintDragKind =
+  | 'none'
+  | 'stroke'
+  | 'shape'
+  | 'eyedropper'
+  | 'size'
+  | 'opacity'
+  | 'hardness'
+  | 'pickerSv'
+  | 'pickerHue';
+
+export interface PaintShapeDraft {
+  tool: 'line' | 'rect' | 'ellipse';
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  filled: boolean;
+}
+
+export interface PaintLayoutRects {
+  topBarRect: Rect;
+  toolRailRect: Rect;
+  paletteBarRect: Rect;
+  workspaceRect: Rect;
+  canvasRect: Rect;
+  undoRect: Rect;
+  redoRect: Rect;
+  clearRect: Rect;
+  activeColorRect: Rect;
+  customPickerToggleRect: Rect;
+  shapeStyleRect: Rect;
+  sizeSliderRect: Rect;
+  opacitySliderRect: Rect;
+  hardnessSliderRect: Rect;
+  toolButtons: Array<{ id: PaintToolId; rect: Rect }>;
+  swatchRects: Array<{ color: string; rect: Rect }>;
+  pickerPopoverRect: Rect;
+  pickerSvRect: Rect;
+  pickerHueRect: Rect;
+  compact: boolean;
+}
+
+export interface PaintStudioState {
+  canvasWidth: number;
+  canvasHeight: number;
+  pixels: Uint8ClampedArray;
+  revision: number;
+  undoStack: Uint8ClampedArray[];
+  redoStack: Uint8ClampedArray[];
+  tool: PaintToolId;
+  shapeStyle: PaintShapeStyle;
+  color: string;
+  palette: string[];
+  brushSize: number;
+  eraserSize: number;
+  opacity: number;
+  hardness: number;
+  colorPickerOpen: boolean;
+  pickerHue: number;
+  pickerSat: number;
+  pickerVal: number;
+  activeDrag: PaintDragKind;
+  strokeBasePixels: Uint8ClampedArray | null;
+  strokeAlphaMap: Float32Array | null;
+  lastStrokePt: { x: number; y: number } | null;
+  strokeModified: boolean;
+  shapeDraft: PaintShapeDraft | null;
+  hoverCanvasPos: { x: number; y: number } | null;
+  hoverWorldPos: { x: number; y: number } | null;
+  hoverUiTarget: string | null;
+  pendingFreshReset: boolean;
+  layout: PaintLayoutRects;
+}
+
+export type PaintToolEntityStatus = 'docked' | 'carried' | 'thrown';
+
+export interface PaintToolEntity {
+  id: PaintToolId;
+  status: PaintToolEntityStatus;
+  carrierId: 'player' | 'red' | 'partner' | null;
+  lastThrowerId: 'player' | 'red' | 'partner' | null;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  grounded: boolean;
+  flightTime: number;
+  insideWindowId: AppId | null;
+  dockRect: Rect;
+  justPickedThisPress: boolean;
+  throwArmed: boolean;
+  throwHoldTime: number;
+}
+
+export interface WaterSprayDroplet {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  ownerId: 'player' | 'red' | 'partner';
+  insideWindowId: AppId | null;
+}
+
 export interface DesktopWorld {
   width: number;
   height: number;
@@ -827,6 +969,10 @@ export interface DesktopWorld {
   selectionCages: SelectionCageState[];
   browser: BrowserWindowState;
   notepad: NotepadState;
+  paint: PaintStudioState;
+  paintTools?: PaintToolEntity[];
+  paintWaterDroplets?: WaterSprayDroplet[];
+  hoveredPaintToolId?: PaintToolId | null;
   warningEntities: WarningBannerState[];
   nextWarningEntityId: number;
   dissolveSquares: SquareDissolveParticle[];
@@ -1091,4 +1237,20 @@ export interface DrawnCreatureState {
   dropThroughKind?: WindowSurfaceKind | null;
   dropThroughTimer?: number;
   pinnedByTriangleId?: number | null;
+  segmentMelt?: Record<string, number>;
+  headMelt?: number;
+  erasedSegmentKeys?: string[];
+  headErased?: boolean;
+  swordDisarmedByTool?: boolean;
+  eraserHitCooldown?: number;
+  waterDrips?: Array<{
+    x: number;
+    y: number;
+    vy: number;
+    life: number;
+    maxLife: number;
+    radius: number;
+    color: string;
+  }>;
 }
+

@@ -206,6 +206,7 @@ export function createStickman(
     interactReach: null,
     swordPickupReach: null,
     brushPickupReach: null,
+    paintToolPickupReach: null,
     warningPickupReach: null,
     letterPickupReach: null,
     pushingSide: 0,
@@ -231,6 +232,14 @@ export function createStickman(
     brushThrowAiming: false,
     brushThrowAimX: 1,
     brushThrowAimY: 0,
+    hasPaintTool: false,
+    carriedPaintToolId: null,
+    paintToolUseTimer: 0,
+    paintToolSprayCooldown: 0,
+    paintToolThrowAiming: false,
+    paintToolThrowAimX: 1,
+    paintToolThrowAimY: 0,
+    paintToolThrowAnimTimer: 0,
     hasWarningBanner: false,
     carriedWarningId: null,
     warningThrowAiming: false,
@@ -490,6 +499,9 @@ function solveConstraints(stickman: Stickman, reverse = false, allowLimbUncross 
     (stickman.brushPickupReach != null &&
       stickman.brushPickupReach.active &&
       stickman.brushPickupReach.targetY > pelvisBendRefY - 12) ||
+    (stickman.paintToolPickupReach != null &&
+      stickman.paintToolPickupReach.active &&
+      stickman.paintToolPickupReach.targetY > pelvisBendRefY - 12) ||
     (stickman.letterPickupReach != null &&
       stickman.letterPickupReach.active &&
       stickman.letterPickupReach.targetY > pelvisBendRefY - 12) ||
@@ -1752,6 +1764,15 @@ export function stepStickmanPhysics(
   if (stickman.swordSwingTimer > 0) stickman.swordSwingTimer = Math.max(0, stickman.swordSwingTimer - clampedDt);
   if (stickman.swordSwingCooldown > 0) stickman.swordSwingCooldown = Math.max(0, stickman.swordSwingCooldown - clampedDt);
   if (stickman.swordThrowAnimTimer > 0) stickman.swordThrowAnimTimer = Math.max(0, stickman.swordThrowAnimTimer - clampedDt);
+  if (stickman.paintToolUseTimer && stickman.paintToolUseTimer > 0) {
+    stickman.paintToolUseTimer = Math.max(0, stickman.paintToolUseTimer - clampedDt);
+  }
+  if (stickman.paintToolSprayCooldown && stickman.paintToolSprayCooldown > 0) {
+    stickman.paintToolSprayCooldown = Math.max(0, stickman.paintToolSprayCooldown - clampedDt);
+  }
+  if (stickman.paintToolThrowAnimTimer && stickman.paintToolThrowAnimTimer > 0) {
+    stickman.paintToolThrowAnimTimer = Math.max(0, stickman.paintToolThrowAnimTimer - clampedDt);
+  }
   if (stickman.warningThrowAnimTimer && stickman.warningThrowAnimTimer > 0) {
     stickman.warningThrowAnimTimer = Math.max(0, stickman.warningThrowAnimTimer - clampedDt);
   }
@@ -1973,6 +1994,22 @@ export function stepStickmanPhysics(
       distFromBrush > 120
     ) {
       stickman.brushPickupReach = null;
+    }
+  }
+
+  if (stickman.paintToolPickupReach && stickman.paintToolPickupReach.active) {
+    stickman.paintToolPickupReach.elapsed += clampedDt;
+    const distFromTool = Math.hypot(
+      stickman.points.pelvis.x - stickman.paintToolPickupReach.targetX,
+      stickman.points.pelvis.y - stickman.paintToolPickupReach.targetY
+    );
+    if (
+      stickman.paintToolPickupReach.elapsed >= stickman.paintToolPickupReach.duration ||
+      stickman.hurtTimer > 0 ||
+      stickman.cursorGrabbed ||
+      distFromTool > 125
+    ) {
+      stickman.paintToolPickupReach = null;
     }
   }
 
@@ -3099,11 +3136,14 @@ export function stepStickmanPhysics(
     stickman.swordThrowAiming ||
     Boolean(stickman.warningThrowAiming) ||
     Boolean(stickman.brushThrowAiming) ||
+    Boolean(stickman.paintToolThrowAiming) ||
     Boolean(stickman.letterThrowAiming) ||
+    Boolean((stickman.paintToolUseTimer ?? 0) > 0) ||
     Boolean(stickman.hasWarningBanner) ||
     Boolean(stickman.interactReach?.active) ||
     Boolean(stickman.swordPickupReach?.active) ||
     Boolean(stickman.brushPickupReach?.active) ||
+    Boolean(stickman.paintToolPickupReach?.active) ||
     Boolean(stickman.letterPickupReach?.active) ||
     Boolean(stickman.warningPickupReach?.active) ||
     stickman.jumpBufferTimer > 0 ||
@@ -3119,7 +3159,9 @@ export function stepStickmanPhysics(
   } else if (wantsMoonwalk) {
     const glideDir = moveDir as -1 | 1;
     const mwFacing = (-glideDir) as 1 | -1;
-    const carryingHandItem = Boolean(stickman.hasSword || stickman.hasBrush || stickman.hasLetter);
+    const carryingHandItem = Boolean(
+      stickman.hasSword || stickman.hasBrush || stickman.hasPaintTool || stickman.hasLetter
+    );
     const hatSide: 'left' | 'right' = carryingHandItem
       ? mwFacing === 1
         ? 'left'
@@ -3231,6 +3273,9 @@ export function stepStickmanPhysics(
     stickman.dashTimer > 0 ||
     stickman.attackTimer > 0 ||
     stickman.swordSwingTimer > 0 ||
+    stickman.paintToolThrowAiming ||
+    (stickman.paintToolThrowAnimTimer ?? 0) > 0 ||
+    (stickman.paintToolUseTimer ?? 0) > 0 ||
     stickman.letterThrowAiming ||
     (stickman.letterThrowAnimTimer ?? 0) > 0;
   if (instantSnapTurn) {
@@ -3264,10 +3309,11 @@ export function stepStickmanPhysics(
 
   // Unified Attack/Dash button: sword swings stay completely grounded/stable without unwanted lunge;
   // unarmed ground attacks use varied hand strikes (no ground kick) with light forward lunge only on ground.
+  // When wielding a grabbed Paint tool, Attack triggers tool spray/scrub/strike in paintToolCombat instead.
   const attackDashPressed = input.attackPressed || input.dashPressed;
   if (canAct && attackDashPressed) {
     const dashDir = moveDir !== 0 ? (moveDir as 1 | -1) : stickman.facing;
-    if (stickman.hasSword && stickman.swordSwingCooldown <= 0) {
+    if (stickman.hasSword && !stickman.hasPaintTool && stickman.swordSwingCooldown <= 0) {
       const nextStep = stickman.attackComboWindow > 0 ? (stickman.attackComboStep + 1) % 3 : 0;
       stickman.attackComboStep = nextStep;
       stickman.attackComboWindow = 0.72;
@@ -3279,7 +3325,7 @@ export function stepStickmanPhysics(
       resetMoonwalkState(stickman);
       stickman.backflipLandTimer = 0;
       events.attacked = true;
-    } else if (!stickman.hasSword && stickman.attackCooldown <= 0) {
+    } else if (!stickman.hasSword && !stickman.hasPaintTool && stickman.attackCooldown <= 0) {
       const nextStep = stickman.attackComboWindow > 0 ? (stickman.attackComboStep + 1) % 3 : 0;
       stickman.attackComboStep = nextStep;
       stickman.attackComboWindow = 0.72;
@@ -3331,13 +3377,17 @@ export function stepStickmanPhysics(
     !stickman.swordThrowAiming &&
     !stickman.warningThrowAiming &&
     !stickman.brushThrowAiming &&
+    !stickman.paintToolThrowAiming &&
     !stickman.letterThrowAiming &&
+    !(stickman.paintToolUseTimer && stickman.paintToolUseTimer > 0) &&
     stickman.swordThrowAnimTimer <= 0 &&
     !(stickman.warningThrowAnimTimer && stickman.warningThrowAnimTimer > 0) &&
+    !(stickman.paintToolThrowAnimTimer && stickman.paintToolThrowAnimTimer > 0) &&
     !(stickman.letterThrowAnimTimer && stickman.letterThrowAnimTimer > 0) &&
     !stickman.interactReach?.active &&
     !stickman.swordPickupReach?.active &&
     !stickman.brushPickupReach?.active &&
+    !stickman.paintToolPickupReach?.active &&
     !stickman.letterPickupReach?.active &&
     !stickman.warningPickupReach?.active &&
     stickman.pushingSide === 0 &&
@@ -3369,6 +3419,7 @@ export function stepStickmanPhysics(
         !stickman.interactReach?.active &&
         !stickman.swordPickupReach?.active &&
         !stickman.brushPickupReach?.active &&
+        !stickman.paintToolPickupReach?.active &&
         !stickman.letterPickupReach?.active &&
         !stickman.warningPickupReach?.active &&
         stickman.wallJumpLockTimer <= 0 &&
@@ -3890,6 +3941,9 @@ export function stepStickmanPhysics(
       (stickman.brushPickupReach != null &&
         stickman.brushPickupReach.active &&
         stickman.brushPickupReach.targetY > uprightPelvisY - 12) ||
+      (stickman.paintToolPickupReach != null &&
+        stickman.paintToolPickupReach.active &&
+        stickman.paintToolPickupReach.targetY > uprightPelvisY - 12) ||
       (stickman.letterPickupReach != null &&
         stickman.letterPickupReach.active &&
         stickman.letterPickupReach.targetY > uprightPelvisY - 12) ||
@@ -3979,10 +4033,12 @@ export function stepStickmanPhysics(
       const isClingAiming =
         stickman.hurtTimer <= 0 &&
         ((stickman.hasSword && stickman.swordThrowAiming) ||
+          (stickman.hasPaintTool && stickman.paintToolThrowAiming) ||
           (stickman.hasLetter && stickman.letterThrowAiming));
       const isClingThrowFollow =
         stickman.hurtTimer <= 0 &&
         (stickman.swordThrowAnimTimer > 0 ||
+          ((stickman.paintToolThrowAnimTimer ?? 0) > 0 && !stickman.hasPaintTool) ||
           ((stickman.letterThrowAnimTimer ?? 0) > 0 && !stickman.hasLetter));
 
       let slashChestShift = 0;
@@ -4105,8 +4161,17 @@ export function stepStickmanPhysics(
         springTo(frontHand, slashArm.endX, slashArm.endY, 0.50);
       } else if (isClingAiming) {
         const isLetterAim = Boolean(stickman.hasLetter && stickman.letterThrowAiming);
-        const rawAx = isLetterAim ? (stickman.letterThrowAimX ?? out) : stickman.swordThrowAimX;
-        const rawAy = isLetterAim ? (stickman.letterThrowAimY ?? -0.22) : stickman.swordThrowAimY;
+        const isPaintToolAim = Boolean(stickman.hasPaintTool && stickman.paintToolThrowAiming);
+        const rawAx = isLetterAim
+          ? (stickman.letterThrowAimX ?? out)
+          : isPaintToolAim
+            ? (stickman.paintToolThrowAimX ?? out)
+            : stickman.swordThrowAimX;
+        const rawAy = isLetterAim
+          ? (stickman.letterThrowAimY ?? -0.22)
+          : isPaintToolAim
+            ? (stickman.paintToolThrowAimY ?? -0.15)
+            : stickman.swordThrowAimY;
         const mag = Math.hypot(rawAx, rawAy) || 1;
         const nx = rawAx / mag;
         const ny = rawAy / mag;
@@ -4124,8 +4189,17 @@ export function stepStickmanPhysics(
         springTo(frontHand, aimArm.endX, aimArm.endY, 0.38);
       } else if (isClingThrowFollow) {
         const isLetterFollow = Boolean((stickman.letterThrowAnimTimer ?? 0) > 0 && !stickman.hasLetter && stickman.swordThrowAnimTimer <= 0);
-        const rawAx = isLetterFollow ? (stickman.letterThrowAimX ?? out) : stickman.swordThrowAimX;
-        const rawAy = isLetterFollow ? (stickman.letterThrowAimY ?? -0.22) : stickman.swordThrowAimY;
+        const isPaintToolFollow = Boolean((stickman.paintToolThrowAnimTimer ?? 0) > 0 && !stickman.hasPaintTool && stickman.swordThrowAnimTimer <= 0);
+        const rawAx = isLetterFollow
+          ? (stickman.letterThrowAimX ?? out)
+          : isPaintToolFollow
+            ? (stickman.paintToolThrowAimX ?? out)
+            : stickman.swordThrowAimX;
+        const rawAy = isLetterFollow
+          ? (stickman.letterThrowAimY ?? -0.22)
+          : isPaintToolFollow
+            ? (stickman.paintToolThrowAimY ?? -0.15)
+            : stickman.swordThrowAimY;
         const mag = Math.hypot(rawAx, rawAy) || 1;
         const nx = rawAx / mag;
         const ny = rawAy / mag;
@@ -4177,9 +4251,11 @@ export function stepStickmanPhysics(
         stickman.dashTimer <= 0 &&
         stickman.attackTimer <= 0 &&
         stickman.swordSwingTimer <= 0 &&
+        (stickman.paintToolUseTimer ?? 0) <= 0 &&
         !stickman.swordThrowAiming &&
         !stickman.warningThrowAiming &&
         !stickman.brushThrowAiming &&
+        !stickman.paintToolThrowAiming &&
         !stickman.letterThrowAiming;
       const isRunningPose =
         !isMoonwalkPose &&
@@ -4203,12 +4279,14 @@ export function stepStickmanPhysics(
       const isAimingThrow =
         ((stickman.swordThrowAiming && stickman.hasSword) ||
           (stickman.brushThrowAiming && stickman.hasBrush) ||
+          (stickman.paintToolThrowAiming && stickman.hasPaintTool) ||
           (stickman.letterThrowAiming && stickman.hasLetter) ||
           isWarningAiming) &&
         stickman.hurtTimer <= 0;
       const isThrowFollowThrough =
         (stickman.swordThrowAnimTimer > 0 ||
           (stickman.warningThrowAnimTimer ?? 0) > 0 ||
+          ((stickman.paintToolThrowAnimTimer ?? 0) > 0 && !stickman.hasPaintTool) ||
           ((stickman.letterThrowAnimTimer ?? 0) > 0 && !stickman.hasLetter)) &&
         stickman.hurtTimer <= 0;
 
@@ -4339,8 +4417,10 @@ export function stepStickmanPhysics(
         !stickman.interactReach?.active &&
         !stickman.swordPickupReach?.active &&
         !stickman.brushPickupReach?.active &&
+        !stickman.paintToolPickupReach?.active &&
         !stickman.letterPickupReach?.active &&
         !stickman.warningPickupReach?.active &&
+        (stickman.paintToolUseTimer ?? 0) <= 0 &&
         stickman.wallJumpLockTimer <= 0 &&
         moveDir === 0 &&
         Math.abs(stepVx) <= 20;
@@ -4652,29 +4732,35 @@ export function stepStickmanPhysics(
           // Cocked back throwing windup, off-hand pointing smoothly toward aim direction
           const aimDx = stickman.hasLetter
             ? stickman.letterThrowAimX ?? f
-            : stickman.hasBrush
-              ? stickman.brushThrowAimX ?? f
-              : stickman.swordThrowAimX;
+            : stickman.hasPaintTool
+              ? stickman.paintToolThrowAimX ?? f
+              : stickman.hasBrush
+                ? stickman.brushThrowAimX ?? f
+                : stickman.swordThrowAimX;
           const aimDy = stickman.hasLetter
             ? stickman.letterThrowAimY ?? -0.22
-            : stickman.hasBrush
-              ? stickman.brushThrowAimY ?? 0
-              : stickman.swordThrowAimY;
+            : stickman.hasPaintTool
+              ? stickman.paintToolThrowAimY ?? -0.15
+              : stickman.hasBrush
+                ? stickman.brushThrowAimY ?? 0
+                : stickman.swordThrowAimY;
           const aMag = Math.hypot(aimDx, aimDy) || 1;
           const nx = aimDx / aMag;
           const ny = aimDy / aMag;
-          const windTargetX = stickman.hasLetter ? neckX - nx * 8 - f * 5 : neckX - f * 11;
-          const windTargetY = stickman.hasLetter ? neckY - ny * 6 - 8 : neckY - 12;
+          const windTargetX =
+            stickman.hasLetter || stickman.hasPaintTool ? neckX - nx * 8 - f * 5 : neckX - f * 11;
+          const windTargetY =
+            stickman.hasLetter || stickman.hasPaintTool ? neckY - ny * 6 - 8 : neckY - 12;
           const throwArm = computeTwoBoneJoint(neckX, neckY, windTargetX, windTargetY, 13.5, 13.5, -f, 0.3);
           const guideArm = computeTwoBoneJoint(
             neckX,
             neckY,
             neckX + nx * 18,
-            neckY + ny * 17 + (stickman.hasLetter ? 0 : 2),
+            neckY + ny * 17 + (stickman.hasLetter || stickman.hasPaintTool ? 0 : 2),
             13.5,
             13.5,
             -f,
-            stickman.hasLetter ? 0.25 : 0.4
+            stickman.hasLetter || stickman.hasPaintTool ? 0.25 : 0.4
           );
           springTo(swordElbow, throwArm.x, throwArm.y, 0.3);
           springTo(swordHand, throwArm.endX, throwArm.endY, 0.34);
@@ -4714,9 +4800,13 @@ export function stepStickmanPhysics(
             springTo(pts.lKnee, backLeg.x, backLeg.y, 0.28);
             springTo(pts.lFoot, backLeg.endX, backLeg.endY, 0.28);
           }
-        } else if ((stickman.letterThrowAnimTimer ?? 0) > 0 && !stickman.hasLetter && stickman.swordThrowAnimTimer <= 0) {
-          const rawAx = stickman.letterThrowAimX ?? f;
-          const rawAy = stickman.letterThrowAimY ?? -0.22;
+        } else if (
+          ((stickman.letterThrowAnimTimer ?? 0) > 0 && !stickman.hasLetter && stickman.swordThrowAnimTimer <= 0) ||
+          ((stickman.paintToolThrowAnimTimer ?? 0) > 0 && !stickman.hasPaintTool && stickman.swordThrowAnimTimer <= 0)
+        ) {
+          const usePaintFollow = Boolean((stickman.paintToolThrowAnimTimer ?? 0) > 0 && !stickman.hasPaintTool);
+          const rawAx = usePaintFollow ? (stickman.paintToolThrowAimX ?? f) : (stickman.letterThrowAimX ?? f);
+          const rawAy = usePaintFollow ? (stickman.paintToolThrowAimY ?? -0.15) : (stickman.letterThrowAimY ?? -0.22);
           const aMag = Math.hypot(rawAx, rawAy) || 1;
           const nx = rawAx / aMag;
           const ny = rawAy / aMag;
@@ -5022,12 +5112,12 @@ export function stepStickmanPhysics(
           springTo(pts.rElbow, rArmCarry.x, rArmCarry.y, 0.34);
           springTo(pts.lHand, lArmCarry.endX, lArmCarry.endY, 0.38);
           springTo(pts.rHand, rArmCarry.endX, rArmCarry.endY, 0.38);
-        } else if (stickman.hasLetter) {
+        } else if (stickman.hasLetter || stickman.hasPaintTool) {
           const carryHand = f === 1 ? pts.rHand : pts.lHand;
           const carryElbow = f === 1 ? pts.rElbow : pts.lElbow;
-          const letterArm = computeTwoBoneJoint(neckX, neckY, neckX + f * 12, neckY + 9, 13.5, 13.5, -f, 0.45);
-          springTo(carryElbow, letterArm.x, letterArm.y, 0.28);
-          springTo(carryHand, letterArm.endX, letterArm.endY, 0.32);
+          const carryArm = computeTwoBoneJoint(neckX, neckY, neckX + f * 12, neckY + 9, 13.5, 13.5, -f, 0.45);
+          springTo(carryElbow, carryArm.x, carryArm.y, 0.28);
+          springTo(carryHand, carryArm.endX, carryArm.endY, 0.32);
         } else if (stickman.hangDropAnimTimer > 0) {
           // Expressive release-from-hang arm raise & relaxed tucked knees while dropping
           const releaseArm = computeTwoBoneJoint(neckX, neckY, neckX + f * 10, neckY - 12, 13.5, 13.5, -f, 0.3);
@@ -5264,11 +5354,11 @@ export function stepStickmanPhysics(
         );
 
         const offArmTargetX =
-          stickman.hasSword || stickman.hasBrush || stickman.hasLetter
+          stickman.hasSword || stickman.hasBrush || stickman.hasPaintTool || stickman.hasLetter
             ? mwNeckX - vf * 6.5
             : mwNeckX - vf * (8.5 * armWeight + 3.2 * (1 - armWeight));
         const offArmTargetY =
-          stickman.hasSword || stickman.hasBrush || stickman.hasLetter
+          stickman.hasSword || stickman.hasBrush || stickman.hasPaintTool || stickman.hasLetter
             ? mwNeckY + 17.0
             : mwNeckY + 19.0 + Math.sin(gPhase) * 1.4 * footAmp;
         const offArm = computeTwoBoneJoint(
@@ -5298,6 +5388,7 @@ export function stepStickmanPhysics(
         isRunningPose &&
         !(stickman.swordPickupReach && stickman.swordPickupReach.active) &&
         !(stickman.brushPickupReach && stickman.brushPickupReach.active) &&
+        !(stickman.paintToolPickupReach && stickman.paintToolPickupReach.active) &&
         !(stickman.letterPickupReach && stickman.letterPickupReach.active) &&
         !(stickman.warningPickupReach && stickman.warningPickupReach.active && !stickman.warningPickupReach.picked)
       ) {
@@ -5340,7 +5431,7 @@ export function stepStickmanPhysics(
           rHandX = pts.head.x + 13 + vf * 3;
           lHandY = pts.head.y - 10;
           rHandY = pts.head.y - 10;
-        } else if (stickman.hasLetter) {
+        } else if (stickman.hasLetter || stickman.hasPaintTool) {
           if (vf >= 0) {
             rHandX = neckX + vf * 11;
             rHandY = neckY + 11;
@@ -5448,22 +5539,22 @@ export function stepStickmanPhysics(
         const idleNeckY = py - 28 + breath * 0.3 + turnPivot * 1.4;
         const lHandTargetX = stickman.hasWarningBanner
           ? pts.head.x - 13 + vf * 3
-          : stickman.hasLetter && vf < 0
+          : (stickman.hasLetter || stickman.hasPaintTool) && vf < 0
             ? px + vf * 11
             : px - vf * (2.6 + Math.max(0, -strideSin * 1.4));
         const rHandTargetX = stickman.hasWarningBanner
           ? pts.head.x + 13 + vf * 3
-          : stickman.hasLetter && vf >= 0
+          : (stickman.hasLetter || stickman.hasPaintTool) && vf >= 0
             ? px + vf * 11
             : px + vf * (5.2 + Math.max(0, strideSin * 2.2));
         const lHandTargetY = stickman.hasWarningBanner
           ? pts.head.y - 10 + breath * 0.2
-          : stickman.hasLetter && vf < 0
+          : (stickman.hasLetter || stickman.hasPaintTool) && vf < 0
             ? py - 15 + breath * 0.3
             : py - 1.5 - Math.abs(strideSin) * 1.4 + breath * 0.5;
         const rHandTargetY = stickman.hasWarningBanner
           ? pts.head.y - 10 + breath * 0.2
-          : stickman.hasLetter && vf >= 0
+          : (stickman.hasLetter || stickman.hasPaintTool) && vf >= 0
             ? py - 15 + breath * 0.3
             : py - 1.8 - Math.abs(strideSin) * 1.6 + breath * 0.5;
         const lArm = computeTwoBoneJoint(
@@ -5856,6 +5947,115 @@ export function stepStickmanPhysics(
       springTo(offHand, offArmIK.endX, offArmIK.endY, 0.26 * bell);
     }
 
+    // Active Paint tool use pose (Eyedropper forward spray aim / Eraser scrub sweep)
+    if (
+      stickman.hasPaintTool &&
+      (stickman.paintToolUseTimer ?? 0) > 0 &&
+      !stickman.paintToolThrowAiming &&
+      !stickman.paintToolPickupReach?.active &&
+      stickman.hurtTimer <= 0 &&
+      !stickman.cursorGrabbed &&
+      !isWallCling
+    ) {
+      const hand = f === 1 ? pts.rHand : pts.lHand;
+      const elbow = f === 1 ? pts.rElbow : pts.lElbow;
+      const isEraser = stickman.carriedPaintToolId === 'eraser';
+      const useP = clamp(1 - (stickman.paintToolUseTimer ?? 0) / 0.24, 0, 1);
+      const scrubX = isEraser ? Math.sin(useP * Math.PI * 3.0) * 7.5 : 0;
+      const scrubY = isEraser ? Math.cos(useP * Math.PI * 3.0) * 4.0 : 0;
+      const aimX = pts.neck.x + f * 22 + scrubX;
+      const aimY = pts.neck.y + 4 + scrubY;
+      const toolArmIK = computeTwoBoneJoint(
+        pts.neck.x,
+        pts.neck.y,
+        aimX,
+        aimY,
+        13.5,
+        13.5,
+        -f,
+        isEraser ? 0.25 : 0.12
+      );
+      springTo(elbow, toolArmIK.x, toolArmIK.y, 0.55);
+      springTo(hand, toolArmIK.endX, toolArmIK.endY, 0.72);
+    }
+
+    // Reach-and-grab animation when picking up a Paint Studio tool (from dock or world)
+    if (stickman.paintToolPickupReach && stickman.paintToolPickupReach.active && stickman.hurtTimer <= 0) {
+      const reach = stickman.paintToolPickupReach;
+      const p = clamp(reach.elapsed / reach.duration, 0, 1);
+      const bell = Math.sin(p * Math.PI);
+      const reachDir = reach.targetX >= px ? 1 : -1;
+      stickman.facing = reachDir;
+
+      const hand = reach.side === 'right' ? pts.rHand : pts.lHand;
+      const elbow = reach.side === 'right' ? pts.rElbow : pts.lElbow;
+      const offHand = reach.side === 'right' ? pts.lHand : pts.rHand;
+      const offElbow = reach.side === 'right' ? pts.lElbow : pts.rElbow;
+
+      if (reach.targetY > uprightPelvisY - 12) {
+        const bendAngle = reachDir * (0.58 * bell);
+        const hipDrop = 5.5 * bell;
+        springTo(pts.pelvis, px, py + hipDrop * 0.35, 0.26);
+
+        const curPx = pts.pelvis.x;
+        const curPy = pts.pelvis.y;
+        const chestX = curPx + Math.sin(bendAngle) * 15;
+        const chestY = curPy - Math.cos(bendAngle) * 15;
+        const neckX = chestX + Math.sin(bendAngle * 1.05) * 13;
+        const neckY = chestY - Math.cos(bendAngle * 1.05) * 13;
+        const headX = neckX + Math.sin(bendAngle * 1.08) * 10.5;
+        const headY = neckY - Math.cos(bendAngle * 1.08) * 10.5;
+
+        springTo(pts.chest, chestX, chestY, 0.34);
+        springTo(pts.neck, neckX, neckY, 0.36);
+        springTo(pts.head, headX, headY, 0.32);
+
+        const lKneeTarget = computeTwoBoneJoint(curPx, curPy, pts.lFoot.x, pts.lFoot.y, 18, 18, reachDir, 0);
+        const rKneeTarget = computeTwoBoneJoint(curPx, curPy, pts.rFoot.x, pts.rFoot.y, 18, 18, reachDir, 0);
+        springTo(pts.lKnee, lKneeTarget.x, lKneeTarget.y, 0.28);
+        springTo(pts.rKnee, rKneeTarget.x, rKneeTarget.y, 0.28);
+      } else {
+        const leanAngle = reachDir * (0.18 * bell);
+        const curPx = pts.pelvis.x;
+        const curPy = pts.pelvis.y;
+        const chestX = curPx + Math.sin(leanAngle) * 15;
+        const chestY = curPy - Math.cos(leanAngle) * 15;
+        const neckX = chestX + Math.sin(leanAngle * 1.05) * 13;
+        const neckY = chestY - Math.cos(leanAngle * 1.05) * 13;
+        const headX = neckX + Math.sin(leanAngle * 1.06) * 10.5;
+        const headY = neckY - Math.cos(leanAngle * 1.06) * 10.5;
+        springTo(pts.chest, chestX, chestY, 0.3);
+        springTo(pts.neck, neckX, neckY, 0.32);
+        springTo(pts.head, headX, headY, 0.28);
+      }
+
+      const armIK = computeTwoBoneJoint(
+        pts.neck.x,
+        pts.neck.y,
+        reach.targetX,
+        reach.targetY,
+        13.5,
+        13.5,
+        -reachDir,
+        -0.25
+      );
+      springTo(elbow, armIK.x, armIK.y, 0.48 * bell);
+      springTo(hand, armIK.endX, armIK.endY, 0.68 * bell);
+
+      const offArmIK = computeTwoBoneJoint(
+        pts.neck.x,
+        pts.neck.y,
+        pts.neck.x - reachDir * 10,
+        pts.neck.y + 10,
+        13.5,
+        13.5,
+        reachDir,
+        0.25
+      );
+      springTo(offElbow, offArmIK.x, offArmIK.y, 0.26 * bell);
+      springTo(offHand, offArmIK.endX, offArmIK.endY, 0.26 * bell);
+    }
+
     // Warning Box & Triangle pickup animations:
     // - Triangle pickup (world/wall/dock): smooth hand-reach grab -> lift overhead
     // - Dock banner extraction: stationary pull/lean-back strain -> edge-to-hand lift
@@ -6145,14 +6345,18 @@ export function stepStickmanPhysics(
       stickman.swordSwingTimer <= 0 &&
       stickman.swordThrowAnimTimer <= 0 &&
       !(stickman.warningThrowAnimTimer && stickman.warningThrowAnimTimer > 0) &&
+      !(stickman.paintToolThrowAnimTimer && stickman.paintToolThrowAnimTimer > 0) &&
       !(stickman.letterThrowAnimTimer && stickman.letterThrowAnimTimer > 0) &&
+      !(stickman.paintToolUseTimer && stickman.paintToolUseTimer > 0) &&
       !stickman.swordThrowAiming &&
       !stickman.warningThrowAiming &&
       !stickman.brushThrowAiming &&
+      !stickman.paintToolThrowAiming &&
       !stickman.letterThrowAiming &&
       !stickman.interactReach?.active &&
       !stickman.swordPickupReach?.active &&
       !stickman.brushPickupReach?.active &&
+      !stickman.paintToolPickupReach?.active &&
       !stickman.letterPickupReach?.active &&
       !(stickman.warningPickupReach?.active && !stickman.warningPickupReach.picked) &&
       !stickman.cursorGrabbed;
@@ -6305,11 +6509,13 @@ export function stepStickmanPhysics(
       (stickman.interactReach?.active ||
       stickman.swordPickupReach?.active ||
       stickman.brushPickupReach?.active ||
+      stickman.paintToolPickupReach?.active ||
       stickman.letterPickupReach?.active ||
       stickman.warningPickupReach?.active ||
       stickman.backflipActive ||
       stickman.attackTimer > 0 ||
-      stickman.swordSwingTimer > 0
+      stickman.swordSwingTimer > 0 ||
+      (stickman.paintToolUseTimer ?? 0) > 0
         ? 420
         : 220) * subDt;
     for (const k of allPointKeys) {
@@ -6399,12 +6605,15 @@ export function stepStickmanPhysics(
         stickman.hurtTimer <= 0 &&
         (stickman.swordPickupReach?.active ||
           stickman.brushPickupReach?.active ||
+          stickman.paintToolPickupReach?.active ||
           stickman.letterPickupReach?.active ||
           (stickman.warningPickupReach?.active && !stickman.warningPickupReach.picked) ||
           stickman.swordThrowAnimTimer > 0 ||
           (stickman.warningThrowAnimTimer ?? 0) > 0 ||
+          (stickman.paintToolThrowAnimTimer ?? 0) > 0 ||
           (stickman.letterThrowAnimTimer ?? 0) > 0 ||
-          stickman.swordSwingTimer > 0))
+          stickman.swordSwingTimer > 0 ||
+          (stickman.paintToolUseTimer ?? 0) > 0))
     ) {
       const dxDrift = pts.pelvis.x - idlePreSolveX;
       for (const k of allPointKeys) {
@@ -6451,6 +6660,7 @@ export function stepStickmanPhysics(
       !stickman.interactReach?.active &&
       !stickman.swordPickupReach?.active &&
       !stickman.brushPickupReach?.active &&
+      !stickman.paintToolPickupReach?.active &&
       !stickman.letterPickupReach?.active &&
       !(stickman.warningPickupReach?.active && !stickman.warningPickupReach.picked) &&
       !stickman.cursorGrabbed &&
