@@ -5457,16 +5457,21 @@ export function renderCursorEnemy(
   if (Math.abs(spinAngle) > 0.01) {
     ctx.save();
     ctx.translate(cursor.x, cursor.y);
-    ctx.strokeStyle = 'rgba(249, 115, 22, 0.72)';
-    ctx.lineWidth = 2.1;
+    ctx.strokeStyle = 'rgba(249, 115, 22, 0.82)';
+    ctx.lineWidth = 2.2;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.arc(0, 0, 18, spinAngle, spinAngle + Math.PI * 1.15);
+    ctx.arc(0, 0, 17, spinAngle, spinAngle + Math.PI * 1.25);
     ctx.stroke();
-    ctx.strokeStyle = 'rgba(254, 215, 170, 0.65)';
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = 'rgba(251, 146, 60, 0.72)';
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.arc(0, 0, 23, spinAngle + Math.PI, spinAngle + Math.PI * 1.85);
+    ctx.arc(0, 0, 23, spinAngle + Math.PI * 0.85, spinAngle + Math.PI * 1.85);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(254, 215, 170, 0.55)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 28, spinAngle + Math.PI * 0.2, spinAngle + Math.PI * 0.9);
     ctx.stroke();
     ctx.restore();
   }

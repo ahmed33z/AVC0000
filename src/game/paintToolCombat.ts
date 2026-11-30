@@ -862,7 +862,8 @@ function applyWaterDropletImpact(
         kind: 'spark',
       });
 
-      const breachedByGap = maxSingleGapSpan(bestWall.gaps) >= 0.34;
+      const breachedByGap =
+        maxSingleGapSpan(bestWall.gaps) >= 0.22 || totalGapCoverage(bestWall.gaps) >= 0.34;
       if (bestWall.intact && (bestWall.melt >= 1 || breachedByGap)) {
         bestWall.intact = false;
         bestWall.erased = true;
@@ -968,7 +969,7 @@ function applyEraserSweepToTrapBoxes(
 
     let bestWall: PaintTrapWallState | null = null;
     let bestSegSpec: { ax: number; ay: number; bx: number; by: number } | null = null;
-    let bestDist = Infinity;
+    let bestScore = Infinity;
     let hitX = ax;
     let hitY = ay;
     const hitPad = eraserHitR + box.wallThickness * 0.5;
@@ -981,8 +982,9 @@ function applyEraserSweepToTrapBoxes(
         const sbx = seg.ax + (seg.bx - seg.ax) * span.u1;
         const sby = seg.ay + (seg.by - seg.ay) * span.u1;
         const res = distSegmentToSegment(ax, ay, bx, by, sax, say, sbx, sby);
-        if (res.dist <= hitPad && res.dist < bestDist) {
-          bestDist = res.dist;
+        const score = res.dist + (seg.wall.intact ? 0 : 100);
+        if (res.dist <= hitPad && score < bestScore) {
+          bestScore = score;
           bestWall = seg.wall;
           bestSegSpec = seg;
           hitX = res.hitX;
@@ -996,14 +998,23 @@ function applyEraserSweepToTrapBoxes(
     const uStart = segmentParamAtPoint(ax, ay, bestSegSpec.ax, bestSegSpec.ay, bestSegSpec.bx, bestSegSpec.by);
     const uEnd = segmentParamAtPoint(bx, by, bestSegSpec.ax, bestSegSpec.ay, bestSegSpec.bx, bestSegSpec.by);
     const uHit = segmentParamAtPoint(hitX, hitY, bestSegSpec.ax, bestSegSpec.ay, bestSegSpec.bx, bestSegSpec.by);
-    const padU = clamp(16 / wallLen, 0.12, 0.24);
+    const padU = clamp(18 / wallLen, 0.14, 0.24);
     const gapU0 = clamp(Math.min(uHit, uStart, uEnd) - padU * 0.65, 0, 1);
     const gapU1 = clamp(Math.max(uHit, uStart, uEnd) + padU * 0.65, 0, 1);
     const minSpanU0 = clamp(uHit - padU, 0, 1);
     const minSpanU1 = clamp(uHit + padU, 0, 1);
+    let sweepU0 = Math.min(gapU0, minSpanU0);
+    let sweepU1 = Math.max(gapU1, minSpanU1);
+    if (
+      box.hitCooldown <= 0.04 &&
+      (bestWall.gaps ?? []).some((g) => sweepU0 <= g.u1 + 0.025 && sweepU1 >= g.u0 - 0.025)
+    ) {
+      sweepU0 = clamp(sweepU0 - 0.055, 0, 1);
+      sweepU1 = clamp(sweepU1 + 0.055, 0, 1);
+    }
     bestWall.gaps = mergeGapSpans([
       ...(bestWall.gaps ?? []),
-      { u0: Math.min(gapU0, minSpanU0), u1: Math.max(gapU1, minSpanU1) },
+      { u0: sweepU0, u1: sweepU1 },
     ]);
 
     if (maxSingleGapSpan(bestWall.gaps) >= 0.30 || totalGapCoverage(bestWall.gaps) >= 0.40) {
@@ -1479,6 +1490,10 @@ export function stepPaintToolPhysics(
     tool.insideWindowId = carrier.insideWindowId;
     tool.angle = vf >= 0 ? -0.35 : Math.PI + 0.35;
 
+    if ((carrier.paintToolSprayCooldown ?? 0) > 0) {
+      carrier.paintToolSprayCooldown = Math.max(0, (carrier.paintToolSprayCooldown ?? 0) - dt);
+    }
+
     const isActiveCarrier =
       carrier === activeStickman && carrier.hurtTimer <= 0 && !carrier.cursorGrabbed;
 
@@ -1489,7 +1504,7 @@ export function stepPaintToolPhysics(
         const currentWater = tool.waterLevel ?? EYEDROPPER_MAX_WATER;
         if (wantsSpray && currentWater > 0.01 && (carrier.paintToolSprayCooldown ?? 0) <= 0) {
           tool.waterLevel = Math.max(0, currentWater - EYEDROPPER_WATER_COST_PER_SPRAY);
-          carrier.paintToolSprayCooldown = 0.085;
+          carrier.paintToolSprayCooldown = 0.08;
           carrier.paintToolUseTimer = 0.16;
           const nozzleOffset = 5;
           const aimX = Math.abs(ctrl.aimX) > 0.12 ? ctrl.aimX : carrier.facing;
@@ -1574,8 +1589,14 @@ export function stepPaintToolPhysics(
             insideBoxId != null
               ? carrier.points.chest.y + (hasVertAim ? ctrl.aimY * 6 : 0)
               : hand.y + (hasVertAim ? ctrl.aimY * 6 : 0);
-          const sweepEndX = hand.x + carrier.facing * 24;
-          const sweepEndY = hand.y + (hasVertAim ? ctrl.aimY * 18 : 2);
+          const sweepEndX =
+            insideBoxId != null
+              ? hand.x + carrier.facing * 28
+              : hand.x + carrier.facing * 24;
+          const sweepEndY =
+            insideBoxId != null
+              ? hand.y + (hasVertAim ? ctrl.aimY * 26 : 2)
+              : hand.y + (hasVertAim ? ctrl.aimY * 18 : 2);
           applyEraserSweepToCreatures(
             sweepStartX,
             sweepStartY,

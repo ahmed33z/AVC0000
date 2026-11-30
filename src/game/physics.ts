@@ -2122,9 +2122,6 @@ export function stepStickmanPhysics(
   if (stickman.paintToolUseTimer && stickman.paintToolUseTimer > 0) {
     stickman.paintToolUseTimer = Math.max(0, stickman.paintToolUseTimer - clampedDt);
   }
-  if (stickman.paintToolSprayCooldown && stickman.paintToolSprayCooldown > 0) {
-    stickman.paintToolSprayCooldown = Math.max(0, stickman.paintToolSprayCooldown - clampedDt);
-  }
   if (stickman.paintToolThrowAnimTimer && stickman.paintToolThrowAnimTimer > 0) {
     stickman.paintToolThrowAnimTimer = Math.max(0, stickman.paintToolThrowAnimTimer - clampedDt);
   }

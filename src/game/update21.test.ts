@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import {
   closeAppFromStickman,
   createDesktopWorld,
+  handlePaintWorldPointerDown,
+  handlePaintWorldPointerMove,
   minimizeAppFromStickman,
   openAppFromStickman,
+  pointInRect,
   stepDesktopWorld,
   TASKBAR_HEIGHT,
 } from './desktopState';
@@ -13,18 +16,28 @@ import {
   canKidnappedPlayerHitCursor,
   curvedLiftTimeToParam,
   evaluateCurvedLiftPosition,
+  findRecycleBinBlockerWindow,
   getAllTrapBoxHandles,
   getPaintDrawingWindowBounds,
   getTrapBoxHandleCoords,
+  isStickmanFreeForKidnap,
   isStickmanProtectedByHiddenPaintTrap,
 } from './cursorKidnap';
-import { createCursorEnemy, updateCursorAndCreatures } from './cursorAi';
+import { createCursorEnemy, stepCursorAndCreatures } from './cursorAi';
 import { createRawInputSnapshot } from './inputController';
-import { stepPaintToolPhysics } from './paintToolCombat';
+import {
+  beginPaintStroke,
+  computePaintLayout,
+  continuePaintStroke,
+  endPaintStroke,
+  hasPaintInkInWorldRect,
+  isPaintCanvasBlank,
+} from './paintEngine';
+import { ensurePaintToolsInitialized, stepPaintToolPhysics } from './paintToolCombat';
 import { createStickman } from './physics';
 import { cloneDefaultControls } from './settings';
 import { createSimulationState, stepFixedSimulationTick } from './simulationEngine';
-import { PaintTrapBoxState, Stickman, StickPointKey, TrapBoxHandle } from './types';
+import { CursorActionMode, PaintTrapBoxState, Stickman, StickPointKey, TrapBoxHandle } from './types';
 
 function placeStickman(st: Stickman, cx: number, cy: number): void {
   const dx = cx - st.points.pelvis.x;
@@ -123,12 +136,19 @@ test('Update21 Req 1a: Paint trap box creation stays strictly inside Paint Studi
   }
 
   assert.ok(createdBox, 'Trap box should be created when player is inside Paint Studio');
+  const livePaintBounds = getPaintDrawingWindowBounds(sim.world)!;
+  const paintWin = sim.world.apps.find((a) => a.id === 'paint')!;
+  assert.ok(livePaintBounds, 'Paint Studio must remain open with valid live bounds');
   assert.ok(
-    createdBox!.rect.x >= paintBounds!.x - 0.5 &&
-      createdBox!.rect.y >= paintBounds!.y - 0.5 &&
-      createdBox!.rect.x + createdBox!.rect.width <= paintBounds!.x + paintBounds!.width + 0.5 &&
-      createdBox!.rect.y + createdBox!.rect.height <= paintBounds!.y + paintBounds!.height + 0.5,
-    `Trap box (${JSON.stringify(createdBox!.rect)}) must stay strictly inside Paint bounds (${JSON.stringify(paintBounds)})`
+    createdBox!.rect.x >= livePaintBounds.x - 0.5 &&
+      createdBox!.rect.y >= livePaintBounds.y - 0.5 &&
+      createdBox!.rect.x + createdBox!.rect.width <= livePaintBounds.x + livePaintBounds.width + 0.5 &&
+      createdBox!.rect.y + createdBox!.rect.height <= livePaintBounds.y + livePaintBounds.height + 0.5 &&
+      createdBox!.rect.x >= paintWin.currentRect.x &&
+      createdBox!.rect.y >= paintWin.currentRect.y &&
+      createdBox!.rect.x + createdBox!.rect.width <= paintWin.currentRect.x + paintWin.currentRect.width &&
+      createdBox!.rect.y + createdBox!.rect.height <= paintWin.currentRect.y + paintWin.currentRect.height,
+    `Trap box (${JSON.stringify(createdBox!.rect)}) must stay strictly inside Paint bounds (${JSON.stringify(livePaintBounds)})`
   );
 });
 
@@ -206,11 +226,13 @@ test('Update21 Req 2: Trapped player inside standard OR large/thick Paint box ca
     for (let i = 0; i < 20; i++) stepDesktopWorld(world, 1 / 60);
 
     const paintApp = world.apps.find((a) => a.id === 'paint')!;
+    const boxW = tc.isReinforced ? 116 : 82;
+    const boxH = tc.isReinforced ? 112 : 98;
     const boxRect = {
-      x: paintApp.currentRect.x + 120,
-      y: paintApp.currentRect.y + paintApp.currentRect.height - 110,
-      width: 82,
-      height: 98,
+      x: paintApp.currentRect.x + 110,
+      y: paintApp.currentRect.y + paintApp.currentRect.height - (boxH + 12),
+      width: boxW,
+      height: boxH,
     };
     const box = makeClosedTrapBox({
       id: 960,
@@ -230,8 +252,7 @@ test('Update21 Req 2: Trapped player inside standard OR large/thick Paint box ca
     const trapped = createStickman(
       'player',
       boxRect.x + boxRect.width * 0.5,
-      boxRect.y + boxRect.height * 0.5,
-      '#F97316'
+      boxRect.y + boxRect.height - 40
     );
     trapped.facing = 1;
     trapped.insideWindowId = 'paint';
@@ -240,7 +261,9 @@ test('Update21 Req 2: Trapped player inside standard OR large/thick Paint box ca
 
     const cursor = createCursorEnemy(1280, 720);
     // Equip the Paint tool cleanly onto the player inside the box
-    const targetTool = world.paintToolEntities.find((t) => t.id === tc.tool)!;
+    const tools = ensurePaintToolsInitialized(world);
+    const targetTool = tools.find((t) => t.id === tc.tool)!;
+    targetTool.status = 'carried';
     targetTool.carrierId = trapped.id;
     targetTool.x = trapped.points.rHand.x;
     targetTool.y = trapped.points.rHand.y;
@@ -257,7 +280,7 @@ test('Update21 Req 2: Trapped player inside standard OR large/thick Paint box ca
         world,
         [trapped],
         trapped,
-        { attackPressed: pulse, pickThrowPressed: false, aimX: 1, aimY: 0 },
+        { pressed: false, rawHeld: false, attackUsePressed: pulse, attackUseHeld: pulse, aimX: 1, aimY: 0 },
         true,
         1 / 60,
         cursor,
@@ -339,7 +362,7 @@ test('Update21 Req 3: Box tightening requires reaching a border resize handle (e
           trackedHandleDuringDrag = true;
         }
       }
-      if (box.tightened && sim.cursor.mode !== 'trapLowerThickness') break;
+      if (box.tightened && (sim.cursor.mode as CursorActionMode) !== 'trapLowerThickness') break;
     }
 
     assert.equal(trackedHandleDuringDrag, true, `Cursor must stay locked onto '${handle}' border handle while dragging inward`);
@@ -359,9 +382,14 @@ test('Update21 Req 4: 7-step leg-grab sequence triggers after 2 hits, locks out 
   const pMid = evaluateCurvedLiftPosition(plan, 0.5);
   const pEnd = evaluateCurvedLiftPosition(plan, 1);
 
-  // Smooth curve must NOT be a sharp 90-degree L-corner (midpoint deviates smoothly in both X and Y toward bin)
+  // Smooth curve must NOT be a sharp 90-degree L-corner AND only lifts a small clearance height
   assert.ok(pMid.x < p0.x && pMid.x > pEnd.x, 'Curved lift midpoint X must progress smoothly toward bin');
   assert.ok(pMid.y < p0.y, 'Curved lift midpoint Y must rise smoothly');
+  const liftHeight = p0.y - pEnd.y;
+  assert.ok(
+    liftHeight >= 50 && liftHeight <= 95,
+    `Step 5 lift height must be a small ground clearance (~78px), got ${liftHeight.toFixed(1)}px`
+  );
   const slopeStart = (curvedLiftTimeToParam(0.1) - curvedLiftTimeToParam(0)) / 0.1;
   const slopeTop = (curvedLiftTimeToParam(1.0) - curvedLiftTimeToParam(0.88)) / 0.12;
   assert.ok(slopeStart > 1.4, `Lift must start fast (initial normalized rate=${slopeStart.toFixed(2)})`);
@@ -381,7 +409,7 @@ test('Update21 Req 4: 7-step leg-grab sequence triggers after 2 hits, locks out 
   sim.cursor.stunTimer = 0;
   sim.player.attackTimer = 0.2;
 
-  updateCursorAndCreatures(sim.world, sim.cursor, [sim.player], [], true, 1 / 60);
+  stepCursorAndCreatures(sim.cursor, [], sim.world, sim.player, 1 / 60);
   assert.equal(sim.cursor.grabAttemptDefenseCount, 1, '1st hit/block increments defense count to 1');
   assert.equal(sim.cursor.mode, 'binGrabApproach', '1st hit must stay in grab-attempt flow (not spin yet)');
   assert.equal(canKidnappedPlayerHitCursor(sim.cursor, 'player'), true);
@@ -389,13 +417,13 @@ test('Update21 Req 4: 7-step leg-grab sequence triggers after 2 hits, locks out 
   // Advance past brief recoil & 0.22s defense cooldown, then trigger 2nd strike/block -> Step 3 spin wind-up
   for (let i = 0; i < 16; i++) {
     sim.player.attackTimer = 0;
-    updateCursorAndCreatures(sim.world, sim.cursor, [sim.player], [], true, 1 / 60);
+    stepCursorAndCreatures(sim.cursor, [], sim.world, sim.player, 1 / 60);
   }
   sim.cursor.x = sim.player.points.chest.x + 18;
   sim.cursor.y = sim.player.points.chest.y;
   sim.cursor.stunTimer = 0;
   sim.player.attackTimer = 0.2;
-  updateCursorAndCreatures(sim.world, sim.cursor, [sim.player], [], true, 1 / 60);
+  stepCursorAndCreatures(sim.cursor, [], sim.world, sim.player, 1 / 60);
 
   assert.equal(sim.cursor.mode, 'binSpinWindup', '2nd hit/block triggers Step 3 fast spin wind-up');
   assert.equal(sim.cursor.kidnapLockTargetId, 'player', 'Lock target is set on kidnapped player');
@@ -429,10 +457,10 @@ test('Update21 Req 4: 7-step leg-grab sequence triggers after 2 hits, locks out 
 
     const prevX = sim.cursor.x;
     const prevY = sim.cursor.y;
-    const prevMode = sim.cursor.mode;
+    const prevMode: CursorActionMode = sim.cursor.mode;
     const prevProgress = sim.cursor.kidnapLiftProgress ?? 0;
 
-    updateCursorAndCreatures(sim.world, sim.cursor, [sim.player], [], true, 1 / 60);
+    stepCursorAndCreatures(sim.cursor, [], sim.world, sim.player, 1 / 60);
     assert.equal(sim.cursor.stunTimer, 0, `Locked-out player attack must never stun Cursor during ${prevMode}`);
 
     if (prevMode === 'binSpinWindup' && sim.cursor.mode === 'binSpinWindup') {
@@ -476,4 +504,246 @@ test('Update21 Req 4: 7-step leg-grab sequence triggers after 2 hits, locks out 
   );
   assert.equal(tossedIntoBin, true, 'Step 7 must toss the player into the Recycle Bin');
   assert.equal(sim.world.recycleBin.trappedCharacterId, 'orange');
+});
+
+test('Update21 Req 5: Kidnap Rule — Cursor forbids grabbing/dragging/throwing trapped or enclosed players and only kidnaps completely free players', () => {
+  const sim = createSimulationState(1280, 720);
+  const controls = cloneDefaultControls();
+  const rawIdle = createRawInputSnapshot();
+  const floorY = 720 - TASKBAR_HEIGHT;
+
+  // Case A: Player enclosed in an OPEN Paint Studio trap box -> strictly forbidden
+  openAppFromStickman(sim.world, 'paint');
+  for (let i = 0; i < 25; i++) stepDesktopWorld(sim.world, 1 / 60);
+  const paintBounds = getPaintDrawingWindowBounds(sim.world)!;
+  const boxRect = {
+    x: paintBounds.x + 80,
+    y: paintBounds.y + paintBounds.height - 102,
+    width: 92,
+    height: 100,
+  };
+  placeStickman(sim.player, boxRect.x + boxRect.width * 0.5, boxRect.y + boxRect.height - 40);
+  sim.player.insideWindowId = 'paint';
+  // Keep bystanders far away on desktop so interveningRescuer doesn't steal focus from checking stalk fallback
+  placeStickman(sim.redPlayer, 1180, floorY - 44);
+  placeStickman(sim.partner, 1180, floorY - 44);
+  sim.world.paintTrapBoxes = [
+    makeClosedTrapBox({
+      id: 980,
+      rect: boxRect,
+      startX: boxRect.x,
+      startY: boxRect.y,
+      endX: boxRect.x + boxRect.width,
+      endY: boxRect.y + boxRect.height,
+      targetStickmanId: 'player',
+    }),
+  ];
+  assert.equal(isStickmanFreeForKidnap(sim.world, sim.player), false, 'Player inside Paint box is NOT free for kidnap');
+
+  sim.cursor.mode = 'binGrabApproach';
+  sim.cursor.targetStickmanId = 'player';
+  sim.cursor.x = sim.player.points.rFoot.x;
+  sim.cursor.y = sim.player.points.rFoot.y;
+  const forbiddenKidnapModes = new Set<CursorActionMode>([
+    'binGrabApproach',
+    'binGrabCarry',
+    'binSpinWindup',
+    'binCurveLift',
+    'binSteadyTransit',
+    'binTossDrop',
+  ]);
+  for (let i = 0; i < 30; i++) {
+    stepFixedSimulationTick(sim, 'playing', 'orange', rawIdle, controls, false, [], true);
+    if (i === 0) {
+      assert.equal(sim.cursor.mode, 'stalk', 'Must immediately back off from binGrabApproach to stalk');
+    }
+    assert.equal(sim.player.cursorGrabbed, false);
+    assert.equal(sim.player.trappedInBin, false);
+    assert.equal(
+      forbiddenKidnapModes.has(sim.cursor.mode),
+      false,
+      `Cursor must NEVER enter kidnap mode '${sim.cursor.mode}' for trapped player`
+    );
+  }
+
+  // Case B: Player trapped in Selection Box cage on desktop -> strictly forbidden
+  sim.world.paintTrapBoxes = [];
+  placeStickman(sim.player, 180, floorY - 44);
+  sim.player.insideWindowId = null;
+  sim.world.selectionCages.push({
+    active: true,
+    isDragging: false,
+    targetStickmanId: 'player',
+    rect: { x: 120, y: floorY - 114, width: 112, height: 114 },
+    startX: 120,
+    startY: floorY - 114,
+    endX: 232,
+    endY: floorY,
+    dragProgress: 1,
+    allyMeleeHits: 0,
+    swordHits: 0,
+    insideMeleeHits: 0,
+    hitCooldown: 0,
+    hitFlash: 0,
+    shakeTimer: 0,
+  });
+  assert.equal(isStickmanFreeForKidnap(sim.world, sim.player), false, 'Player inside Selection Box is NOT free for kidnap');
+
+  // Case C: Player inside a minimized/closed window state -> strictly forbidden
+  sim.world.selectionCages = [];
+  sim.player.insideWindowId = 'paint';
+  minimizeAppFromStickman(sim.world, 'paint');
+  for (let i = 0; i < 20; i++) stepDesktopWorld(sim.world, 1 / 60);
+  assert.equal(isStickmanFreeForKidnap(sim.world, sim.player), false, 'Player inside minimized window is NOT free');
+
+  // Case D: Completely free player on desktop -> eligible
+  placeStickman(sim.player, 680, floorY - 44);
+  sim.player.insideWindowId = null;
+  assert.equal(isStickmanFreeForKidnap(sim.world, sim.player), true, 'Completely free player is eligible for kidnap');
+});
+
+test('Update21 Req 6: Cursor clears windows covering the Recycle Bin before right-clicking it', () => {
+  const sim = createSimulationState(1280, 720);
+  const controls = cloneDefaultControls();
+  const rawIdle = createRawInputSnapshot();
+
+  // Trap player in Recycle Bin and position Notepad directly over Recycle Bin
+  openAppFromStickman(sim.world, 'notepad');
+  for (let i = 0; i < 25; i++) stepDesktopWorld(sim.world, 1 / 60);
+  const notepad = sim.world.apps.find((a) => a.id === 'notepad')!;
+  const binRect = sim.world.recycleBin.rect;
+  notepad.currentRect.x = Math.max(0, binRect.x - 10);
+  notepad.currentRect.y = Math.max(0, binRect.y - 10);
+
+  assert.equal(findRecycleBinBlockerWindow(sim.world)?.id, 'notepad', 'Notepad should overlap Recycle Bin');
+
+  sim.player.trappedInBin = true;
+  sim.world.recycleBin.trappedCharacterId = 'orange';
+  sim.cursor.mode = 'binRightClick';
+  sim.cursor.modeTimer = 0;
+
+  let clearedBeforeContextMenu = false;
+  for (let i = 0; i < 240; i++) {
+    stepFixedSimulationTick(sim, 'playing', 'orange', rawIdle, controls, false, [], true);
+    if (sim.world.contextMenu.isOpen && sim.world.contextMenu.targetKind === 'recycleBin') {
+      clearedBeforeContextMenu = findRecycleBinBlockerWindow(sim.world) === null;
+      break;
+    }
+  }
+
+  assert.equal(
+    clearedBeforeContextMenu,
+    true,
+    'Cursor must clear/move Notepad off the Recycle Bin BEFORE right-clicking to open its Context Menu'
+  );
+  assert.equal(pointInRect(binRect.x + binRect.width * 0.5, binRect.y + binRect.height * 0.5, notepad.currentRect) && notepad.status === 'open', false);
+});
+
+test('Update21 Req 7: Cursor erases scribbles before drawing, persists activeTask on hit interruption, and locks player scribbling while Pencil is selected', () => {
+  const sim = createSimulationState(1280, 720);
+  const controls = cloneDefaultControls();
+  const rawIdle = createRawInputSnapshot();
+
+  openAppFromStickman(sim.world, 'paint');
+  for (let i = 0; i < 25; i++) stepDesktopWorld(sim.world, 1 / 60);
+  const paintApp = sim.world.apps.find((a) => a.id === 'paint')!;
+  computePaintLayout(paintApp.currentRect, sim.world.paint);
+
+  // 1. Add player scribbles across the target canvas center before Cursor draws
+  sim.world.paint.color = '#1E293B';
+  sim.world.paint.brushSize = 14;
+  beginPaintStroke(sim.world.paint, 120, 95);
+  continuePaintStroke(sim.world.paint, 165, 115);
+  continuePaintStroke(sim.world.paint, 195, 130);
+  endPaintStroke(sim.world.paint);
+  assert.equal(isPaintCanvasBlank(sim.world.paint), false, 'Scribbles must exist on Paint canvas');
+
+  const cr = sim.world.paint.layout.canvasRect;
+  const centerZone = {
+    x: cr.x + cr.width * 0.2,
+    y: cr.y + cr.height * 0.2,
+    width: cr.width * 0.6,
+    height: cr.height * 0.6,
+  };
+  assert.equal(hasPaintInkInWorldRect(sim.world.paint, centerZone), true);
+
+  // Trigger draw task + verify Eraser runs first, persists through a hit interruption, then locks Pencil
+  sim.cursor.mode = 'drawMoveToPaint';
+  sim.cursor.drawEscalationStage = 0;
+  sim.cursor.preferredDrawKind = 'blackSwordsman';
+  sim.cursor.grabCooldown = 99;
+  sim.cursor.paintTrapCooldown = 99;
+
+  let sawEraserTool = false;
+  let clearedScribblesBeforeBrush = false;
+  let injectedHit = false;
+  let preservedTaskAfterHit = false;
+  let sawPencilLock = false;
+  let blockedScribbleWhilePencilLocked = false;
+  let startedDrawingCreature = false;
+
+  for (let i = 0; i < 420; i++) {
+    stepFixedSimulationTick(sim, 'playing', 'orange', rawIdle, controls, false, [], true);
+
+    if (sim.world.paint.tool === 'eraser') {
+      sawEraserTool = true;
+    }
+
+    // Interrupt/hit Cursor mid-task while it is in Paint preparing/erasing
+    if (!injectedHit && sawEraserTool && sim.cursor.activeTask?.kind === 'draw_creature') {
+      injectedHit = true;
+      sim.cursor.stunTimer = 0;
+      placeStickman(sim.redPlayer, sim.cursor.x - 16, sim.cursor.y);
+      sim.redPlayer.facing = 1;
+      sim.redPlayer.attackTimer = 0.22;
+      stepCursorAndCreatures(
+        sim.cursor,
+        sim.creatures,
+        sim.world,
+        sim.player,
+        1 / 60,
+        false,
+        [],
+        sim.player,
+        undefined,
+        [sim.player, sim.redPlayer]
+      );
+      preservedTaskAfterHit =
+        sim.cursor.activeTask?.kind === 'draw_creature' && sim.cursor.mode === 'drawMoveToPaint';
+      placeStickman(sim.redPlayer, 90, 720 - TASKBAR_HEIGHT - 44);
+    }
+
+    if (sawEraserTool && !hasPaintInkInWorldRect(sim.world.paint, centerZone)) {
+      clearedScribblesBeforeBrush = true;
+    }
+
+    if (sim.world.paint.cursorPencilLocked) {
+      sawPencilLock = true;
+      // Attempt player scribble inside canvas while Cursor holds Pencil -> must be blocked
+      const revBefore = sim.world.paint.revision;
+      const testPx = cr.x + cr.width * 0.25;
+      const testPy = cr.y + cr.height * 0.25;
+      handlePaintWorldPointerDown(sim.world, testPx, testPy);
+      handlePaintWorldPointerMove(sim.world, testPx + 18, testPy + 10);
+      if (sim.world.paint.revision === revBefore) {
+        blockedScribbleWhilePencilLocked = true;
+      }
+    }
+
+    if ((sim.cursor.mode as CursorActionMode) === 'drawing' && sim.creatures.some((c) => c.status === 'drawing')) {
+      startedDrawingCreature = true;
+      break;
+    }
+  }
+
+  assert.equal(sawEraserTool, true, 'Cursor must select Eraser when scribbles occupy target drawing area');
+  assert.equal(preservedTaskAfterHit, true, 'Cursor must remember active draw_creature task when hit mid-task');
+  assert.equal(clearedScribblesBeforeBrush, true, 'Cursor must erase scribbles in target drawing zone');
+  assert.equal(sawPencilLock, true, 'Cursor selecting Pencil must engage cursorPencilLocked');
+  assert.equal(
+    blockedScribbleWhilePencilLocked,
+    true,
+    'Player cannot scribble in Paint canvas while Cursor holds Pencil selection lock'
+  );
+  assert.equal(startedDrawingCreature, true, 'Cursor must resume and begin drawing creature after cleanup');
 });

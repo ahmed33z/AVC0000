@@ -211,6 +211,7 @@ export function createDefaultPaintStudioState(): PaintStudioState {
     hoverWorldPos: null,
     hoverUiTarget: null,
     pendingFreshReset: false,
+    cursorPencilLocked: false,
     layout: createEmptyLayout(),
   };
   syncPickerFromColor(state);
@@ -240,6 +241,7 @@ export function resetPaintStudioInPlace(paint: PaintStudioState): void {
   paint.hoverWorldPos = null;
   paint.hoverUiTarget = null;
   paint.pendingFreshReset = false;
+  paint.cursorPencilLocked = false;
   syncPickerFromColor(paint);
 }
 
@@ -1055,6 +1057,12 @@ export function handlePaintPointerDown(
   }
 
   if (pointInPaintRect(wx, wy, lay.canvasRect, 0)) {
+    // Prevent player from scribbling/drawing inside Paint canvas whenever Cursor has selected the Pencil
+    if (paint.cursorPencilLocked) {
+      paint.activeDrag = 'none';
+      paint.shapeDraft = null;
+      return false;
+    }
     const pt = worldToCanvasPoint(paint, wx, wy, true);
     if (paint.tool === 'brush' || paint.tool === 'eraser') {
       paint.activeDrag = 'stroke';
@@ -1142,6 +1150,11 @@ export function handlePaintPointerMove(
   computePaintLayout(windowRect, paint);
 
   if (paint.activeDrag === 'stroke') {
+    if (paint.cursorPencilLocked) {
+      endPaintStroke(paint);
+      paint.activeDrag = 'none';
+      return false;
+    }
     const pt = worldToCanvasPoint(paint, wx, wy, true);
     continuePaintStroke(paint, pt.x, pt.y);
     paint.hoverCanvasPos = pt;
@@ -1153,6 +1166,11 @@ export function handlePaintPointerMove(
   }
 
   if (paint.activeDrag === 'shape' && paint.shapeDraft) {
+    if (paint.cursorPencilLocked) {
+      paint.shapeDraft = null;
+      paint.activeDrag = 'none';
+      return false;
+    }
     const pt = worldToCanvasPoint(paint, wx, wy, true);
     paint.shapeDraft.endX = pt.x;
     paint.shapeDraft.endY = pt.y;
@@ -1315,5 +1333,74 @@ export function erasePaintCanvasPixelsAt(
     paint.revision += 1;
   }
   return modified;
+}
+
+export function worldRectToCanvasRect(paint: PaintStudioState, worldRect: Rect): Rect {
+  const cr = paint.layout.canvasRect;
+  if (cr.width <= 0 || cr.height <= 0 || paint.canvasWidth <= 0 || paint.canvasHeight <= 0) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+  const tl = worldToCanvasPoint(paint, worldRect.x, worldRect.y, true);
+  const br = worldToCanvasPoint(
+    paint,
+    worldRect.x + worldRect.width,
+    worldRect.y + worldRect.height,
+    true
+  );
+  const x = Math.max(0, Math.floor(Math.min(tl.x, br.x)));
+  const y = Math.max(0, Math.floor(Math.min(tl.y, br.y)));
+  const maxX = Math.min(paint.canvasWidth - 1, Math.ceil(Math.max(tl.x, br.x)));
+  const maxY = Math.min(paint.canvasHeight - 1, Math.ceil(Math.max(tl.y, br.y)));
+  return {
+    x,
+    y,
+    width: Math.max(0, maxX - x + 1),
+    height: Math.max(0, maxY - y + 1),
+  };
+}
+
+export function findNextPaintInkClusterInWorldRect(
+  paint: PaintStudioState,
+  worldRect: Rect
+): { wx: number; wy: number; cx: number; cy: number } | null {
+  const cr = paint.layout.canvasRect;
+  if (cr.width <= 4 || cr.height <= 4) return null;
+  const cRect = worldRectToCanvasRect(paint, worldRect);
+  if (cRect.width <= 0 || cRect.height <= 0) return null;
+
+  const w = paint.canvasWidth;
+  const h = paint.canvasHeight;
+  const minX = clampNum(cRect.x, 0, w - 1);
+  const maxX = clampNum(cRect.x + cRect.width - 1, minX, w - 1);
+  const minY = clampNum(cRect.y, 0, h - 1);
+  const maxY = clampNum(cRect.y + cRect.height - 1, minY, h - 1);
+  const pxBuf = paint.pixels;
+
+  for (let py = minY; py <= maxY; py += 2) {
+    for (let px = minX; px <= maxX; px += 2) {
+      const idx = (py * w + px) * 4;
+      if (pxBuf[idx] < 245 || pxBuf[idx + 1] < 245 || pxBuf[idx + 2] < 245) {
+        const wx = cr.x + ((px + 0.5) / w) * cr.width;
+        const wy = cr.y + ((py + 0.5) / h) * cr.height;
+        return { wx, wy, cx: px + 0.5, cy: py + 0.5 };
+      }
+    }
+  }
+  // Final fine pass on odd rows/cols so isolated 1px dots cannot hide
+  for (let py = minY; py <= maxY; py++) {
+    for (let px = minX; px <= maxX; px++) {
+      const idx = (py * w + px) * 4;
+      if (pxBuf[idx] < 245 || pxBuf[idx + 1] < 245 || pxBuf[idx + 2] < 245) {
+        const wx = cr.x + ((px + 0.5) / w) * cr.width;
+        const wy = cr.y + ((py + 0.5) / h) * cr.height;
+        return { wx, wy, cx: px + 0.5, cy: py + 0.5 };
+      }
+    }
+  }
+  return null;
+}
+
+export function hasPaintInkInWorldRect(paint: PaintStudioState, worldRect: Rect): boolean {
+  return findNextPaintInkClusterInWorldRect(paint, worldRect) !== null;
 }
 

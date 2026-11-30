@@ -37,6 +37,8 @@ import {
 } from './physics';
 import {
   computePaintLayout,
+  erasePaintCanvasPixelsAt,
+  findNextPaintInkClusterInWorldRect,
   restorePaintThicknessIfNoActiveReinforcedBox,
   setActivePaintSize,
   syncPickerFromColor,
@@ -47,9 +49,11 @@ import {
   computeTightenedTrapRect as computeKidnapTightenedTrapRect,
   curvedLiftTimeToParam,
   evaluateCurvedLiftPosition,
+  findRecycleBinBlockerWindow,
   getPaintDrawingWindowBounds,
   getTrapBoxHandleCoords,
   isCursorInKidnapLockoutSequence,
+  isStickmanFreeForKidnap,
   isStickmanInsidePaintWindow,
   isStickmanProtectedByHiddenPaintTrap,
   isStickmanTrappedInPaint,
@@ -58,6 +62,7 @@ import {
   AppId,
   ContextMenuOptionId,
   CursorEnemyState,
+  CursorTaskEntry,
   DesktopWorld,
   DrawnCreatureKind,
   DrawnCreatureState,
@@ -208,6 +213,11 @@ export function createCursorEnemy(worldWidth: number, worldHeight: number): Curs
     kidnapLiftPlan: null,
     kidnapLiftProgress: 0,
     kidnapTossTimer: 0,
+    spinStartAngle: 0,
+    spinStartRadius: 0,
+    cleaningTargetArea: false,
+    activeTask: null,
+    taskQueue: [],
   };
 }
 
@@ -1466,6 +1476,9 @@ function interruptActiveDrawingFromCombat(
   cursor.activeCreatureId = null;
   cursor.drawEscalationStage = Math.min(3, (cursor.drawEscalationStage ?? 0) + 1);
   cursor.postTrapResumeDraw = false;
+  cursor.drawBrushSelected = false;
+  cursor.cleaningTargetArea = false;
+  cursor.activeTask = null;
   cursor.pendingDrawYOffset = 0;
   cursor.drawCooldown = 5.5;
   cursor.decisionCooldown = 0.85;
@@ -2677,6 +2690,171 @@ export function triggerContextMenuOption(
   return true;
 }
 
+function setCursorActiveTask(cursor: CursorEnemyState, task: CursorTaskEntry | null): void {
+  cursor.activeTask = task ? { ...task } : null;
+}
+
+function clearCursorActiveTask(cursor: CursorEnemyState): void {
+  cursor.activeTask = null;
+  cursor.cleaningTargetArea = false;
+}
+
+function syncCursorPencilLock(
+  world: DesktopWorld,
+  cursor: CursorEnemyState,
+  cursorEnabled: boolean
+): void {
+  const paint = world.apps.find((a) => a.id === 'paint');
+  const paintOpen = Boolean(paint && (paint.status === 'open' || paint.status === 'opening'));
+  const locked = Boolean(
+    cursorEnabled &&
+      paintOpen &&
+      !cursor.cleaningTargetArea &&
+      cursor.stunTimer <= 0.35 &&
+      (cursor.mode === 'drawing' ||
+        (cursor.mode === 'drawMoveToPaint' &&
+          Boolean(cursor.drawBrushSelected) &&
+          world.paint.tool === 'brush' &&
+          cursor.activeTask?.step !== 'erase_scribbles'))
+  );
+  world.paint.cursorPencilLocked = locked;
+}
+
+function resumeCursorActiveTask(
+  cursor: CursorEnemyState,
+  world: DesktopWorld,
+  stickmen: Stickman[],
+  creatures: DrawnCreatureState[]
+): boolean {
+  if (world.recycleBin.trappedCharacterId) {
+    cursor.mode = 'binRightClick';
+    cursor.visual = 'pointer';
+    cursor.grabReachProgress = 0;
+    cursor.modeTimer = 0;
+    setCursorActiveTask(cursor, { kind: 'bin_recycle', step: 'right_click_bin' });
+    return true;
+  }
+
+  let task = cursor.activeTask ?? null;
+  while (true) {
+    if (!task) {
+      if (!cursor.taskQueue || cursor.taskQueue.length === 0) {
+        return false;
+      }
+      task = cursor.taskQueue.shift() ?? null;
+      cursor.activeTask = task;
+      if (!task) continue;
+    }
+
+    if (task.kind === 'draw_creature') {
+      if (creatures.some((c) => c.status === 'drawing')) {
+        cursor.mode = 'drawing';
+        cursor.visual = 'pen';
+        cursor.drawBrushSelected = true;
+        cursor.modeTimer = 0;
+        return true;
+      }
+      if (task.drawKind) {
+        cursor.preferredDrawKind = task.drawKind;
+      }
+      cursor.targetAppId = 'paint';
+      cursor.cleaningTargetArea = task.step === 'erase_scribbles';
+      cursor.drawBrushSelected =
+        task.step === 'select_color' || task.step === 'move_to_canvas' || task.step === 'drawing';
+      cursor.mode = 'drawMoveToPaint';
+      cursor.modeTimer = 0;
+      return true;
+    }
+
+    if (task.kind === 'paint_trap') {
+      const target = findStickmanById(stickmen, task.targetStickmanId);
+      const trapBoxId = task.activeTrapBoxId;
+      const box =
+        trapBoxId != null
+          ? (world.paintTrapBoxes ?? []).find((b) => b.id === trapBoxId && b.active)
+          : undefined;
+      if (box && !box.tightened && box.stage >= 2) {
+        cursor.activeTrapBoxId = box.id;
+        cursor.trapTargetStickmanId = box.targetStickmanId;
+        cursor.trapGrabbedCorner = task.trapCorner ?? box.tightenCorner ?? null;
+        cursor.mode = 'trapGrabCorner';
+        cursor.modeTimer = 0;
+        return true;
+      }
+      if (target && isStickmanEligibleForTrap(world, target, true)) {
+        cursor.trapTargetStickmanId = target.id;
+        cursor.trapWantReinforced = Boolean(task.trapWantReinforced);
+        cursor.targetAppId = 'paint';
+        cursor.mode = 'trapMoveToPaintRect';
+        cursor.modeTimer = 0;
+        return true;
+      }
+      task = null;
+      cursor.activeTask = null;
+      continue;
+    }
+
+    if (task.kind === 'bin_kidnap') {
+      const target = findStickmanById(stickmen, task.targetStickmanId);
+      if (target && isStickmanFreeForKidnap(world, target)) {
+        cursor.targetStickmanId = target.id;
+        cursor.mode = 'binGrabApproach';
+        cursor.modeTimer = 0;
+        return true;
+      }
+      task = null;
+      cursor.activeTask = null;
+      continue;
+    }
+
+    if (task.kind === 'bin_recycle') {
+      if (world.recycleBin.trappedCharacterId) {
+        cursor.mode = 'binRightClick';
+        cursor.modeTimer = 0;
+        return true;
+      }
+      task = null;
+      cursor.activeTask = null;
+      continue;
+    }
+
+    if (task.kind === 'window_smash') {
+      const app = world.apps.find((a) => a.id === task?.targetAppId);
+      if (app && app.status === 'open' && !app.isMaximized && app.maximizeProgress <= 0.1) {
+        cursor.targetAppId = app.id;
+        cursor.mode = 'windowGrab';
+        cursor.modeTimer = 0;
+        return true;
+      }
+      task = null;
+      cursor.activeTask = null;
+      continue;
+    }
+
+    if (task.kind === 'open_start_trap') {
+      cursor.mode = 'openStartTrap';
+      cursor.modeTimer = 0;
+      return true;
+    }
+
+    if (task.kind === 'open_window') {
+      const app = world.apps.find((a) => a.id === task?.targetAppId);
+      if (app && app.id !== 'browser' && (app.status === 'closed' || app.status === 'minimized')) {
+        cursor.targetAppId = app.id;
+        cursor.mode = 'openWindow';
+        cursor.modeTimer = 0;
+        return true;
+      }
+      task = null;
+      cursor.activeTask = null;
+      continue;
+    }
+
+    task = null;
+    cursor.activeTask = null;
+  }
+}
+
 export function stepCursorAndCreatures(
   cursor: CursorEnemyState,
   creatures: DrawnCreatureState[],
@@ -2762,6 +2940,7 @@ export function stepCursorAndCreatures(
   }
   if (cursor.mode !== 'binSpinWindup') {
     cursor.spinAngle = 0;
+    cursor.spinStartRadius = 0;
   }
   if (cursor.stunTimer > 0) cursor.stunTimer = Math.max(0, cursor.stunTimer - clampedDt);
 
@@ -2777,6 +2956,7 @@ export function stepCursorAndCreatures(
         findStickmanById(stickmen, world.contextMenu.pendingTriggerStickmanId) ?? null;
       executeContextMenuOption(world, pendingOpt, stickmen, cursor, creatures, pendingActor, events);
       if (cursor.mode === 'binMenuNavigate' || cursor.mode === 'binRightClick') {
+        clearCursorActiveTask(cursor);
         cursor.mode = 'stalk';
         cursor.visual = 'pointer';
         cursor.binCooldown = 6.5;
@@ -2826,8 +3006,9 @@ export function stepCursorAndCreatures(
     }
   }
 
-  // Strikes from inside Paint interrupt Cursor drawing (hitting Cursor OR the in-progress drawing)
-  const isCursorDrawingMode = cursor.mode === 'drawing' || cursor.mode === 'drawMoveToPaint';
+  // Strikes from inside Paint interrupt Cursor's in-progress creature drawing
+  // (Pre-draw prep in drawMoveToPaint is handled via task-preserving flinch so Cursor remembers its task.)
+  const isCursorDrawingMode = cursor.mode === 'drawing';
   if (isCursorDrawingMode) {
     const activeDrawing =
       creatures.find((c) => c.id === cursor.activeCreatureId && c.status === 'drawing') ??
@@ -2920,7 +3101,8 @@ export function stepCursorAndCreatures(
         return;
       }
       const candidateTarget = findStickmanById(stickmen, attackerId);
-      if (candidateTarget && isStickmanProtectedByHiddenPaintTrap(world, candidateTarget.id)) {
+      if (candidateTarget && !isStickmanFreeForKidnap(world, candidateTarget)) {
+        clearCursorActiveTask(cursor);
         cursor.mode = 'stalk';
         cursor.visual = 'pointer';
         cursor.grabReachProgress = 0;
@@ -2943,12 +3125,19 @@ export function stepCursorAndCreatures(
         cursor.mode = 'binSpinWindup';
         cursor.targetStickmanId = attackerId;
         cursor.kidnapLockTargetId = attackerId;
+        setCursorActiveTask(cursor, {
+          kind: 'bin_kidnap',
+          step: 'spin_windup',
+          targetStickmanId: attackerId,
+        });
         cursor.grabAttemptDefenseCount = 0;
         cursor.grabAttemptCooldown = 0;
         cursor.stunTimer = 0;
         cursor.vx = 0;
         cursor.vy = 0;
         cursor.spinAngle = 0;
+        cursor.spinStartAngle = 0;
+        cursor.spinStartRadius = 0;
         cursor.grabReachProgress = 0;
         cursor.visual = 'pointer';
         cursor.modeTimer = 0;
@@ -2974,6 +3163,7 @@ export function stepCursorAndCreatures(
       cursor.mode === 'binGrabApproach' ||
       cursor.mode === 'binGrabCarry' ||
       isCursorInKidnapLockoutSequence(cursor) ||
+      cursor.mode === 'clearBinBlocker' ||
       cursor.mode === 'binRightClick' ||
       cursor.mode === 'binMenuNavigate' ||
       world.recycleBin.trappedCharacterId !== null ||
@@ -3122,6 +3312,7 @@ export function stepCursorAndCreatures(
       (world.recycleBin.trappedCharacterId !== null ||
         cursor.mode === 'binGrabApproach' ||
         cursor.mode === 'binGrabCarry' ||
+        cursor.mode === 'clearBinBlocker' ||
         cursor.mode === 'binRightClick' ||
         cursor.mode === 'binMenuNavigate') &&
       pointInRect(strikeX, strikeY, world.recycleBin.rect, atk.isSwingingSword ? 26 : 16);
@@ -3143,6 +3334,7 @@ export function stepCursorAndCreatures(
       cursor.mode === 'binGrabApproach' ||
       cursor.mode === 'binGrabCarry' ||
       isCursorInKidnapLockoutSequence(cursor) ||
+      cursor.mode === 'clearBinBlocker' ||
       cursor.mode === 'binRightClick' ||
       cursor.mode === 'binMenuNavigate';
 
@@ -3212,11 +3404,17 @@ export function stepCursorAndCreatures(
     cursor.distractedTargetId = null;
     cursor.distractedTimer = 0;
     cursor.spinAngle = 0;
+    cursor.spinStartRadius = 0;
+    cursor.cleaningTargetArea = false;
+    cursor.drawBrushSelected = false;
+    cursor.activeTask = null;
+    cursor.taskQueue = [];
     cursor.kidnapLockTargetId = null;
     cursor.kidnapLiftPlan = null;
     cursor.kidnapLiftProgress = 0;
     cursor.kidnapTossTimer = 0;
     cursor.trail = [];
+    world.paint.cursorPencilLocked = false;
     for (const st of stickmen) {
       st.cursorGrabbed = false;
     }
@@ -3274,7 +3472,13 @@ export function stepCursorAndCreatures(
     );
     steerCursorToward(cursor, hoverX, hoverY, world, clampedDt, 560, 2200);
 
-    if (cursor.decisionCooldown <= 0) {
+    if (
+      (cursor.activeTask || (cursor.taskQueue?.length ?? 0) > 0) &&
+      cursor.decisionCooldown <= 0.15 &&
+      resumeCursorActiveTask(cursor, world, stickmen, creatures)
+    ) {
+      // Resumed interrupted/queued objective
+    } else if (cursor.decisionCooldown <= 0) {
       const edgeCheck = isPlayerNearWindowEdgeTrap(world, player);
       const smashWindow = chooseOpenWindowForSmash(world, player);
       // Only players can launch the Browser — the AI cursor never auto-opens it
@@ -3283,7 +3487,7 @@ export function stepCursorAndCreatures(
       );
       const activeCreatures = creatures.filter((c) => c.status === 'active');
       const eligibleBinVictims = stickmen.filter(
-        (s) => isStickmanEligibleForTrap(world, s) && !isStickmanProtectedByHiddenPaintTrap(world, s.id)
+        (s) => isStickmanEligibleForTrap(world, s) && isStickmanFreeForKidnap(world, s)
       );
       const eligibleTrapTargets = stickmen.filter((s) => isStickmanEligibleForTrap(world, s, true));
       const activePaintBoxes = (world.paintTrapBoxes ?? []).filter((b) => b.active && !b.isDrawing);
@@ -3318,6 +3522,7 @@ export function stepCursorAndCreatures(
       if (world.recycleBin.trappedCharacterId) {
         cursor.mode = 'binRightClick';
         cursor.modeTimer = 0;
+        setCursorActiveTask(cursor, { kind: 'bin_recycle', step: 'right_click_bin' });
       } else if (interveningRescuer) {
         // 0b. If another player is trapped in a Paint box and an eligible player intervenes, Selection-Box trap them (anti-spam cooldown)
         cursor.mode = 'distractedChase';
@@ -3328,11 +3533,13 @@ export function stepCursorAndCreatures(
         // 1. Open Start Menu trap if player is near Start zone
         cursor.mode = 'openStartTrap';
         cursor.modeTimer = 0;
+        setCursorActiveTask(cursor, { kind: 'open_start_trap', step: 'click_start' });
       } else if (edgeCheck.nearEdge && smashWindow && cursor.windowCooldown <= 0 && Math.random() < 0.48) {
         // 2. With a controlled chance, grab an open window to crush player near screen edge
         cursor.mode = 'windowGrab';
         cursor.targetAppId = smashWindow.id;
         cursor.modeTimer = 0;
+        setCursorActiveTask(cursor, { kind: 'window_smash', step: 'grab', targetAppId: smashWindow.id });
       } else if (
         (cursor.paintTrapCooldown ?? 0) <= 0 &&
         eligibleTrapTargets.length > 0 &&
@@ -3351,6 +3558,12 @@ export function stepCursorAndCreatures(
         cursor.mode = 'trapMoveToPaintRect';
         cursor.targetAppId = 'paint';
         cursor.modeTimer = 0;
+        setCursorActiveTask(cursor, {
+          kind: 'paint_trap',
+          step: 'select_rect',
+          targetStickmanId: chosenTrapTarget.id,
+          trapWantReinforced: cursor.trapWantReinforced,
+        });
       } else if (
         !world.recycleBin.trappedCharacterId &&
         (cursor.binCooldown ?? 0) <= 0 &&
@@ -3358,13 +3571,18 @@ export function stepCursorAndCreatures(
         eligibleBinVictims.length > 0 &&
         Math.random() < 0.38
       ) {
-        // 2b. Capture a player and drag them to the Recycle Bin
+        // 2b. Capture a free player and drag them to the Recycle Bin
         const chosen = eligibleBinVictims[Math.floor(Math.random() * eligibleBinVictims.length)];
         cursor.targetStickmanId = chosen.id;
         cursor.grabAttemptDefenseCount = 0;
         cursor.grabAttemptTargetId = chosen.id;
         cursor.mode = 'binGrabApproach';
         cursor.modeTimer = 0;
+        setCursorActiveTask(cursor, {
+          kind: 'bin_kidnap',
+          step: 'approach',
+          targetStickmanId: chosen.id,
+        });
       } else if (
         cursor.drawCooldown <= 0 &&
         activeCreatures.length < 2 &&
@@ -3372,10 +3590,17 @@ export function stepCursorAndCreatures(
       ) {
         // 3. Draw a live Black Swordsman or Ink Colossus step-by-step inside Paint
         cursor.drawBrushSelected = false;
+        cursor.cleaningTargetArea = false;
         cursor.paintEdgeDragging = false;
         cursor.mode = 'drawMoveToPaint';
         cursor.targetAppId = 'paint';
         cursor.modeTimer = 0;
+        setCursorActiveTask(cursor, {
+          kind: 'draw_creature',
+          step: 'open_or_prepare',
+          drawKind: cursor.preferredDrawKind ?? 'blackSwordsman',
+          targetAppId: 'paint',
+        });
       } else if (closedApps.length > 0) {
         const nearPlayerApp =
           closedApps.find(
@@ -3384,13 +3609,19 @@ export function stepCursorAndCreatures(
         cursor.mode = 'openWindow';
         cursor.targetAppId = nearPlayerApp.id;
         cursor.modeTimer = 0;
+        setCursorActiveTask(cursor, {
+          kind: 'open_window',
+          step: 'click_taskbar',
+          targetAppId: nearPlayerApp.id,
+        });
       } else {
         cursor.decisionCooldown = 0.5;
       }
     }
   } else if (cursor.mode === 'binGrabApproach') {
     const victim = findStickmanById(stickmen, cursor.targetStickmanId) ?? player;
-    if (victim.eliminated || victim.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, victim.id)) {
+    if (!isStickmanFreeForKidnap(world, victim)) {
+      clearCursorActiveTask(cursor);
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
       cursor.mode = 'stalk';
@@ -3446,6 +3677,7 @@ export function stepCursorAndCreatures(
         events.impactX = limbPt.x;
         events.impactY = limbPt.y;
       } else if (cursor.modeTimer > 2.6) {
+        clearCursorActiveTask(cursor);
         cursor.visual = 'pointer';
         cursor.grabReachProgress = 0;
         cursor.mode = 'stalk';
@@ -3454,11 +3686,13 @@ export function stepCursorAndCreatures(
       }
     }
   } else if (cursor.mode === 'binSpinWindup') {
-    // Steps 3 & 4: Fast spin wind-up then grab player by the leg (victim counter-hits are locked out)
+    // Steps 3 & 4: Fast circular spin sweeping into the leg to grab it (victim counter-hits are locked out)
     const victim = findStickmanById(stickmen, cursor.targetStickmanId ?? cursor.kidnapLockTargetId) ?? player;
-    if (victim.eliminated || victim.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, victim.id)) {
+    if (!isStickmanFreeForKidnap(world, victim)) {
+      clearCursorActiveTask(cursor);
       victim.cursorGrabbed = false;
       cursor.spinAngle = 0;
+      cursor.spinStartRadius = 0;
       cursor.kidnapLockTargetId = null;
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
@@ -3466,23 +3700,41 @@ export function stepCursorAndCreatures(
       cursor.decisionCooldown = 0.4;
     } else {
       cursor.kidnapLockTargetId = victim.id;
-      cursor.spinAngle = (cursor.spinAngle ?? 0) + 34 * clampedDt;
       const dL = Math.hypot(victim.points.lFoot.x - cursor.x, victim.points.lFoot.y - cursor.y);
       const dR = Math.hypot(victim.points.rFoot.x - cursor.x, victim.points.rFoot.y - cursor.y);
       const limbKey: 'lFoot' | 'rFoot' = dL <= dR ? 'lFoot' : 'rFoot';
       const limbPt = victim.points[limbKey];
 
-      const dist = steerCursorToward(cursor, limbPt.x, limbPt.y, world, clampedDt, 920, 4800);
-      if (cursor.modeTimer >= 0.12) {
+      if (cursor.modeTimer <= clampedDt * 1.5 || !(cursor.spinStartRadius && cursor.spinStartRadius > 0)) {
+        const d0 = Math.hypot(cursor.x - limbPt.x, cursor.y - limbPt.y);
+        cursor.spinStartAngle = Math.atan2(cursor.y - limbPt.y, cursor.x - limbPt.x);
+        cursor.spinStartRadius = clamp(Math.max(28, d0), 28, 76);
+      }
+
+      const SPIN_DUR = 0.28;
+      const p = clamp(cursor.modeTimer / SPIN_DUR, 0, 1);
+      const theta = (cursor.spinStartAngle ?? 0) + p * Math.PI * 3.0;
+      const rad = (cursor.spinStartRadius ?? 36) * (1 - Math.pow(p, 1.15));
+      const arcX = clamp(limbPt.x + Math.cos(theta) * rad, 10, world.width - 10);
+      const arcY = clamp(limbPt.y + Math.sin(theta) * rad, 10, world.height - 10);
+      cursor.vx = (arcX - cursor.x) / Math.max(0.001, clampedDt);
+      cursor.vy = (arcY - cursor.y) / Math.max(0.001, clampedDt);
+      cursor.x = arcX;
+      cursor.y = arcY;
+      cursor.spinAngle = (cursor.spinAngle ?? 0) + 36 * clampedDt;
+
+      const dist = Math.hypot(limbPt.x - cursor.x, limbPt.y - cursor.y);
+      if (cursor.modeTimer >= 0.1) {
         cursor.visual = 'grab';
-        cursor.grabReachProgress = clamp(0.25 + (cursor.modeTimer - 0.12) * 5.0, 0.25, 0.92);
+        cursor.grabReachProgress = clamp(0.25 + (cursor.modeTimer - 0.1) * 4.5, 0.25, 0.94);
       } else {
         cursor.visual = 'pointer';
         cursor.grabReachProgress = 0;
       }
 
-      if ((cursor.modeTimer >= 0.24 && dist < 34) || cursor.modeTimer >= 0.36) {
+      if (p >= 1 || (cursor.modeTimer >= 0.24 && dist < 14)) {
         cursor.spinAngle = 0;
+        cursor.spinStartRadius = 0;
         cursor.x = clamp(limbPt.x, 10, world.width - 10);
         cursor.y = clamp(limbPt.y, 10, world.height - 10);
         cursor.vx = 0;
@@ -3524,13 +3776,14 @@ export function stepCursorAndCreatures(
       }
     }
   } else if (cursor.mode === 'binCurveLift') {
-    // Step 5: Smooth curved lift starting fast, then briefly slowing down near the top of the arc
+    // Step 5: Small curved clearance lift starting fast, slowing briefly near top, curving directly toward Recycle Bin
     cursor.visual = 'grab';
     cursor.grabReachProgress = 1;
     cursor.spinAngle = 0;
     cursor.grabHoldTime += clampedDt;
     const victim = findStickmanById(stickmen, cursor.targetStickmanId ?? cursor.kidnapLockTargetId) ?? player;
-    if (victim.eliminated || victim.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, victim.id)) {
+    if (!isStickmanFreeForKidnap(world, victim)) {
+      clearCursorActiveTask(cursor);
       victim.cursorGrabbed = false;
       cursor.kidnapLockTargetId = null;
       cursor.kidnapLiftPlan = null;
@@ -3550,7 +3803,7 @@ export function stepCursorAndCreatures(
           world.width,
           world.height
         ));
-      cursor.kidnapLiftProgress = Math.min(1, (cursor.kidnapLiftProgress ?? 0) + clampedDt / 0.56);
+      cursor.kidnapLiftProgress = Math.min(1, (cursor.kidnapLiftProgress ?? 0) + clampedDt / 0.48);
       const u = curvedLiftTimeToParam(cursor.kidnapLiftProgress);
       const pos = evaluateCurvedLiftPosition(plan, u);
       const clampedX = clamp(pos.x, 10, world.width - 10);
@@ -3568,13 +3821,14 @@ export function stepCursorAndCreatures(
       }
     }
   } else if (cursor.mode === 'binSteadyTransit') {
-    // Step 6: Steady normal-speed horizontal/diagonal transit toward Recycle Bin (not overly fast)
+    // Step 6: Direct normal-speed transit toward Recycle Bin (not overly fast)
     cursor.visual = 'grab';
     cursor.grabReachProgress = 1;
     cursor.spinAngle = 0;
     cursor.grabHoldTime += clampedDt;
     const victim = findStickmanById(stickmen, cursor.targetStickmanId ?? cursor.kidnapLockTargetId) ?? player;
-    if (victim.eliminated || victim.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, victim.id)) {
+    if (!isStickmanFreeForKidnap(world, victim)) {
+      clearCursorActiveTask(cursor);
       victim.cursorGrabbed = false;
       cursor.kidnapLockTargetId = null;
       cursor.kidnapLiftPlan = null;
@@ -3619,7 +3873,8 @@ export function stepCursorAndCreatures(
     cursor.grabHoldTime += clampedDt;
     cursor.kidnapTossTimer = (cursor.kidnapTossTimer ?? 0) + clampedDt;
     const victim = findStickmanById(stickmen, cursor.targetStickmanId ?? cursor.kidnapLockTargetId) ?? player;
-    if (victim.eliminated || victim.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, victim.id)) {
+    if (!isStickmanFreeForKidnap(world, victim)) {
+      clearCursorActiveTask(cursor);
       victim.cursorGrabbed = false;
       cursor.kidnapLockTargetId = null;
       cursor.kidnapLiftPlan = null;
@@ -3657,6 +3912,7 @@ export function stepCursorAndCreatures(
         events.impactY = bin.y + 18;
 
         cursor.mode = 'binRightClick';
+        setCursorActiveTask(cursor, { kind: 'bin_recycle', step: 'right_click_bin' });
         cursor.visual = 'pointer';
         cursor.grabReachProgress = 0;
         cursor.modeTimer = 0;
@@ -3667,7 +3923,8 @@ export function stepCursorAndCreatures(
     cursor.grabReachProgress = 1;
     cursor.grabHoldTime += clampedDt;
     const victim = findStickmanById(stickmen, cursor.targetStickmanId) ?? player;
-    if (victim.eliminated || victim.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, victim.id)) {
+    if (!isStickmanFreeForKidnap(world, victim)) {
+      clearCursorActiveTask(cursor);
       victim.cursorGrabbed = false;
       cursor.kidnapLockTargetId = null;
       cursor.mode = 'stalk';
@@ -3688,41 +3945,167 @@ export function stepCursorAndCreatures(
       cursor.mode = 'binCurveLift';
       cursor.modeTimer = 0;
     }
+  } else if (cursor.mode === 'clearBinBlocker') {
+    if (!world.recycleBin.trappedCharacterId) {
+      clearCursorActiveTask(cursor);
+      cursor.visual = 'pointer';
+      cursor.grabReachProgress = 0;
+      cursor.mode = 'stalk';
+      cursor.decisionCooldown = 0.4;
+    } else {
+      const binRect = world.recycleBin.rect;
+      const blocker =
+        world.apps.find((a) => a.id === cursor.targetAppId) ?? findRecycleBinBlockerWindow(world);
+      const stillBlocksBin =
+        blocker &&
+        (blocker.status === 'open' || blocker.status === 'opening') &&
+        blocker.animProgress > 0.35 &&
+        blocker.currentRect.x < binRect.x + binRect.width + 6 &&
+        blocker.currentRect.x + blocker.currentRect.width > binRect.x - 6 &&
+        blocker.currentRect.y < binRect.y + binRect.height + 6 &&
+        blocker.currentRect.y + blocker.currentRect.height > binRect.y - 6;
+
+      if (!stillBlocksBin || !blocker) {
+        cursor.visual = 'pointer';
+        cursor.grabReachProgress = 0;
+        cursor.mode = 'binRightClick';
+        setCursorActiveTask(cursor, { kind: 'bin_recycle', step: 'right_click_bin' });
+        cursor.modeTimer = 0;
+      } else if (blocker.isMaximized || blocker.maximizeProgress > 0.1) {
+        cursor.visual = 'pointer';
+        cursor.grabReachProgress = 0;
+        const maxBtn = blocker.maximizeButtonRect;
+        const tx = maxBtn.width > 0 ? maxBtn.x + maxBtn.width * 0.5 : blocker.currentRect.x + blocker.currentRect.width - 38;
+        const ty = maxBtn.height > 0 ? maxBtn.y + maxBtn.height * 0.5 : blocker.currentRect.y + WINDOW_TITLEBAR_HEIGHT * 0.5;
+        const dist = steerCursorToward(cursor, tx, ty, world, clampedDt, 920, 4200);
+        if (dist < 18 || cursor.modeTimer > 0.9) {
+          addClickRipple(cursor, tx, ty, blocker.accent);
+          toggleMaximizeAppFromStickman(world, blocker.id);
+          cursor.modeTimer = 0;
+        }
+      } else {
+        const br = blocker.currentRect;
+        const gripX = br.x + br.width * 0.5;
+        const gripY = br.y + WINDOW_TITLEBAR_HEIGHT * 0.5;
+        const distToGrip = Math.hypot(cursor.x - gripX, cursor.y - gripY);
+        if (cursor.visual !== 'grab' && distToGrip > 26) {
+          if (distToGrip < 85) {
+            cursor.visual = 'grab';
+            cursor.grabReachProgress = clamp(1 - (distToGrip - 26) / 59, 0.08, 0.72);
+          } else {
+            cursor.visual = 'pointer';
+            cursor.grabReachProgress = 0;
+          }
+          steerCursorToward(cursor, gripX, gripY, world, clampedDt, 920, 4200);
+          if (cursor.modeTimer > 1.3) {
+            minimizeAppFromStickman(world, blocker.id);
+            cursor.visual = 'pointer';
+            cursor.grabReachProgress = 0;
+            cursor.mode = 'binRightClick';
+            cursor.modeTimer = 0;
+          }
+        } else {
+          if (cursor.visual !== 'grab' || (cursor.grabReachProgress ?? 0) < 0.95) {
+            cursor.visual = 'grab';
+            cursor.grabReachProgress = 1;
+            addClickRipple(cursor, gripX, gripY, blocker.accent);
+          }
+          const minBx = 12;
+          const maxBx = Math.max(12, world.width - br.width - 12);
+          const minBy = 12;
+          const maxBy = Math.max(12, world.height - TASKBAR_HEIGHT - br.height - 12);
+          const candidates = [
+            { x: clamp(binRect.x + binRect.width + 20, minBx, maxBx), y: clamp(br.y, minBy, maxBy) },
+            { x: clamp(binRect.x - br.width - 20, minBx, maxBx), y: clamp(br.y, minBy, maxBy) },
+            { x: clamp(br.x, minBx, maxBx), y: clamp(binRect.y + binRect.height + 20, minBy, maxBy) },
+            { x: clamp(br.x, minBx, maxBx), y: clamp(binRect.y - br.height - 20, minBy, maxBy) },
+          ];
+          const clearCand =
+            candidates.find(
+              (c) =>
+                c.x >= binRect.x + binRect.width + 10 ||
+                c.x + br.width <= binRect.x - 10 ||
+                c.y >= binRect.y + binRect.height + 10 ||
+                c.y + br.height <= binRect.y - 10
+            ) ?? null;
+
+          if (!clearCand) {
+            minimizeAppFromStickman(world, blocker.id);
+            cursor.visual = 'pointer';
+            cursor.grabReachProgress = 0;
+            cursor.mode = 'binRightClick';
+            cursor.modeTimer = 0;
+          } else {
+            const moveRes = moveWindowByCursor(world, blocker.id, clearCand.x, clearCand.y, clampedDt, 820);
+            cursor.x = blocker.currentRect.x + blocker.currentRect.width * 0.5;
+            cursor.y = blocker.currentRect.y + WINDOW_TITLEBAR_HEIGHT * 0.5;
+            resolveStickmanWorldNow(player, world, clampedDt);
+
+            const blockedDrag =
+              Math.abs(moveRes.dx) < 0.15 &&
+              Math.abs(moveRes.dy) < 0.15 &&
+              cursor.modeTimer > 0.35;
+            if (cursor.modeTimer > 1.5 || blockedDrag) {
+              minimizeAppFromStickman(world, blocker.id);
+              cursor.visual = 'pointer';
+              cursor.grabReachProgress = 0;
+              cursor.mode = 'binRightClick';
+              cursor.modeTimer = 0;
+            }
+          }
+        }
+      }
+    }
   } else if (cursor.mode === 'binRightClick') {
     cursor.visual = 'pointer';
     cursor.grabReachProgress = 0;
     if (!world.recycleBin.trappedCharacterId) {
+      clearCursorActiveTask(cursor);
       cursor.mode = 'stalk';
       cursor.decisionCooldown = 0.5;
     } else {
-      const bin = world.recycleBin.rect;
-      const clickX = bin.x + bin.width * 0.6;
-      const clickY = bin.y + bin.height * 0.45;
-      const dist = steerCursorToward(cursor, clickX, clickY, world, clampedDt, 640, 2800);
-      if (dist < 18 && cursor.modeTimer >= 0.14) {
-        openContextMenu(
-          world,
-          bin.x + bin.width + 6,
-          bin.y + 10,
-          'recycleBin',
-          world.recycleBin.trappedCharacterId
-        );
-        addClickRipple(cursor, clickX, clickY, '#38BDF8');
-        events.openedContextMenu = true;
-        events.impactX = clickX;
-        events.impactY = clickY;
-        cursor.mode = 'binMenuNavigate';
+      const blocker = findRecycleBinBlockerWindow(world);
+      if (blocker) {
+        cursor.targetAppId = blocker.id;
+        cursor.mode = 'clearBinBlocker';
         cursor.modeTimer = 0;
-        cursor.menuHoverTimer = 0;
-      } else if (cursor.modeTimer > 3.2) {
-        cursor.mode = 'stalk';
-        cursor.decisionCooldown = 0.5;
+        setCursorActiveTask(cursor, {
+          kind: 'bin_recycle',
+          step: 'clear_blocker',
+          targetAppId: blocker.id,
+        });
+      } else {
+        const bin = world.recycleBin.rect;
+        const clickX = bin.x + bin.width * 0.6;
+        const clickY = bin.y + bin.height * 0.45;
+        const dist = steerCursorToward(cursor, clickX, clickY, world, clampedDt, 640, 2800);
+        if (dist < 18 && cursor.modeTimer >= 0.14) {
+          openContextMenu(
+            world,
+            bin.x + bin.width + 6,
+            bin.y + 10,
+            'recycleBin',
+            world.recycleBin.trappedCharacterId
+          );
+          addClickRipple(cursor, clickX, clickY, '#38BDF8');
+          events.openedContextMenu = true;
+          events.impactX = clickX;
+          events.impactY = clickY;
+          cursor.mode = 'binMenuNavigate';
+          setCursorActiveTask(cursor, { kind: 'bin_recycle', step: 'click_recycle' });
+          cursor.modeTimer = 0;
+          cursor.menuHoverTimer = 0;
+        } else if (cursor.modeTimer > 3.2) {
+          cursor.mode = 'stalk';
+          cursor.decisionCooldown = 0.5;
+        }
       }
     }
   } else if (cursor.mode === 'binMenuNavigate') {
     cursor.visual = 'pointer';
     cursor.grabReachProgress = 0;
     if (!world.contextMenu.isOpen || !world.recycleBin.trappedCharacterId) {
+      clearCursorActiveTask(cursor);
       cursor.mode = 'stalk';
       cursor.decisionCooldown = 0.5;
     } else if (world.contextMenu.pendingOptionId) {
@@ -3738,6 +4121,7 @@ export function stepCursorAndCreatures(
       const recycleItem = world.contextMenu.items.find((it) => it.id === 'recycle');
       if (!recycleItem) {
         closeContextMenu(world);
+        clearCursorActiveTask(cursor);
         cursor.mode = 'stalk';
         cursor.decisionCooldown = 0.5;
       } else if (cursor.modeTimer >= 0.22) {
@@ -3761,9 +4145,11 @@ export function stepCursorAndCreatures(
     if (!target || target.eliminated || target.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, target.id)) {
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
-      cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
-      cursor.modeTimer = 0;
-      cursor.decisionCooldown = 0.4;
+      if (!resumeCursorActiveTask(cursor, world, stickmen, creatures)) {
+        cursor.mode = 'stalk';
+        cursor.modeTimer = 0;
+        cursor.decisionCooldown = 0.4;
+      }
     } else {
       const tPelvis = target.points.pelvis;
       const dist = steerCursorToward(cursor, tPelvis.x, tPelvis.y, world, clampedDt, 760, 3600);
@@ -3776,10 +4162,12 @@ export function stepCursorAndCreatures(
       }
       if (dist < 32 && cursor.modeTimer > 0.12 && target.dashTimer <= 0) {
         if (!isStickmanEligibleForTrap(world, target) || isStickmanProtectedByHiddenPaintTrap(world, target.id)) {
-          cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
           cursor.visual = 'pointer';
           cursor.grabReachProgress = 0;
-          cursor.modeTimer = 0;
+          if (!resumeCursorActiveTask(cursor, world, stickmen, creatures)) {
+            cursor.mode = 'stalk';
+            cursor.modeTimer = 0;
+          }
         } else {
           cursor.mode = 'distractedCarrySlam';
           cursor.visual = 'grab';
@@ -3815,10 +4203,12 @@ export function stepCursorAndCreatures(
     const target = findStickmanById(stickmen, cursor.distractedTargetId);
     if (!target || target.eliminated || target.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, target.id)) {
       if (target) target.cursorGrabbed = false;
-      cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
-      cursor.modeTimer = 0;
+      if (!resumeCursorActiveTask(cursor, world, stickmen, creatures)) {
+        cursor.mode = 'stalk';
+        cursor.modeTimer = 0;
+      }
     } else {
       target.cursorGrabbed = true;
       const dist = steerCursorToward(
@@ -3932,9 +4322,11 @@ export function stepCursorAndCreatures(
       (c) => c.active && c.isDragging && c.targetStickmanId === cursor.distractedTargetId
     );
     if (!cage) {
-      cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
-      cursor.modeTimer = 0;
-      cursor.decisionCooldown = 0.4;
+      if (!resumeCursorActiveTask(cursor, world, stickmen, creatures)) {
+        cursor.mode = 'stalk';
+        cursor.modeTimer = 0;
+        cursor.decisionCooldown = 0.4;
+      }
     } else {
       cage.dragProgress = Math.min(1, cage.dragProgress + clampedDt / 0.24);
       const ease = 1 - Math.pow(1 - cage.dragProgress, 2);
@@ -3963,10 +4355,12 @@ export function stepCursorAndCreatures(
         cursor.selectionCageCooldown = Math.max(cursor.selectionCageCooldown ?? 0, 14.0);
         addClickRipple(cursor, cage.endX, cage.endY, '#38BDF8');
 
-        // Remember trapped player in Recycle Bin and return immediately to complete Recycle elimination
-        cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
-        cursor.modeTimer = 0;
-        cursor.decisionCooldown = 0.5;
+        // Resume remembered active task (Recycle elimination or prior interrupted task)
+        if (!resumeCursorActiveTask(cursor, world, stickmen, creatures)) {
+          cursor.mode = 'stalk';
+          cursor.modeTimer = 0;
+          cursor.decisionCooldown = 0.5;
+        }
       }
     }
   } else if (cursor.mode === 'openStartTrap') {
@@ -3980,11 +4374,13 @@ export function stepCursorAndCreatures(
       if (triggerStartMenuByCursor(world, true)) {
         events.toggledStartMenu = true;
       }
+      clearCursorActiveTask(cursor);
       cursor.startTrapCooldown = 5.5;
       cursor.mode = 'stalk';
       cursor.modeTimer = 0;
       cursor.decisionCooldown = 0.9;
     } else if (cursor.modeTimer > 2.2) {
+      clearCursorActiveTask(cursor);
       cursor.mode = 'stalk';
       cursor.decisionCooldown = 0.5;
     }
@@ -3992,6 +4388,7 @@ export function stepCursorAndCreatures(
     cursor.visual = 'pointer';
     const app = world.apps.find((a) => a.id === cursor.targetAppId);
     if (!app || app.id === 'browser' || (app.status !== 'closed' && app.status !== 'minimized')) {
+      clearCursorActiveTask(cursor);
       cursor.mode = 'stalk';
       cursor.decisionCooldown = 0.4;
     } else {
@@ -4003,16 +4400,19 @@ export function stepCursorAndCreatures(
         if (openAppFromStickman(world, app.id)) {
           events.openedAppId = app.id;
         }
+        clearCursorActiveTask(cursor);
         cursor.mode = 'stalk';
         cursor.modeTimer = 0;
         cursor.decisionCooldown = 0.95;
       } else if (cursor.modeTimer > 2.4) {
+        clearCursorActiveTask(cursor);
         cursor.mode = 'stalk';
         cursor.decisionCooldown = 0.5;
       }
     }
   } else if (cursor.mode === 'grabApproach') {
-    if (isStickmanProtectedByHiddenPaintTrap(world, player.id)) {
+    if (!isStickmanFreeForKidnap(world, player)) {
+      clearCursorActiveTask(cursor);
       player.cursorGrabbed = false;
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
@@ -4065,7 +4465,8 @@ export function stepCursorAndCreatures(
       }
     }
   } else if (cursor.mode === 'grabCarry') {
-    if (isStickmanProtectedByHiddenPaintTrap(world, player.id)) {
+    if (!isStickmanFreeForKidnap(world, player)) {
+      clearCursorActiveTask(cursor);
       player.cursorGrabbed = false;
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
@@ -4420,6 +4821,16 @@ export function stepCursorAndCreatures(
   } else if (cursor.mode === 'drawMoveToPaint') {
     const paint = world.apps.find((a) => a.id === 'paint')!;
     const escStage = cursor.drawEscalationStage ?? 0;
+    const drawKind: DrawnCreatureKind = cursor.preferredDrawKind ?? 'blackSwordsman';
+
+    if (!cursor.activeTask || cursor.activeTask.kind !== 'draw_creature') {
+      setCursorActiveTask(cursor, {
+        kind: 'draw_creature',
+        step: 'open_or_prepare',
+        drawKind,
+        targetAppId: 'paint',
+      });
+    }
 
     // Escalation Stage 2 / 3+: before drawing next threat, divert to trap an eligible player inside Paint Studio first (unless already done for this draw cycle)
     if (escStage >= 2 && !cursor.postTrapResumeDraw) {
@@ -4431,6 +4842,8 @@ export function stepCursorAndCreatures(
         cursor.trapTargetStickmanId = chosen.id;
         cursor.trapWantReinforced = escStage >= 3 && !hasActiveReinforcedPaintBox(world);
         cursor.postTrapResumeDraw = true;
+        cursor.drawBrushSelected = false;
+        cursor.cleaningTargetArea = false;
         cursor.trapRectSelected = false;
         cursor.paintEdgeDragging = false;
         cursor.pendingDrawYOffset = 0;
@@ -4445,6 +4858,13 @@ export function stepCursorAndCreatures(
     } else if (paint.status === 'closed' || paint.status === 'minimized') {
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
+      cursor.drawBrushSelected = false;
+      setCursorActiveTask(cursor, {
+        kind: 'draw_creature',
+        step: 'open_paint',
+        drawKind,
+        targetAppId: 'paint',
+      });
       const tx = paint.taskbarRect.x + paint.taskbarRect.width * 0.5;
       const ty = paint.taskbarRect.y + paint.taskbarRect.height * 0.5;
       const dist = steerCursorToward(cursor, tx, ty, world, clampedDt, 900, 4000);
@@ -4455,6 +4875,7 @@ export function stepCursorAndCreatures(
           cursor.modeTimer = 0;
         }
       } else if (cursor.modeTimer > 2.5) {
+        clearCursorActiveTask(cursor);
         cursor.mode = 'stalk';
         cursor.decisionCooldown = 0.5;
       }
@@ -4507,91 +4928,188 @@ export function stepCursorAndCreatures(
           if (world.paint.layout.toolButtons.length === 0 || world.paint.layout.swatchRects.length === 0) {
             computePaintLayout(paint.currentRect, world.paint);
           }
-          const drawKind: DrawnCreatureKind = cursor.preferredDrawKind ?? 'blackSwordsman';
           const desiredDrawColor = drawKind === 'inkColossus' ? '#8B5CF6' : '#1E293B';
-          const needBrushClick = world.paint.tool !== 'brush';
-          const needPaletteSwitch =
-            world.paint.color.toUpperCase() !== desiredDrawColor.toUpperCase() &&
-            world.paint.layout.swatchRects.length > 0;
-
-          if (needBrushClick) {
-            const brushBtn = world.paint.layout.toolButtons.find((b) => b.id === 'brush');
-            const bx = brushBtn ? brushBtn.rect.x + brushBtn.rect.width * 0.5 : paint.currentRect.x + 24;
-            const by = brushBtn
-              ? brushBtn.rect.y + brushBtn.rect.height * 0.5
-              : paint.currentRect.y + WINDOW_TITLEBAR_HEIGHT + 48;
-            cursor.visual = 'pointer';
-            cursor.grabReachProgress = 0;
-            const bDist = steerCursorToward(cursor, bx, by, world, clampedDt, 1080, 5200);
-            if (bDist < 16 || cursor.modeTimer > 1.8) {
-              world.paint.tool = 'brush';
-              cursor.drawBrushSelected = true;
-              cursor.modeTimer = 0;
-              addClickRipple(cursor, bx, by, paint.accent);
+          const cr = world.paint.layout.canvasRect;
+          const { cy: defaultCy } = getPaintCanvasCenter(paint, 0);
+          let drawYOff = 0;
+          if (escStage >= 3) {
+            const desiredTopPad = drawKind === 'inkColossus' ? 76 : 44;
+            if (cr.height > 80) {
+              const targetDrawCy = Math.min(defaultCy - 56, cr.y + desiredTopPad);
+              drawYOff = Math.min(-48, Math.round(targetDrawCy - defaultCy));
+            } else {
+              drawYOff = -48;
             }
-          } else if (needPaletteSwitch) {
-            const swatch = findPaintSwatchForColor(world, desiredDrawColor);
-            if (swatch) {
+          }
+          cursor.pendingDrawYOffset = drawYOff;
+          const { cx, cy } = getPaintCanvasCenter(paint, drawYOff);
+
+          // Target canvas zone where the cursor intends to draw -> scan for existing scribbles
+          const padX = drawKind === 'inkColossus' ? 88 : 74;
+          const padY = drawKind === 'inkColossus' ? 84 : 72;
+          const tLeft = Math.max(cr.x, cx - padX);
+          const tTop = Math.max(cr.y, cy - padY);
+          const tRight = Math.min(cr.x + cr.width, cx + padX);
+          const tBottom = Math.min(cr.y + cr.height, cy + padY);
+          const drawTargetRect = {
+            x: tLeft,
+            y: tTop,
+            width: Math.max(0, tRight - tLeft),
+            height: Math.max(0, tBottom - tTop),
+          };
+          const scribbleSpot =
+            drawTargetRect.width > 8 && drawTargetRect.height > 8
+              ? findNextPaintInkClusterInWorldRect(world.paint, drawTargetRect)
+              : null;
+
+          if (scribbleSpot) {
+            cursor.cleaningTargetArea = true;
+            cursor.drawBrushSelected = false;
+            setCursorActiveTask(cursor, {
+              kind: 'draw_creature',
+              step: 'erase_scribbles',
+              drawKind,
+              targetAppId: 'paint',
+            });
+
+            if (world.paint.tool !== 'eraser') {
+              const eraserBtn = world.paint.layout.toolButtons.find((b) => b.id === 'eraser');
+              const ex = eraserBtn ? eraserBtn.rect.x + eraserBtn.rect.width * 0.5 : paint.currentRect.x + 24;
+              const ey = eraserBtn
+                ? eraserBtn.rect.y + eraserBtn.rect.height * 0.5
+                : paint.currentRect.y + WINDOW_TITLEBAR_HEIGHT + 68;
               cursor.visual = 'pointer';
               cursor.grabReachProgress = 0;
-              const swCx = swatch.rect.x + swatch.rect.width * 0.5;
-              const swCy = swatch.rect.y + swatch.rect.height * 0.5;
-              const swDist = steerCursorToward(cursor, swCx, swCy, world, clampedDt, 980, 4600);
-              if (swDist < 16 || cursor.modeTimer > 1.8) {
-                world.paint.color = swatch.color;
-                syncPickerFromColor(world.paint);
+              const eDist = steerCursorToward(cursor, ex, ey, world, clampedDt, 1080, 5200);
+              if (eDist < 16 || cursor.modeTimer > 1.5) {
+                world.paint.tool = 'eraser';
                 cursor.modeTimer = 0;
-                addClickRipple(cursor, swCx, swCy, swatch.color);
+                addClickRipple(cursor, ex, ey, paint.accent);
               }
             } else {
-              world.paint.color = desiredDrawColor;
-              syncPickerFromColor(world.paint);
-            }
-          } else {
-            cursor.visual = 'pen';
-            cursor.grabReachProgress = 0;
-            const cr = world.paint.layout.canvasRect;
-            const { cy: defaultCy } = getPaintCanvasCenter(paint, 0);
-            let drawYOff = 0;
-            if (escStage >= 3) {
-              const desiredTopPad = drawKind === 'inkColossus' ? 76 : 44;
-              if (cr.height > 80) {
-                const targetDrawCy = Math.min(defaultCy - 56, cr.y + desiredTopPad);
-                drawYOff = Math.min(-48, Math.round(targetDrawCy - defaultCy));
-              } else {
-                drawYOff = -48;
-              }
-            }
-            cursor.pendingDrawYOffset = drawYOff;
-            const { cx, cy } = getPaintCanvasCenter(paint, drawYOff);
-            const dist = steerCursorToward(cursor, cx, cy, world, clampedDt, 900, 4000);
-            if (dist < 22) {
-              const creature = createSketchCreatureInPaint(paint, drawKind);
-              creature.color = world.paint.color;
-              // Apply stage vertical offset cleanly when Stage 3+ draws higher inside maximized Paint
-              if (Math.abs(drawYOff) > 1) {
-                for (let pi = 0; pi < creature.points.length; pi++) {
-                  creature.points[pi].y += drawYOff;
-                  creature.points[pi].prevY = creature.points[pi].y;
-                  creature.localOffsets[pi].dy += drawYOff;
+              cursor.visual = 'pen';
+              cursor.grabReachProgress = 0;
+              const scrubDist = steerCursorToward(
+                cursor,
+                scribbleSpot.wx,
+                scribbleSpot.wy,
+                world,
+                clampedDt,
+                1180,
+                5600
+              );
+              // Scrub canvas pixels as eraser approaches/passes over scribbles
+              if (scrubDist < 42 || cursor.modeTimer > 0.45) {
+                const eraseRad = Math.max(20, world.paint.eraserSize);
+                erasePaintCanvasPixelsAt(world.paint, scribbleSpot.cx, scribbleSpot.cy, eraseRad);
+                if (cr.width > 0 && cr.height > 0 && pointInRect(cursor.x, cursor.y, cr)) {
+                  const curCx = ((cursor.x - cr.x) / cr.width) * world.paint.canvasWidth;
+                  const curCy = ((cursor.y - cr.y) / cr.height) * world.paint.canvasHeight;
+                  erasePaintCanvasPixelsAt(world.paint, curCx, curCy, eraseRad);
                 }
               }
-              clampCreatureToPaintBounds(creature, world);
-              creatures.push(creature);
-              cursor.activeCreatureId = creature.id;
-              cursor.drawSequenceCount = (cursor.drawSequenceCount ?? 0) + 1;
-              cursor.preferredDrawKind = drawKind === 'blackSwordsman' ? 'inkColossus' : 'blackSwordsman';
-              cursor.postTrapResumeDraw = false;
-              cursor.drawBrushSelected = false;
-              cursor.mode = 'drawing';
-              cursor.modeTimer = 0;
-              events.startedDrawing = true;
-            } else if (cursor.modeTimer > 2.8) {
-              cursor.postTrapResumeDraw = false;
-              cursor.drawBrushSelected = false;
-              cursor.mode = 'stalk';
+            }
+          } else {
+            cursor.cleaningTargetArea = false;
+            const needBrushClick = world.paint.tool !== 'brush';
+            const needPaletteSwitch =
+              world.paint.color.toUpperCase() !== desiredDrawColor.toUpperCase() &&
+              world.paint.layout.swatchRects.length > 0;
+
+            if (needBrushClick) {
+              setCursorActiveTask(cursor, {
+                kind: 'draw_creature',
+                step: 'select_brush',
+                drawKind,
+                targetAppId: 'paint',
+              });
+              const brushBtn = world.paint.layout.toolButtons.find((b) => b.id === 'brush');
+              const bx = brushBtn ? brushBtn.rect.x + brushBtn.rect.width * 0.5 : paint.currentRect.x + 24;
+              const by = brushBtn
+                ? brushBtn.rect.y + brushBtn.rect.height * 0.5
+                : paint.currentRect.y + WINDOW_TITLEBAR_HEIGHT + 48;
               cursor.visual = 'pointer';
-              cursor.decisionCooldown = 0.5;
+              cursor.grabReachProgress = 0;
+              const bDist = steerCursorToward(cursor, bx, by, world, clampedDt, 1080, 5200);
+              if (bDist < 16 || cursor.modeTimer > 1.8) {
+                world.paint.tool = 'brush';
+                cursor.drawBrushSelected = true;
+                cursor.modeTimer = 0;
+                addClickRipple(cursor, bx, by, paint.accent);
+              }
+            } else if (needPaletteSwitch) {
+              cursor.drawBrushSelected = true;
+              setCursorActiveTask(cursor, {
+                kind: 'draw_creature',
+                step: 'select_color',
+                drawKind,
+                targetAppId: 'paint',
+              });
+              const swatch = findPaintSwatchForColor(world, desiredDrawColor);
+              if (swatch) {
+                cursor.visual = 'pointer';
+                cursor.grabReachProgress = 0;
+                const swCx = swatch.rect.x + swatch.rect.width * 0.5;
+                const swCy = swatch.rect.y + swatch.rect.height * 0.5;
+                const swDist = steerCursorToward(cursor, swCx, swCy, world, clampedDt, 980, 4600);
+                if (swDist < 16 || cursor.modeTimer > 1.8) {
+                  world.paint.color = swatch.color;
+                  syncPickerFromColor(world.paint);
+                  cursor.modeTimer = 0;
+                  addClickRipple(cursor, swCx, swCy, swatch.color);
+                }
+              } else {
+                world.paint.color = desiredDrawColor;
+                syncPickerFromColor(world.paint);
+              }
+            } else {
+              cursor.drawBrushSelected = true;
+              setCursorActiveTask(cursor, {
+                kind: 'draw_creature',
+                step: 'move_to_canvas',
+                drawKind,
+                targetAppId: 'paint',
+              });
+              cursor.visual = 'pen';
+              cursor.grabReachProgress = 0;
+              const dist = steerCursorToward(cursor, cx, cy, world, clampedDt, 900, 4000);
+              if (dist < 22) {
+                const creature = createSketchCreatureInPaint(paint, drawKind);
+                creature.color = world.paint.color;
+                // Apply stage vertical offset cleanly when Stage 3+ draws higher inside maximized Paint
+                if (Math.abs(drawYOff) > 1) {
+                  for (let pi = 0; pi < creature.points.length; pi++) {
+                    creature.points[pi].y += drawYOff;
+                    creature.points[pi].prevY = creature.points[pi].y;
+                    creature.localOffsets[pi].dy += drawYOff;
+                  }
+                }
+                clampCreatureToPaintBounds(creature, world);
+                creatures.push(creature);
+                cursor.activeCreatureId = creature.id;
+                cursor.drawSequenceCount = (cursor.drawSequenceCount ?? 0) + 1;
+                cursor.preferredDrawKind = drawKind === 'blackSwordsman' ? 'inkColossus' : 'blackSwordsman';
+                cursor.postTrapResumeDraw = false;
+                cursor.drawBrushSelected = true;
+                cursor.cleaningTargetArea = false;
+                setCursorActiveTask(cursor, {
+                  kind: 'draw_creature',
+                  step: 'drawing',
+                  drawKind,
+                  targetAppId: 'paint',
+                });
+                cursor.mode = 'drawing';
+                cursor.modeTimer = 0;
+                events.startedDrawing = true;
+              } else if (cursor.modeTimer > 2.8) {
+                cursor.postTrapResumeDraw = false;
+                cursor.drawBrushSelected = false;
+                cursor.cleaningTargetArea = false;
+                clearCursorActiveTask(cursor);
+                cursor.mode = 'stalk';
+                cursor.visual = 'pointer';
+                cursor.decisionCooldown = 0.5;
+              }
             }
           }
         }
@@ -4599,7 +5117,9 @@ export function stepCursorAndCreatures(
     } else {
       cursor.postTrapResumeDraw = false;
       cursor.drawBrushSelected = false;
+      cursor.cleaningTargetArea = false;
       cursor.paintEdgeDragging = false;
+      clearCursorActiveTask(cursor);
       cursor.mode = 'stalk';
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
@@ -4608,10 +5128,13 @@ export function stepCursorAndCreatures(
   } else if (cursor.mode === 'drawing') {
     cursor.visual = 'pen';
     cursor.grabReachProgress = 0;
+    cursor.drawBrushSelected = true;
     const paint = world.apps.find((a) => a.id === 'paint')!;
     const creature = creatures.find((c) => c.id === cursor.activeCreatureId && c.status === 'drawing');
 
     if (!creature) {
+      cursor.drawBrushSelected = false;
+      clearCursorActiveTask(cursor);
       cursor.mode = 'stalk';
       cursor.visual = 'pointer';
       cursor.decisionCooldown = 0.6;
@@ -4641,6 +5164,8 @@ export function stepCursorAndCreatures(
         events.impactY = core.y;
         addClickRipple(cursor, cursor.x, cursor.y, '#FB923C');
 
+        cursor.drawBrushSelected = false;
+        clearCursorActiveTask(cursor);
         cursor.mode = 'stalk';
         cursor.visual = 'pointer';
         cursor.activeCreatureId = null;
@@ -4658,6 +5183,8 @@ export function stepCursorAndCreatures(
           events.impactX = core.x;
           events.impactY = core.y;
 
+          cursor.drawBrushSelected = false;
+          clearCursorActiveTask(cursor);
           cursor.mode = 'stalk';
           cursor.visual = 'pointer';
           cursor.activeCreatureId = null;
@@ -4687,6 +5214,8 @@ export function stepCursorAndCreatures(
               events.impactY = core.y;
               addClickRipple(cursor, penTarget.x, penTarget.y, creature.color);
 
+              cursor.drawBrushSelected = false;
+              clearCursorActiveTask(cursor);
               cursor.mode = 'stalk';
               cursor.visual = 'pointer';
               cursor.activeCreatureId = null;
@@ -4950,12 +5479,26 @@ export function stepCursorAndCreatures(
 
       if (box.drawProgress >= 1) {
         box.isDrawing = false;
+        const rawLeft = Math.min(box.startX, box.endX);
+        const rawTop = Math.min(box.startY, box.endY);
+        const rawRight = Math.max(box.startX, box.endX);
+        const rawBottom = Math.max(box.startY, box.endY);
+        const finalBounds = getPaintDrawingWindowBounds(world);
+        if (finalBounds) {
+          box.startX = clamp(rawLeft, finalBounds.x, finalBounds.x + finalBounds.width - 4);
+          box.startY = clamp(rawTop, finalBounds.y, finalBounds.y + finalBounds.height - 4);
+          box.endX = clamp(rawRight, box.startX + 4, finalBounds.x + finalBounds.width);
+          box.endY = clamp(rawBottom, box.startY + 4, finalBounds.y + finalBounds.height);
+        }
         box.rect = {
           x: Math.min(box.startX, box.endX),
           y: Math.min(box.startY, box.endY),
           width: Math.abs(box.endX - box.startX),
           height: Math.abs(box.endY - box.startY),
         };
+        if (target) {
+          nudgeStickmanInsideBoxRect(box, target);
+        }
         box.wallThickness = 3.5;
         box.hitCooldown = 0.22;
         cursor.paintTrapTotalCount = (cursor.paintTrapTotalCount ?? 0) + 1;
@@ -5241,6 +5784,8 @@ export function stepCursorAndCreatures(
       }
     }
   }
+
+  syncCursorPencilLock(world, cursor, cursorEnabled);
 
   // Record smooth cursor trail when active
   if (cursorEnabled) {
@@ -5800,6 +6345,8 @@ export function stepCursorAndCreatures(
         world.recycleBin.trappedCharacterId !== null ||
         cursor.mode === 'binGrabApproach' ||
         cursor.mode === 'binGrabCarry' ||
+        isCursorInKidnapLockoutSequence(cursor) ||
+        cursor.mode === 'clearBinBlocker' ||
         cursor.mode === 'binRightClick' ||
         cursor.mode === 'binMenuNavigate';
 

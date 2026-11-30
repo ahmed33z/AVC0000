@@ -1066,6 +1066,7 @@ export interface PaintStudioState {
   hoverWorldPos: { x: number; y: number } | null;
   hoverUiTarget: string | null;
   pendingFreshReset: boolean;
+  cursorPencilLocked?: boolean;
   layout: PaintLayoutRects;
 }
 
@@ -1247,6 +1248,7 @@ export type CursorActionMode =
   | 'binCurveLift'
   | 'binSteadyTransit'
   | 'binTossDrop'
+  | 'clearBinBlocker'
   | 'binRightClick'
   | 'binMenuNavigate'
   | 'distractedChase'
@@ -1377,6 +1379,31 @@ export interface CursorEnemyState {
   } | null;
   kidnapLiftProgress?: number;
   kidnapTossTimer?: number;
+  spinStartAngle?: number;
+  spinStartRadius?: number;
+  cleaningTargetArea?: boolean;
+  activeTask?: CursorTaskEntry | null;
+  taskQueue?: CursorTaskEntry[];
+}
+
+export type CursorTaskKind =
+  | 'draw_creature'
+  | 'paint_trap'
+  | 'bin_kidnap'
+  | 'bin_recycle'
+  | 'window_smash'
+  | 'open_start_trap'
+  | 'open_window';
+
+export interface CursorTaskEntry {
+  kind: CursorTaskKind;
+  step: string;
+  targetStickmanId?: StickmanId | null;
+  targetAppId?: AppId | null;
+  drawKind?: DrawnCreatureKind;
+  trapWantReinforced?: boolean;
+  trapCorner?: TrapBoxHandle | null;
+  activeTrapBoxId?: number | null;
 }
 
 export type DrawnCreatureKind = 'blackSwordsman' | 'inkHound' | 'inkColossus';

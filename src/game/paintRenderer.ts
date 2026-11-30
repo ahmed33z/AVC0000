@@ -684,7 +684,7 @@ export function renderPaintStudioBody(
     ctx.stroke();
 
     if (active && !isGrabHovered) {
-      ctx.fillStyle = '#EA580C';
+      ctx.fillStyle = paint.cursorPencilLocked && tb.id === 'brush' ? '#DC2626' : '#EA580C';
       roundedRect(ctx, tb.rect.x + 1, tb.rect.y + 3, 2.2, Math.max(4, tb.rect.height - 6), 1.1);
       ctx.fill();
     }
@@ -744,8 +744,8 @@ export function renderPaintStudioBody(
 
     drawShapePreviewOverlay(ctx, paint);
 
-    ctx.strokeStyle = '#94A3B8';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = paint.cursorPencilLocked ? '#F97316' : '#94A3B8';
+    ctx.lineWidth = paint.cursorPencilLocked ? 1.8 : 1;
     ctx.strokeRect(cr.x, cr.y, cr.width, cr.height);
 
     drawDynamicToolCursor(ctx, paint);

@@ -1,4 +1,4 @@
-import { TASKBAR_HEIGHT, WINDOW_TITLEBAR_HEIGHT } from './desktopState';
+import { pointInRect, TASKBAR_HEIGHT, WINDOW_TITLEBAR_HEIGHT } from './desktopState';
 import { computePaintLayout } from './paintEngine';
 import {
   CursorEnemyState,
@@ -6,6 +6,7 @@ import {
   Rect,
   Stickman,
   StickmanId,
+  TaskbarApp,
   TrapBoxHandle,
 } from './types';
 
@@ -124,6 +125,73 @@ export function isStickmanProtectedByHiddenPaintTrap(
     }
   }
   return false;
+}
+
+/**
+ * Requirement 5: Strictly forbid Cursor from grabbing, dragging, or throwing any player
+ * who is trapped/enclosed inside a Paint trap box, Selection Box cage, Recycle Bin,
+ * or hidden/minimized/closed window state. Only completely free players can be kidnapped.
+ */
+export function isStickmanFreeForKidnap(world: DesktopWorld, stickman: Stickman): boolean {
+  if (stickman.eliminated || stickman.trappedInBin) {
+    return false;
+  }
+  if (isStickmanTrappedInPaint(world, stickman.id)) {
+    return false;
+  }
+  if (isStickmanProtectedByHiddenPaintTrap(world, stickman.id)) {
+    return false;
+  }
+  const pelvis = stickman.points.pelvis;
+  if (
+    (world.paintTrapBoxes ?? []).some(
+      (b) => b.active && pointInRect(pelvis.x, pelvis.y, b.rect, 2)
+    )
+  ) {
+    return false;
+  }
+  if (
+    (world.selectionCages ?? []).some(
+      (c) =>
+        c.active &&
+        (c.targetStickmanId === stickman.id || pointInRect(pelvis.x, pelvis.y, c.rect, 4))
+    )
+  ) {
+    return false;
+  }
+  if (stickman.insideWindowId != null) {
+    const winApp = world.apps.find((a) => a.id === stickman.insideWindowId);
+    if (!winApp || winApp.status !== 'open' || winApp.animProgress <= 0.6) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Requirement 6: Finds the topmost open/opening window currently covering or blocking
+ * the Recycle Bin so the cursor can move/push it out of the way before right-clicking.
+ */
+export function findRecycleBinBlockerWindow(world: DesktopWorld): TaskbarApp | null {
+  const binRect = world.recycleBin.rect;
+  for (let i = world.windowOrder.length - 1; i >= 0; i--) {
+    const appId = world.windowOrder[i];
+    const app = world.apps.find((a) => a.id === appId);
+    if (!app) continue;
+    if ((app.status !== 'open' && app.status !== 'opening') || app.animProgress <= 0.35) {
+      continue;
+    }
+    const r = app.currentRect;
+    const overlaps =
+      r.x < binRect.x + binRect.width + 6 &&
+      r.x + r.width > binRect.x - 6 &&
+      r.y < binRect.y + binRect.height + 6 &&
+      r.y + r.height > binRect.y - 6;
+    if (overlaps) {
+      return app;
+    }
+  }
+  return null;
 }
 
 export function getTrapBoxHandleCoords(
@@ -249,21 +317,22 @@ export function buildCurvedLiftPlan(
   const binDropY = Math.max(36, binRect.y - 10);
 
   const dxToBin = binDropX - startX;
-  const arcTopY = clamp(Math.min(startY - 145, binDropY + 18), 52, Math.max(68, floorY - 170));
-  const endX = clamp(
-    startX + dxToBin * 0.36,
-    48,
-    Math.max(48, worldWidth - 48)
-  );
-  const endY = clamp(arcTopY + (binDropY - arcTopY) * 0.16, 48, floorY - 130);
+  const stepHoriz = clamp(dxToBin * 0.22, -145, 145);
+  const endX = clamp(startX + stepHoriz, 48, Math.max(48, worldWidth - 48));
 
-  // Control point 1 rises nearly vertically with a gentle lean toward the bin (smooth takeoff)
-  const ctrl1X = clamp(startX + dxToBin * 0.06, 24, worldWidth - 24);
-  const ctrl1Y = clamp(lerp(startY, arcTopY, 0.72), 42, floorY - 60);
+  // Small clearance lift: only rise just enough (~78px) to clear the standing surface,
+  // then curve smoothly directly toward the Recycle Bin (no high climb or 90-degree corner).
+  const liftH = clamp(78, 56, Math.max(56, startY - 48));
+  const rawEndY = clamp(startY - liftH, 48, Math.max(52, floorY - 58));
+  const endY = binDropY > startY - 40 ? clamp(lerp(rawEndY, binDropY, 0.25), 48, floorY - 52) : rawEndY;
 
-  // Control point 2 rounds smoothly across the apex toward end (eliminating any 90-degree corner)
-  const ctrl2X = clamp(lerp(startX, endX, 0.45), 24, worldWidth - 24);
-  const ctrl2Y = clamp(arcTopY - 18, 36, floorY - 130);
+  // Bezier handles shaped so tangent turns smoothly from steep initial lift toward bin direction
+  // with |P1-P0| slightly longer than |P3-P2| for crisp initial lift & gentle top slowdown.
+  const ctrl1X = clamp(lerp(startX, endX, 0.22), 24, Math.max(24, worldWidth - 24));
+  const ctrl1Y = clamp(lerp(startY, endY, 0.85), 42, floorY - 44);
+
+  const ctrl2X = clamp(lerp(startX, endX, 0.72), 24, Math.max(24, worldWidth - 24));
+  const ctrl2Y = clamp(lerp(startY, endY, 0.96), 40, floorY - 44);
 
   return {
     startX,
@@ -281,14 +350,14 @@ export function buildCurvedLiftPlan(
 
 /**
  * Time-to-arc parameter mapping for Step 5:
- * Starts the lift fast (high initial slope ~1.72), then briefly slows down near the top of the arc
- * (low slope ~0.28 near t = 0.85..1.0) before transitioning into normal-speed transit (Step 6).
+ * Starts the lift fast (high initial slope ~1.75), then briefly slows down near the top of the arc
+ * (low slope ~0.26 near t = 0.88..1.0) before transitioning into normal-speed transit (Step 6).
  */
 export function curvedLiftTimeToParam(t: number): number {
   const clamped = clamp(t, 0, 1);
-  // u(t) = t + 0.23 * sin(pi * t): derivative u'(t) = 1 + 0.23 * pi * cos(pi * t)
-  // u'(0) ≈ 1.723 (fast lift takeoff) -> u'(0.5) = 1.0 -> u'(0.9..1.0) ≈ 0.278..0.313 (brief top slowdown)
-  return clamp(clamped + 0.23 * Math.sin(Math.PI * clamped), 0, 1);
+  // u(t) = t + 0.24 * sin(pi * t): derivative u'(t) = 1 + 0.24 * pi * cos(pi * t)
+  // u'(0) ≈ 1.754 (fast lift takeoff) -> u'(0.5) = 1.0 -> u'(0.9..1.0) ≈ 0.246..0.283 (brief top slowdown)
+  return clamp(clamped + 0.24 * Math.sin(Math.PI * clamped), 0, 1);
 }
 
 export function evaluateCurvedLiftPosition(
