@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud, TouchActionKey } from './components/GameHud';
 import { SettingsModal } from './components/SettingsModal';
-import { PlayableCharacterId, TitleOverlay } from './components/TitleOverlay';
+import {
+  MatchLaunchConfig,
+  PlayableCharacterId,
+  TitleOverlay,
+} from './components/TitleOverlay';
 import { soundEngine } from './game/audio';
 import { CHARACTER_ORDER } from './game/characterState';
 import { triggerContextMenuOption } from './game/cursorAi';
+import { applyRemoteActorPoseSync, extractActorPoseSync } from './game/remoteSync';
+import { roomClient } from './net/roomClient';
 import {
   beginBrowserScrollbarPress,
   beginBrowserSearchPress,
@@ -73,14 +79,16 @@ import {
   shouldAllowAttackButtonSwordThrow,
 } from './game/settings';
 import {
+  configureRoomStageActors,
   createSimulationState,
   getActiveStickmanActor,
+  getAllSimulationStickmen,
   resetSimulationState,
   resizeSimulationActors,
   SimulationState,
   stepSimulationFrame,
 } from './game/simulationEngine';
-import { GamePhase, HudSnapshot } from './game/types';
+import { GamePhase, HudSnapshot, StageCharacterId } from './game/types';
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -108,6 +116,13 @@ export default function App() {
 
   const [activeCharacter, setActiveCharacter] = useState<PlayableCharacterId>('orange');
   const activeCharacterRef = useRef<PlayableCharacterId>('orange');
+  const [availableCharacters, setAvailableCharacters] = useState<StageCharacterId[]>([
+    'orange',
+    'red',
+    'blue',
+  ]);
+  const availableCharactersRef = useRef<StageCharacterId[]>(['orange', 'red', 'blue']);
+  const isMultiplayerRoomRef = useRef<boolean>(false);
 
   const [gameSettings, setGameSettings] = useState<GameSettings>(() => loadGameSettings());
   const gameSettingsRef = useRef<GameSettings>(gameSettings);
@@ -205,6 +220,12 @@ export default function App() {
     const rt = runtimeRef.current;
     if (!rt) return;
     resetSimulationState(rt.sim, rt.sim.world.width, rt.sim.world.height);
+    if (
+      availableCharactersRef.current.includes('yellow') ||
+      availableCharactersRef.current.includes('green')
+    ) {
+      configureRoomStageActors(rt.sim, availableCharactersRef.current);
+    }
     clearInputs();
     syncBodyState(phaseRef.current, 0);
   }, [clearInputs, syncBodyState]);
@@ -220,6 +241,31 @@ export default function App() {
     setHud((prev) => ({ ...prev, phase: 'playing' }));
     soundEngine.play('startToggle');
   }, [clearInputs, syncBodyState]);
+
+  const handleStartMatch = useCallback(
+    (config: MatchLaunchConfig) => {
+      const rt = runtimeRef.current;
+      const mergedChars = Array.from(
+        new Set<StageCharacterId>([
+          'orange',
+          'red',
+          'blue',
+          ...config.roomCharacters,
+          config.localCharacter,
+        ])
+      );
+      availableCharactersRef.current = mergedChars;
+      setAvailableCharacters(mergedChars);
+      isMultiplayerRoomRef.current = config.isMultiplayer;
+      if (rt) {
+        resetSimulationState(rt.sim, rt.sim.world.width, rt.sim.world.height);
+        configureRoomStageActors(rt.sim, mergedChars);
+      }
+      handleSelectCharacter(config.localCharacter);
+      startGame();
+    },
+    [handleSelectCharacter, startGame]
+  );
 
   const togglePause = useCallback(() => {
     if (phaseRef.current === 'title') return;
@@ -248,6 +294,10 @@ export default function App() {
   }, [resetDesktopWorld, syncBodyState]);
 
   const handleReturnTitle = useCallback(() => {
+    roomClient.leaveRoom();
+    isMultiplayerRoomRef.current = false;
+    availableCharactersRef.current = [...CHARACTER_ORDER];
+    setAvailableCharacters([...CHARACTER_ORDER]);
     resetDesktopWorld();
     phaseRef.current = 'title';
     syncBodyState('title', 0);
@@ -366,7 +416,7 @@ export default function App() {
           triggerContextMenuOption(
             world,
             clickedItem.id,
-            [rt.sim.player, rt.sim.redPlayer, rt.sim.partner],
+            getAllSimulationStickmen(rt.sim),
             rt.sim.cursor,
             rt.sim.creatures,
             activeActor,
@@ -596,10 +646,16 @@ export default function App() {
       }
 
       if (phaseRef.current === 'title') {
-        if ((e.code === 'Enter' || e.code === 'Space') && !e.repeat) {
-          e.preventDefault();
-          startGame();
-          rt.rawInput.keysHeld.add(e.code);
+        const target = e.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+          return;
+        }
+        if (e.code === 'Enter' && !e.repeat) {
+          const startBtn = document.querySelector<HTMLButtonElement>('button[data-start="true"]');
+          if (startBtn && !startBtn.disabled) {
+            e.preventDefault();
+            startBtn.click();
+          }
         }
         return;
       }
@@ -664,13 +720,14 @@ export default function App() {
         return;
       }
 
-      // Live in-game character control switching (Tab or 1 / 2 / 3)
-      if (!e.repeat && phaseRef.current === 'playing') {
+      // Live in-game character control switching (Tab or 1..5)
+      if (!e.repeat && phaseRef.current === 'playing' && !isMultiplayerRoomRef.current) {
+        const roster = availableCharactersRef.current;
         if (e.code === 'Tab') {
           e.preventDefault();
-          const idx = CHARACTER_ORDER.indexOf(activeCharacterRef.current);
-          for (let offset = 1; offset <= CHARACTER_ORDER.length; offset++) {
-            const candidate = CHARACTER_ORDER[(idx + offset) % CHARACTER_ORDER.length];
+          const idx = Math.max(0, roster.indexOf(activeCharacterRef.current));
+          for (let offset = 1; offset <= roster.length; offset++) {
+            const candidate = roster[(idx + offset) % roster.length];
             const candActor = getActiveStickmanActor(rt.sim, candidate);
             if (!candActor.eliminated) {
               handleSelectCharacter(candidate);
@@ -679,17 +736,15 @@ export default function App() {
           }
           return;
         }
-        if (e.code === 'Digit1' && !rt.sim.player.eliminated) {
-          handleSelectCharacter('orange');
-          return;
-        }
-        if (e.code === 'Digit2' && !rt.sim.redPlayer.eliminated) {
-          handleSelectCharacter('red');
-          return;
-        }
-        if (e.code === 'Digit3' && !rt.sim.partner.eliminated) {
-          handleSelectCharacter('blue');
-          return;
+        const digitCodes = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'];
+        const digitIdx = digitCodes.indexOf(e.code);
+        if (digitIdx !== -1 && digitIdx < roster.length) {
+          const candidate = roster[digitIdx];
+          const candActor = getActiveStickmanActor(rt.sim, candidate);
+          if (!candActor.eliminated) {
+            handleSelectCharacter(candidate);
+            return;
+          }
         }
       }
 
@@ -764,6 +819,17 @@ export default function App() {
 
     let rafId = 0;
     let lastTime = performance.now();
+    let lastNetSyncAt = 0;
+
+    const unsubActorSync = roomClient.onActorSync((remoteChar, remotePose) => {
+      const rt = runtimeRef.current;
+      if (!rt || phaseRef.current !== 'playing' || !isMultiplayerRoomRef.current) return;
+      if (remoteChar === activeCharacterRef.current) return;
+      const targetActor = getActiveStickmanActor(rt.sim, remoteChar);
+      if (targetActor && !targetActor.eliminated) {
+        applyRemoteActorPoseSync(targetActor, remotePose);
+      }
+    });
 
     const loop = (now: number) => {
       const rt = runtimeRef.current;
@@ -789,10 +855,18 @@ export default function App() {
         soundEngine.play(stepResult.sounds[i]);
       }
 
+      if (phaseRef.current === 'playing' && isMultiplayerRoomRef.current && now - lastNetSyncAt >= 50) {
+        lastNetSyncAt = now;
+        const localActor = getActiveStickmanActor(sim, activeCharacterRef.current);
+        roomClient.sendActorSync(extractActorPoseSync(localActor));
+      }
+
       let resolvedActiveChar = activeCharacterRef.current;
       const currentActor = getActiveStickmanActor(sim, resolvedActiveChar);
       if (currentActor.eliminated) {
-        const fallback = CHARACTER_ORDER.find((id) => !getActiveStickmanActor(sim, id).eliminated);
+        const fallback = availableCharactersRef.current.find(
+          (id) => !getActiveStickmanActor(sim, id).eliminated
+        );
         if (fallback) {
           resolvedActiveChar = fallback;
           handleSelectCharacter(fallback);
@@ -820,28 +894,32 @@ export default function App() {
 
         renderDesktopBackground(ctx, sim.world.width, sim.world.height, sim.elapsed);
         renderRecycleBin(ctx, sim.world, sim.elapsed, () => {
-          if (sim.partner.trappedInBin && !sim.partner.eliminated) {
-            renderStickman(ctx, sim.partner, sim.elapsed, sim.world);
-          }
-          if (sim.redPlayer.trappedInBin && !sim.redPlayer.eliminated) {
-            renderStickman(ctx, sim.redPlayer, sim.elapsed, sim.world);
-          }
-          if (sim.player.trappedInBin && !sim.player.eliminated) {
-            renderStickman(ctx, sim.player, sim.elapsed, sim.world);
+          for (const st of [
+            sim.greenPlayer,
+            sim.yellowPlayer,
+            sim.partner,
+            sim.redPlayer,
+            sim.player,
+          ]) {
+            if (st && st.trappedInBin && !st.eliminated) {
+              renderStickman(ctx, st, sim.elapsed, sim.world);
+            }
           }
         });
         renderDownloadedFile(ctx, sim.world, sim.elapsed);
         renderWindowsLayered(ctx, sim.world, focusActor, (appId) => {
           renderInkPuddlesAndFootprints(ctx, sim.world, 'inner', appId);
           renderWarningBanner(ctx, sim.world, (w) => w.insideWindowId === appId, 'broken', focusActor);
-          if (sim.partner.insideWindowId === appId && !sim.partner.eliminated) {
-            renderStickman(ctx, sim.partner, sim.elapsed, sim.world);
-          }
-          if (sim.redPlayer.insideWindowId === appId && !sim.redPlayer.eliminated) {
-            renderStickman(ctx, sim.redPlayer, sim.elapsed, sim.world);
-          }
-          if (sim.player.insideWindowId === appId && !sim.player.eliminated) {
-            renderStickman(ctx, sim.player, sim.elapsed, sim.world);
+          for (const st of [
+            sim.greenPlayer,
+            sim.yellowPlayer,
+            sim.partner,
+            sim.redPlayer,
+            sim.player,
+          ]) {
+            if (st && st.insideWindowId === appId && !st.eliminated) {
+              renderStickman(ctx, st, sim.elapsed, sim.world);
+            }
           }
           renderDrawnCreatures(ctx, sim.creatures, (c) => c.insideWindowId === appId);
           renderFallingInkDrips(ctx, sim.world, (d) => d.insideWindowId === appId);
@@ -864,14 +942,16 @@ export default function App() {
         renderStartMenu(ctx, sim.world, focusActor);
         renderTaskbar(ctx, sim.world, focusActor);
         renderInkPuddlesAndFootprints(ctx, sim.world, 'desktop');
-        if (!sim.partner.insideWindowId && !sim.partner.trappedInBin && !sim.partner.eliminated) {
-          renderStickman(ctx, sim.partner, sim.elapsed, sim.world);
-        }
-        if (!sim.redPlayer.insideWindowId && !sim.redPlayer.trappedInBin && !sim.redPlayer.eliminated) {
-          renderStickman(ctx, sim.redPlayer, sim.elapsed, sim.world);
-        }
-        if (!sim.player.insideWindowId && !sim.player.trappedInBin && !sim.player.eliminated) {
-          renderStickman(ctx, sim.player, sim.elapsed, sim.world);
+        for (const st of [
+          sim.greenPlayer,
+          sim.yellowPlayer,
+          sim.partner,
+          sim.redPlayer,
+          sim.player,
+        ]) {
+          if (st && !st.insideWindowId && !st.trappedInBin && !st.eliminated) {
+            renderStickman(ctx, st, sim.elapsed, sim.world);
+          }
         }
         renderWarningBanner(ctx, sim.world, (w) => !w.insideWindowId, 'intact', focusActor);
         renderPaintTrapBoxes(ctx, sim.world, sim.elapsed, (b) => !b.insideWindowId);
@@ -908,6 +988,7 @@ export default function App() {
     rafId = requestAnimationFrame(loop);
 
     return () => {
+      unsubActorSync();
       cancelAnimationFrame(rafId);
       ro.disconnect();
       window.removeEventListener('keydown', onKeyDown);
@@ -948,7 +1029,7 @@ export default function App() {
           onSelectCharacter={handleSelectCharacter}
           onToggleTouchControls={setShowTouchControls}
           onOpenSettings={handleOpenSettings}
-          onStart={startGame}
+          onStartMatch={handleStartMatch}
         />
       )}
 
@@ -957,6 +1038,7 @@ export default function App() {
         muted={muted}
         showTouchControls={showTouchControls}
         activeCharacter={activeCharacter}
+        availableCharacters={availableCharacters}
         layoutEditorSignal={layoutEditorSignal}
         layoutResetSignal={layoutResetSignal}
         onLayoutEditorActiveChange={setIsCustomizingTouchLayout}

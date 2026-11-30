@@ -47,11 +47,13 @@ export type StickPointKey =
   | 'rFoot';
 
 export type CharacterId = 'orange' | 'red' | 'blue';
+export type StageCharacterId = 'red' | 'green' | 'orange' | 'blue' | 'yellow';
+export type StickmanId = 'player' | 'red' | 'partner' | 'yellow' | 'green';
 
 export type CharacterHeadStyle = 'hollow' | 'solid';
 
 export interface CharacterVisualProfile {
-  id: CharacterId;
+  id: CharacterId | StageCharacterId;
   label: string;
   color: string;
   accentColor: string;
@@ -241,8 +243,8 @@ export interface WarningPickupReachState {
 }
 
 export interface Stickman {
-  id: 'player' | 'red' | 'partner';
-  characterId?: CharacterId;
+  id: StickmanId;
+  characterId?: CharacterId | StageCharacterId;
   visualProfile?: CharacterVisualProfile;
   actionState?: CharacterActionState;
   color: string;
@@ -516,7 +518,7 @@ export interface ContextMenuState {
   lastTriggeredId: ContextMenuOptionId | null;
   lastTriggeredFlash: number;
   pendingOptionId?: ContextMenuOptionId | null;
-  pendingTriggerStickmanId?: 'player' | 'red' | 'partner' | null;
+  pendingTriggerStickmanId?: StickmanId | null;
   pendingPressTimer?: number;
   pendingPressDuration?: number;
 }
@@ -524,7 +526,7 @@ export interface ContextMenuState {
 export interface SelectionCageState {
   active: boolean;
   isDragging: boolean;
-  targetStickmanId: 'player' | 'red' | 'partner';
+  targetStickmanId: StickmanId;
   rect: Rect;
   startX: number;
   startY: number;
@@ -571,7 +573,7 @@ export interface PaintTrapBoxState {
   targetWallThickness: number;
   upgradeProgress: number;
   color: string;
-  targetStickmanId: 'player' | 'red' | 'partner';
+  targetStickmanId: StickmanId;
   rect: Rect;
   startX: number;
   startY: number;
@@ -594,12 +596,22 @@ export interface PaintTrapBoxState {
     left: PaintTrapWallState;
   };
   tightened?: boolean;
-  tightenCorner?: 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight' | null;
+  tightenCorner?: TrapBoxHandle | null;
   tightenProgress?: number;
   cornerHandlesVisible?: boolean;
   tightenStartRect?: Rect;
   tightenTargetRect?: Rect;
 }
+
+export type TrapBoxHandle =
+  | 'topLeft'
+  | 'topRight'
+  | 'bottomLeft'
+  | 'bottomRight'
+  | 'top'
+  | 'right'
+  | 'bottom'
+  | 'left';
 
 export interface SavedPaintTrapSnapshot {
   id: number;
@@ -609,7 +621,7 @@ export interface SavedPaintTrapSnapshot {
   targetWallThickness: number;
   upgradeProgress: number;
   color: string;
-  targetStickmanId: 'player' | 'red' | 'partner';
+  targetStickmanId: StickmanId;
   relX: number;
   relY: number;
   width: number;
@@ -799,7 +811,7 @@ export type SecretBrushStatus =
 
 export interface SecretBrushState {
   status: SecretBrushStatus;
-  carrierId: 'player' | 'red' | 'partner' | null;
+  carrierId: StickmanId | null;
   x: number;
   y: number;
   vx: number;
@@ -846,7 +858,7 @@ export interface WarningBannerPiece {
 export interface WarningBannerState {
   id: number;
   status: WarningBannerStatus;
-  carrierId: 'player' | 'red' | 'partner' | null;
+  carrierId: StickmanId | null;
   carriedPart: 'banner' | 'triangle';
   triangleDetached: boolean;
   x: number;
@@ -944,8 +956,8 @@ export interface NotepadLetterEntity {
   sentenceIndex: number;
   charIndex: number;
   status: NotepadLetterStatus;
-  carrierId: 'player' | 'red' | 'partner' | null;
-  lastThrowerId: 'player' | 'red' | 'partner' | null;
+  carrierId: StickmanId | null;
+  lastThrowerId: StickmanId | null;
   x: number;
   y: number;
   vx: number;
@@ -1062,8 +1074,8 @@ export type PaintToolEntityStatus = 'docked' | 'carried' | 'thrown';
 export interface PaintToolEntity {
   id: PaintToolId;
   status: PaintToolEntityStatus;
-  carrierId: 'player' | 'red' | 'partner' | null;
-  lastThrowerId: 'player' | 'red' | 'partner' | null;
+  carrierId: StickmanId | null;
+  lastThrowerId: StickmanId | null;
   x: number;
   y: number;
   vx: number;
@@ -1092,7 +1104,7 @@ export interface WaterSprayDroplet {
   life: number;
   maxLife: number;
   color: string;
-  ownerId: 'player' | 'red' | 'partner';
+  ownerId: StickmanId;
   insideWindowId: AppId | null;
   originInsideTrapBoxId?: number | null;
 }
@@ -1231,6 +1243,10 @@ export type CursorActionMode =
   | 'grabCarry'
   | 'binGrabApproach'
   | 'binGrabCarry'
+  | 'binSpinWindup'
+  | 'binCurveLift'
+  | 'binSteadyTransit'
+  | 'binTossDrop'
   | 'binRightClick'
   | 'binMenuNavigate'
   | 'distractedChase'
@@ -1315,8 +1331,8 @@ export interface CursorEnemyState {
   ripples: CursorClickRipple[];
   droppedSwords: DroppedSword[];
   binCooldown?: number;
-  targetStickmanId?: 'player' | 'red' | 'partner' | null;
-  distractedTargetId?: 'player' | 'red' | 'partner' | null;
+  targetStickmanId?: StickmanId | null;
+  distractedTargetId?: StickmanId | null;
   distractedTimer?: number;
   menuHoverTimer?: number;
   interruptHitCount?: number;
@@ -1326,7 +1342,7 @@ export interface CursorEnemyState {
   paintTrapCooldown?: number;
   paintTrapTotalCount?: number;
   activeTrapBoxId?: number | null;
-  trapTargetStickmanId?: 'player' | 'red' | 'partner' | null;
+  trapTargetStickmanId?: StickmanId | null;
   trapWantReinforced?: boolean;
   trapEdgeSide?: -1 | 1;
   trapSlammedAtEdge?: boolean;
@@ -1338,9 +1354,29 @@ export interface CursorEnemyState {
   drawBrushSelected?: boolean;
   trapRectSelected?: boolean;
   paintEdgeDragging?: boolean;
-  trapGrabbedCorner?: 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight' | null;
+  trapGrabbedCorner?: TrapBoxHandle | null;
   trapLowerStartBrushSize?: number;
   trapLowerProgress?: number;
+  spinAngle?: number;
+  grabAttemptDefenseCount?: number;
+  grabAttemptTargetId?: StickmanId | null;
+  grabAttemptCooldown?: number;
+  grabAttemptDecayTimer?: number;
+  kidnapLockTargetId?: StickmanId | null;
+  kidnapLiftPlan?: {
+    startX: number;
+    startY: number;
+    ctrl1X: number;
+    ctrl1Y: number;
+    ctrl2X: number;
+    ctrl2Y: number;
+    endX: number;
+    endY: number;
+    binDropX: number;
+    binDropY: number;
+  } | null;
+  kidnapLiftProgress?: number;
+  kidnapTossTimer?: number;
 }
 
 export type DrawnCreatureKind = 'blackSwordsman' | 'inkHound' | 'inkColossus';

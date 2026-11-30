@@ -51,6 +51,7 @@ import {
   DrawnCreatureState,
   GamePhase,
   Particle,
+  StageCharacterId,
   Stickman,
 } from './types';
 
@@ -64,6 +65,8 @@ export interface SimulationState {
   player: Stickman;
   redPlayer: Stickman;
   partner: Stickman;
+  yellowPlayer: Stickman | null;
+  greenPlayer: Stickman | null;
   cursor: CursorEnemyState;
   creatures: DrawnCreatureState[];
   particles: Particle[];
@@ -108,6 +111,8 @@ export function createSimulationState(width: number, height: number): Simulation
     player: createStickman('player', Math.min(width * 0.28, 300), floorY),
     redPlayer: createStickman('red', Math.min(width * 0.38, 410), floorY),
     partner: createStickman('partner', Math.min(width * 0.62, 760), floorY),
+    yellowPlayer: null,
+    greenPlayer: null,
     cursor: createCursorEnemy(width, height),
     creatures: [],
     particles: createParticlePool(),
@@ -127,11 +132,33 @@ export function resetSimulationState(sim: SimulationState, width: number, height
   sim.player = createStickman('player', Math.min(width * 0.28, 300), floorY);
   sim.redPlayer = createStickman('red', Math.min(width * 0.38, 410), floorY);
   sim.partner = createStickman('partner', Math.min(width * 0.62, 760), floorY);
+  sim.yellowPlayer = null;
+  sim.greenPlayer = null;
   sim.cursor = createCursorEnemy(width, height);
   sim.creatures = [];
   sim.hitstop = 0;
   sim.trauma = 0;
   sim.accumulator = 0;
+}
+
+export function configureRoomStageActors(
+  sim: SimulationState,
+  selectedCharacters: StageCharacterId[]
+): void {
+  const floorY = sim.world.height - TASKBAR_HEIGHT;
+  sim.yellowPlayer = selectedCharacters.includes('yellow')
+    ? createStickman('yellow', Math.min(sim.world.width * 0.72, 900), floorY)
+    : null;
+  sim.greenPlayer = selectedCharacters.includes('green')
+    ? createStickman('green', Math.min(sim.world.width * 0.18, 190), floorY)
+    : null;
+}
+
+export function getAllSimulationStickmen(sim: SimulationState): Stickman[] {
+  const list: Stickman[] = [sim.player, sim.redPlayer, sim.partner];
+  if (sim.yellowPlayer) list.push(sim.yellowPlayer);
+  if (sim.greenPlayer) list.push(sim.greenPlayer);
+  return list;
 }
 
 export function resizeSimulationActors(
@@ -141,7 +168,7 @@ export function resizeSimulationActors(
 ): void {
   const deltaY = newHeight - oldHeight;
 
-  [sim.player, sim.redPlayer, sim.partner].forEach((st) => {
+  getAllSimulationStickmen(sim).forEach((st) => {
     if (st.eliminated) return;
     if (!st.trappedInBin && st.grounded && Math.abs(deltaY) > 1) {
       (Object.keys(st.points) as Array<keyof typeof st.points>).forEach((k) => {
@@ -215,10 +242,12 @@ export function stepParticlesAndEffects(sim: SimulationState, dt: number): void 
 
 export function getActiveStickmanActor(
   sim: SimulationState,
-  activeCharacter: CharacterId
+  activeCharacter: CharacterId | StageCharacterId
 ): Stickman {
   if (activeCharacter === 'red') return sim.redPlayer;
   if (activeCharacter === 'blue') return sim.partner;
+  if (activeCharacter === 'yellow' && sim.yellowPlayer) return sim.yellowPlayer;
+  if (activeCharacter === 'green' && sim.greenPlayer) return sim.greenPlayer;
   return sim.player;
 }
 
@@ -244,7 +273,7 @@ function toAllyInfo(st: Stickman) {
 export function stepFixedSimulationTick(
   sim: SimulationState,
   phase: GamePhase,
-  activeCharacter: CharacterId,
+  activeCharacter: CharacterId | StageCharacterId,
   rawInput: RawInputSnapshot,
   controls: ControlBindings,
   allowAttackThrow: boolean,
@@ -256,12 +285,11 @@ export function stepFixedSimulationTick(
 
   if (phase === 'title') {
     stepDesktopWorld(sim.world, dt);
-    stepStickmanPhysics(sim.player, sim.world, IDLE_INPUT, dt, sim.partner);
-    stepStickmanPhysics(sim.redPlayer, sim.world, IDLE_INPUT, dt, sim.partner);
-    stepStickmanPhysics(sim.partner, sim.world, IDLE_INPUT, dt, sim.player);
-    clampStickmanToViewport(sim.player, sim.world.width, sim.world.height);
-    clampStickmanToViewport(sim.redPlayer, sim.world.width, sim.world.height);
-    clampStickmanToViewport(sim.partner, sim.world.width, sim.world.height);
+    for (const st of getAllSimulationStickmen(sim)) {
+      const peer = st === sim.partner ? sim.player : sim.partner;
+      stepStickmanPhysics(st, sim.world, IDLE_INPUT, dt, peer);
+      clampStickmanToViewport(st, sim.world.width, sim.world.height);
+    }
     return;
   }
 
@@ -308,6 +336,8 @@ export function stepFixedSimulationTick(
     }
   }
 
+  const allStickmen = getAllSimulationStickmen(sim);
+
   const pEvents = stepStickmanPhysics(
     sim.player,
     sim.world,
@@ -332,9 +362,27 @@ export function stepFixedSimulationTick(
     sim.player
   );
 
-  const otherStickmen = [sim.player, sim.redPlayer, sim.partner].filter(
-    (st) => st !== activeStickman
-  );
+  const yEvents = sim.yellowPlayer
+    ? stepStickmanPhysics(
+        sim.yellowPlayer,
+        sim.world,
+        activeCharacter === 'yellow' ? resolved.intent : IDLE_INPUT,
+        dt,
+        sim.player
+      )
+    : null;
+
+  const gEvents = sim.greenPlayer
+    ? stepStickmanPhysics(
+        sim.greenPlayer,
+        sim.world,
+        activeCharacter === 'green' ? resolved.intent : IDLE_INPUT,
+        dt,
+        sim.player
+      )
+    : null;
+
+  const otherStickmen = allStickmen.filter((st) => st !== activeStickman);
 
   const cEvents = stepCursorAndCreatures(
     sim.cursor,
@@ -346,7 +394,7 @@ export function stepFixedSimulationTick(
     otherStickmen.map(toAllyInfo),
     activeStickman,
     resolved.attackThrowInput,
-    [sim.player, sim.redPlayer, sim.partner],
+    allStickmen,
     cursorEnabled
   );
 
@@ -361,7 +409,7 @@ export function stepFixedSimulationTick(
     );
   const brushEvents = stepSecretBrushPhysics(
     sim.world,
-    [sim.player, sim.redPlayer, sim.partner],
+    allStickmen,
     activeStickman,
     {
       pressed: resolved.intent.pickThrowPressed,
@@ -386,7 +434,7 @@ export function stepFixedSimulationTick(
     );
   const warningEvents = stepWarningBannerPhysics(
     sim.world,
-    [sim.player, sim.redPlayer, sim.partner],
+    allStickmen,
     activeStickman,
     {
       pressed: resolved.intent.pickThrowPressed,
@@ -418,7 +466,7 @@ export function stepFixedSimulationTick(
   );
   const paintEvents = stepPaintToolPhysics(
     sim.world,
-    [sim.player, sim.redPlayer, sim.partner],
+    allStickmen,
     activeStickman,
     {
       pressed: resolved.intent.pickThrowPressed,
@@ -433,7 +481,7 @@ export function stepFixedSimulationTick(
     sim.cursor,
     sim.creatures
   );
-  stepInkDripsAndPuddles(sim.world, [sim.player, sim.redPlayer, sim.partner], sim.creatures, dt);
+  stepInkDripsAndPuddles(sim.world, allStickmen, sim.creatures, dt);
 
   const notepadApp = sim.world.apps.find((a) => a.id === 'notepad');
   const isNotepadDockUnoccluded = Boolean(
@@ -443,7 +491,7 @@ export function stepFixedSimulationTick(
   );
   const letterEvents = stepNotepadLetterPhysics(
     sim.world,
-    [sim.player, sim.redPlayer, sim.partner],
+    allStickmen,
     activeStickman,
     {
       pressed: resolved.intent.pickThrowPressed,
@@ -757,6 +805,12 @@ export function stepFixedSimulationTick(
   emitStickmanFeedback(sim.player, pEvents, '#FF6B2B');
   emitStickmanFeedback(sim.redPlayer, rEvents, '#EF4444');
   emitStickmanFeedback(sim.partner, bEvents, '#38BDF8');
+  if (sim.yellowPlayer && yEvents) {
+    emitStickmanFeedback(sim.yellowPlayer, yEvents, '#FACC15');
+  }
+  if (sim.greenPlayer && gEvents) {
+    emitStickmanFeedback(sim.greenPlayer, gEvents, '#22C55E');
+  }
 
   let interactRes: StickmanWorldFeedback = {
     openedAppId: null,
@@ -767,7 +821,7 @@ export function stepFixedSimulationTick(
     toggledStartMenu: false,
     browserInteracted: false,
   };
-  for (const st of [sim.player, sim.redPlayer, sim.partner]) {
+  for (const st of allStickmen) {
     const reach = st.interactReach;
     if (reach && reach.active && !reach.triggered && reach.elapsed >= reach.duration * 0.42) {
       reach.triggered = true;
@@ -853,7 +907,7 @@ export function stepFixedSimulationTick(
     }
   }
 
-  for (const st of [sim.player, sim.redPlayer, sim.partner]) {
+  for (const st of allStickmen) {
     if (!st.eliminated) {
       clampStickmanToViewport(st, sim.world.width, sim.world.height);
     }
@@ -869,7 +923,7 @@ export function stepSimulationFrame(
   sim: SimulationState,
   rawDt: number,
   phase: GamePhase,
-  activeCharacter: CharacterId,
+  activeCharacter: CharacterId | StageCharacterId,
   rawInput: RawInputSnapshot,
   controls: ControlBindings,
   allowAttackThrow: boolean,

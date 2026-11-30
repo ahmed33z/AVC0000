@@ -799,18 +799,6 @@ function applyWaterDropletImpact(
       const box = trapBoxes[bi];
       if (!box.active || box.isDrawing) continue;
 
-      // Reinforced thick boxes CANNOT be melted from inside or by the trapped player themselves
-      if (box.isReinforced) {
-        const isSelfOwner = droplet.ownerId != null && droplet.ownerId === box.targetStickmanId;
-        const firedFromInside = droplet.originInsideTrapBoxId === box.id;
-        const ownerStandingInside =
-          ownerActor != null &&
-          isPointInsideTrapBoxInterior(ownerActor.points.pelvis.x, ownerActor.points.pelvis.y, box);
-        if (isSelfOwner || firedFromInside || ownerStandingInside) {
-          continue;
-        }
-      }
-
       const wallHitPad = droplet.radius + Math.max(7, box.wallThickness * 0.7);
       let bestWall: PaintTrapWallState | null = null;
       let bestSide: 'top' | 'right' | 'bottom' | 'left' | null = null;
@@ -968,7 +956,7 @@ function applyEraserSweepToTrapBoxes(
   by: number,
   world: DesktopWorld,
   events: PaintToolStepEvents,
-  actorId?: 'player' | 'red' | 'partner',
+  actorId?: Stickman['id'],
   actorOriginPos?: { x: number; y: number }
 ): void {
   const boxes = world.paintTrapBoxes;
@@ -977,16 +965,6 @@ function applyEraserSweepToTrapBoxes(
   for (let bi = boxes.length - 1; bi >= 0; bi--) {
     const box = boxes[bi];
     if (!box.active || box.isDrawing) continue;
-
-    // Reinforced thick boxes can only be erased from outside by an ally, NEVER by the trapped player or from inside
-    if (box.isReinforced) {
-      const isSelf = actorId != null && actorId === box.targetStickmanId;
-      const fromInside =
-        actorOriginPos != null && isPointInsideTrapBoxInterior(actorOriginPos.x, actorOriginPos.y, box);
-      if (isSelf || fromInside) {
-        continue;
-      }
-    }
 
     let bestWall: PaintTrapWallState | null = null;
     let bestSegSpec: { ax: number; ay: number; bx: number; by: number } | null = null;
@@ -1528,16 +1506,32 @@ export function stepPaintToolPhysics(
           const originTrapId =
             findContainingTrapBoxId(world, carrier.points.pelvis.x, carrier.points.pelvis.y) ??
             findContainingTrapBoxId(world, carrier.points.chest.x, carrier.points.chest.y);
+          const originTrapBox =
+            originTrapId != null
+              ? world.paintTrapBoxes?.find((b) => b.id === originTrapId && b.active)
+              : undefined;
+          const spawnX = originTrapBox
+            ? clamp(nozzleX, originTrapBox.rect.x + 2, originTrapBox.rect.x + originTrapBox.rect.width - 2)
+            : nozzleX;
+          const spawnY = originTrapBox
+            ? clamp(nozzleY, originTrapBox.rect.y + 2, originTrapBox.rect.y + originTrapBox.rect.height - 2)
+            : nozzleY;
+          const safePrevX = originTrapBox
+            ? clamp(carrier.points.chest.x, originTrapBox.rect.x + 3, originTrapBox.rect.x + originTrapBox.rect.width - 3)
+            : hand.x;
+          const safePrevY = originTrapBox
+            ? clamp(carrier.points.chest.y, originTrapBox.rect.y + 3, originTrapBox.rect.y + originTrapBox.rect.height - 3)
+            : hand.y;
           const fanOffsets = [-0.09, 0, 0.09];
           for (const spreadA of fanOffsets) {
             const baseA = Math.atan2(ny, nx) + spreadA;
             const speed = 470 + Math.random() * 65;
             droplets.push({
               id: nextWaterDropletId++,
-              x: nozzleX,
-              y: nozzleY,
-              prevX: hand.x,
-              prevY: hand.y,
+              x: spawnX,
+              y: spawnY,
+              prevX: safePrevX,
+              prevY: safePrevY,
               vx: Math.cos(baseA) * speed,
               vy: Math.sin(baseA) * speed,
               radius: 3.1,
@@ -1572,8 +1566,14 @@ export function stepPaintToolPhysics(
         }
         if ((carrier.paintToolUseTimer ?? 0) > 0.04) {
           const hasVertAim = Math.abs(ctrl.aimY) > 0.2;
-          const sweepStartX = hand.x - carrier.facing * 4;
-          const sweepStartY = hand.y + (hasVertAim ? ctrl.aimY * 6 : 0);
+          const insideBoxId =
+            findContainingTrapBoxId(world, carrier.points.pelvis.x, carrier.points.pelvis.y) ??
+            findContainingTrapBoxId(world, carrier.points.chest.x, carrier.points.chest.y);
+          const sweepStartX = insideBoxId != null ? carrier.points.chest.x : hand.x - carrier.facing * 4;
+          const sweepStartY =
+            insideBoxId != null
+              ? carrier.points.chest.y + (hasVertAim ? ctrl.aimY * 6 : 0)
+              : hand.y + (hasVertAim ? ctrl.aimY * 6 : 0);
           const sweepEndX = hand.x + carrier.facing * 24;
           const sweepEndY = hand.y + (hasVertAim ? ctrl.aimY * 18 : 2);
           applyEraserSweepToCreatures(
@@ -1905,8 +1905,10 @@ export function stepPaintToolPhysics(
   if (droplets && droplets.length > 0) {
     for (let i = droplets.length - 1; i >= 0; i--) {
       const d = droplets[i];
-      d.prevX = d.x;
-      d.prevY = d.y;
+      if (d.life > 0 || d.prevX === undefined || d.prevY === undefined) {
+        d.prevX = d.x;
+        d.prevY = d.y;
+      }
       d.life += dt;
       d.vy += 460 * dt;
       d.vx *= Math.pow(0.45, dt);

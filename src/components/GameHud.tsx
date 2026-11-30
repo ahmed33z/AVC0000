@@ -21,8 +21,11 @@ import {
   Check,
   X,
 } from 'lucide-react';
-import { CHARACTER_ORDER, CHARACTER_VISUAL_PROFILES } from '../game/characterState';
-import { HudSnapshot, TouchActionKey } from '../game/types';
+import {
+  CHARACTER_ORDER,
+  getCharacterVisualProfile,
+} from '../game/characterState';
+import { HudSnapshot, StageCharacterId, TouchActionKey } from '../game/types';
 import { PlayableCharacterId } from './TitleOverlay';
 
 export type { TouchActionKey };
@@ -67,6 +70,7 @@ interface GameHudProps {
   muted: boolean;
   showTouchControls: boolean;
   activeCharacter: PlayableCharacterId;
+  availableCharacters?: StageCharacterId[];
   layoutEditorSignal?: number;
   layoutResetSignal?: number;
   onLayoutEditorActiveChange?: (active: boolean) => void;
@@ -86,6 +90,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   muted,
   showTouchControls,
   activeCharacter,
+  availableCharacters,
   layoutEditorSignal = 0,
   layoutResetSignal = 0,
   onLayoutEditorActiveChange,
@@ -367,8 +372,11 @@ export const GameHud: React.FC<GameHudProps> = ({
             role="group"
             aria-label="تبديل الشخصية"
           >
-            {CHARACTER_ORDER.map((id, idx) => {
-              const profile = CHARACTER_VISUAL_PROFILES[id];
+            {(availableCharacters && availableCharacters.length > 0
+              ? availableCharacters
+              : CHARACTER_ORDER
+            ).map((id, idx) => {
+              const profile = getCharacterVisualProfile(id);
               const ch = {
                 id,
                 key: String(idx + 1),

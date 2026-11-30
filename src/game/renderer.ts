@@ -6,6 +6,7 @@ import {
   HighlightedInteractTarget,
   WINDOW_TITLEBAR_HEIGHT,
 } from './desktopState';
+import { getAllTrapBoxHandles } from './cursorKidnap';
 import { NOTEPAD_LINE_HEIGHT } from './notepadLetters';
 import { renderPaintStudioBody } from './paintRenderer';
 import { drawSharedPaintToolIcon } from './paintToolIcons';
@@ -3484,24 +3485,15 @@ export function renderPaintTrapBoxes(
       if (!box.cornerHandlesVisible || box.tightened || box.isDrawing) return;
       const hs = 6;
       const half = hs * 0.5;
-      const corners: Array<{
-        key: 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight';
-        x: number;
-        y: number;
-      }> = [
-        { key: 'topLeft', x: cx, y: cy },
-        { key: 'topRight', x: cx + r.width, y: cy },
-        { key: 'bottomLeft', x: cx, y: cy + r.height },
-        { key: 'bottomRight', x: cx + r.width, y: cy + r.height },
-      ];
+      const handles = getAllTrapBoxHandles(r);
       ctx.save();
-      for (const c of corners) {
-        const isGrabbedCorner = box.tightenCorner === c.key;
-        ctx.fillStyle = isGrabbedCorner ? '#DBEAFE' : '#FFFFFF';
-        ctx.strokeStyle = isGrabbedCorner ? '#2563EB' : '#1E293B';
-        ctx.lineWidth = isGrabbedCorner ? 1.5 : 1.15;
-        ctx.fillRect(c.x - half, c.y - half, hs, hs);
-        ctx.strokeRect(c.x - half, c.y - half, hs, hs);
+      for (const h of handles) {
+        const isGrabbedHandle = box.tightenCorner === h.key;
+        ctx.fillStyle = isGrabbedHandle ? '#DBEAFE' : '#FFFFFF';
+        ctx.strokeStyle = isGrabbedHandle ? '#2563EB' : '#1E293B';
+        ctx.lineWidth = isGrabbedHandle ? 1.5 : 1.15;
+        ctx.fillRect(h.x - half, h.y - half, hs, hs);
+        ctx.strokeRect(h.x - half, h.y - half, hs, hs);
       }
       ctx.restore();
     };
@@ -5461,12 +5453,32 @@ export function renderCursorEnemy(
     ctx.restore();
   }
 
+  const spinAngle = cursor.spinAngle ?? 0;
+  if (Math.abs(spinAngle) > 0.01) {
+    ctx.save();
+    ctx.translate(cursor.x, cursor.y);
+    ctx.strokeStyle = 'rgba(249, 115, 22, 0.72)';
+    ctx.lineWidth = 2.1;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, 0, 18, spinAngle, spinAngle + Math.PI * 1.15);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(254, 215, 170, 0.65)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 23, spinAngle + Math.PI, spinAngle + Math.PI * 1.85);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   ctx.save();
   if (!cursorEnabled) {
     ctx.globalAlpha = 0.35;
   }
   ctx.translate(cursor.x, cursor.y);
-  if (cursor.stunTimer > 0) {
+  if (Math.abs(spinAngle) > 0.01) {
+    ctx.rotate(spinAngle);
+  } else if (cursor.stunTimer > 0) {
     ctx.rotate(Math.sin(cursor.stunTimer * 35) * 0.28);
   }
 

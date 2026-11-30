@@ -1,7 +1,7 @@
 import {
   getCharacterVisualProfile,
   resolveStickmanActionState,
-  stickmanIdToCharacterId,
+  stickmanIdToStageCharacterId,
 } from './characterState';
 import {
   getActiveSolidRects,
@@ -20,6 +20,7 @@ import {
   Rect,
   StickConstraint,
   Stickman,
+  StickmanId,
   StickPointKey,
   VerletPoint,
   WindowSurfaceKind,
@@ -116,7 +117,7 @@ function computeInteractReachBell(
 }
 
 export function createStickman(
-  id: 'player' | 'red' | 'partner',
+  id: StickmanId,
   spawnX: number,
   floorY: number
 ): Stickman {
@@ -149,7 +150,7 @@ export function createStickman(
     stiffness,
   }));
 
-  const characterId = stickmanIdToCharacterId(id);
+  const characterId = stickmanIdToStageCharacterId(id);
   const visualProfile = getCharacterVisualProfile(characterId);
 
   return {
@@ -3789,7 +3790,10 @@ export function stepStickmanPhysics(
     canAct &&
     !activeCage &&
     !trapTopBlocked &&
-    (stickman.id === 'player' || stickman.id === 'red')
+    (stickman.id === 'player' ||
+      stickman.id === 'red' ||
+      stickman.id === 'yellow' ||
+      stickman.id === 'green')
   ) {
     if (triggerCoopBoostJump(stickman, clampedDt)) {
       resetBackflipState(stickman);

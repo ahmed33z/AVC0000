@@ -2,6 +2,7 @@ import {
   CharacterActionState,
   CharacterId,
   CharacterVisualProfile,
+  StageCharacterId,
   Stickman,
 } from './types';
 
@@ -29,16 +30,45 @@ export const CHARACTER_VISUAL_PROFILES: Record<CharacterId, CharacterVisualProfi
   },
 };
 
+export const EXTRA_STAGE_CHARACTER_PROFILES: Record<'yellow' | 'green', CharacterVisualProfile> = {
+  yellow: {
+    id: 'yellow',
+    label: 'الأصفر',
+    color: '#FACC15',
+    accentColor: '#FEF9C3',
+    headStyle: 'solid',
+  },
+  green: {
+    id: 'green',
+    label: 'الأخضر',
+    color: '#22C55E',
+    accentColor: '#DCFCE7',
+    headStyle: 'solid',
+  },
+};
+
 export const CHARACTER_ORDER: readonly CharacterId[] = ['orange', 'red', 'blue'];
 
-export function getCharacterVisualProfile(id: CharacterId): CharacterVisualProfile {
+export function getCharacterVisualProfile(id: CharacterId | StageCharacterId): CharacterVisualProfile {
+  if (id === 'yellow' || id === 'green') {
+    return EXTRA_STAGE_CHARACTER_PROFILES[id];
+  }
   return CHARACTER_VISUAL_PROFILES[id];
 }
 
 export function stickmanIdToCharacterId(id: Stickman['id']): CharacterId {
   if (id === 'player') return 'orange';
   if (id === 'red') return 'red';
-  return 'blue';
+  if (id === 'partner') return 'blue';
+  return 'orange';
+}
+
+export function stickmanIdToStageCharacterId(id: Stickman['id']): StageCharacterId {
+  if (id === 'player') return 'orange';
+  if (id === 'red') return 'red';
+  if (id === 'partner') return 'blue';
+  if (id === 'yellow') return 'yellow';
+  return 'green';
 }
 
 export function resolveStickmanActionState(

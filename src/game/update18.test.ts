@@ -197,7 +197,8 @@ test('Update18 Req 2a: First Rectangle trap uses edge-drag resize, explicit Rect
   const paintApp = world.apps.find((a) => a.id === 'paint')!;
   assert.equal(paintApp.customExpandLevel ?? 0, 0, 'Paint should start unexpanded');
 
-  const target = createStickman('player', 640, 720 - TASKBAR_HEIGHT);
+  const target = createStickman('player', 640, paintApp.currentRect.y + paintApp.currentRect.height - 10);
+  target.insideWindowId = 'paint';
   const cursor = createCursorEnemy(1280, 720);
   cursor.mode = 'trapMoveToPaintRect';
   cursor.paintTrapTotalCount = 0;
@@ -318,7 +319,9 @@ test('Update18 Req 2b: Subsequent Rectangle trap uses Paint Thickness slider to 
   openAppFromStickman(sim.world, 'paint');
   for (let i = 0; i < 30; i++) stepDesktopWorld(sim.world, 1 / 60);
 
-  placeStickman(sim.player, 620, 720 - TASKBAR_HEIGHT - 44);
+  const paintApp = sim.world.apps.find((a) => a.id === 'paint')!;
+  placeStickman(sim.player, 620, paintApp.currentRect.y + paintApp.currentRect.height - 50);
+  sim.player.insideWindowId = 'paint';
   placeStickman(sim.redPlayer, 430, 720 - TASKBAR_HEIGHT - 44);
   sim.cursor.paintTrapTotalCount = 1; // Next trap triggers Stage 2 thickness upgrade
   sim.cursor.mode = 'trapMoveToPaintRect';
@@ -615,8 +618,9 @@ test('Update18 Req 4: Stage 3 maximizes Paint, traps directly, upgrades Thicknes
   for (let i = 0; i < 30; i++) stepDesktopWorld(sim.world, 1 / 60);
   const paintApp = sim.world.apps.find((a) => a.id === 'paint')!;
 
-  // Player standing inside lower half of Paint Studio or on floor
-  placeStickman(sim.player, 620, 720 - TASKBAR_HEIGHT - 44);
+  // Player standing inside Paint Studio
+  placeStickman(sim.player, 620, paintApp.currentRect.y + paintApp.currentRect.height - 50);
+  sim.player.insideWindowId = 'paint';
   placeStickman(sim.redPlayer, 260, 720 - TASKBAR_HEIGHT - 44);
   sim.cursor.drawEscalationStage = 3;
   sim.cursor.paintTrapTotalCount = 1;
@@ -676,7 +680,7 @@ test('Update18 Req 4: Stage 3 maximizes Paint, traps directly, upgrades Thicknes
   const box = sim.world.paintTrapBoxes!.find((b) => b.active && b.isReinforced)!;
   assert.ok(box, 'Reinforced Paint trap box must be active');
 
-  // Inside trapped player cannot open thick box using Eyedropper OR Eraser OR thrown tool
+  // Inside trapped player CAN melt & self-rescue from inside a thick box using Eyedropper!
   const cx = box.rect.x + box.rect.width * 0.5;
   const cy = box.rect.y + box.rect.height * 0.5;
   placeStickman(sim.player, cx, cy);
@@ -684,8 +688,8 @@ test('Update18 Req 4: Stage 3 maximizes Paint, traps directly, upgrades Thicknes
   sim.cursor.stunTimer = 99;
 
   equipPaintToolForTest(sim.world, sim.player, 'eyedropper', sim.cursor, sim.creatures);
-  for (let i = 0; i < 30; i++) {
-    sim.player.paintToolSprayCooldown = 0;
+  for (let i = 0; i < 40; i++) {
+    if (i % 5 === 0) sim.player.paintToolSprayCooldown = 0;
     stepPaintToolPhysics(
       sim.world,
       [sim.player, sim.redPlayer],
@@ -695,7 +699,7 @@ test('Update18 Req 4: Stage 3 maximizes Paint, traps directly, upgrades Thicknes
         rawHeld: false,
         aimX: 1,
         aimY: 0,
-        attackUsePressed: true,
+        attackUsePressed: i % 5 === 0,
         attackUseHeld: true,
       },
       true,
@@ -703,10 +707,13 @@ test('Update18 Req 4: Stage 3 maximizes Paint, traps directly, upgrades Thicknes
       sim.cursor,
       sim.creatures
     );
+    if (!box.walls.right.intact) break;
   }
-  assert.equal(box.walls.right.melt, 0, 'Trapped player spraying Eyedropper from inside must NOT melt thick box');
-  assert.equal(box.walls.right.intact, true);
+  assert.ok(box.walls.right.melt > 0, 'Trapped player spraying Eyedropper from inside must melt thick box wall');
+  assert.equal(box.walls.right.intact, false, 'Trapped player must be able to melt open thick box wall with Eyedropper');
 
+  // Inside trapped player CAN also erase the opposite thick wall with Eraser to self-rescue
+  sim.player.facing = -1;
   equipPaintToolForTest(sim.world, sim.player, 'eraser', sim.cursor, sim.creatures);
   for (let i = 0; i < 12; i++) {
     sim.player.paintToolSprayCooldown = 0;
@@ -717,7 +724,7 @@ test('Update18 Req 4: Stage 3 maximizes Paint, traps directly, upgrades Thicknes
       {
         pressed: false,
         rawHeld: false,
-        aimX: 1,
+        aimX: -1,
         aimY: 0,
         attackUsePressed: true,
         attackUseHeld: true,
@@ -727,56 +734,10 @@ test('Update18 Req 4: Stage 3 maximizes Paint, traps directly, upgrades Thicknes
       sim.cursor,
       sim.creatures
     );
-  }
-  assert.equal(box.walls.right.erased, false, 'Trapped player scrubbing Eraser from inside must NOT open thick box');
-  assert.equal(box.walls.right.intact, true);
-
-  const eraserTool = sim.world.paintTools!.find((t) => t.id === 'eraser')!;
-  eraserTool.status = 'thrown';
-  eraserTool.carrierId = 'player';
-  eraserTool.x = box.rect.x + box.rect.width - 6;
-  eraserTool.y = cy;
-  eraserTool.vx = 420;
-  eraserTool.vy = 0;
-  stepPaintToolPhysics(
-    sim.world,
-    [sim.player, sim.redPlayer],
-    sim.player,
-    { pressed: false, rawHeld: false, aimX: 1, aimY: 0, attackUsePressed: false, attackUseHeld: false },
-    true,
-    1 / 60,
-    sim.cursor,
-    sim.creatures
-  );
-  assert.equal(box.walls.right.intact, true, 'Thrown Eraser by trapped player must NOT break thick box');
-
-  // Outside ally Red using Eyedropper melts left wall open and restores brushSize to 6 once player exits
-  equipPaintToolForTest(sim.world, sim.redPlayer, 'eyedropper', sim.cursor, sim.creatures);
-  sim.redPlayer.facing = 1;
-  sim.redPlayer.insideWindowId = box.insideWindowId;
-  placeStickman(sim.redPlayer, box.rect.x - 18, cy);
-  for (let i = 0; i < 50; i++) {
-    if (i % 4 === 0) sim.redPlayer.paintToolSprayCooldown = 0;
-    stepPaintToolPhysics(
-      sim.world,
-      [sim.player, sim.redPlayer],
-      sim.redPlayer,
-      {
-        pressed: false,
-        rawHeld: false,
-        aimX: 1,
-        aimY: 0,
-        attackUsePressed: i % 4 === 0,
-        attackUseHeld: true,
-      },
-      true,
-      1 / 60,
-      sim.cursor,
-      sim.creatures
-    );
     if (!box.walls.left.intact) break;
   }
-  assert.equal(box.walls.left.intact, false, 'Outside ally Eyedropper must melt thick box wall open');
+  assert.equal(box.walls.left.erased, true, 'Trapped player scrubbing Eraser from inside must open thick box wall');
+  assert.equal(box.walls.left.intact, false);
 
   for (let i = 0; i < 70; i++) {
     stepStickmanPhysics(
@@ -936,7 +897,9 @@ test('Update18 Req 6: No auto-expand without edge drag, goal persistence under r
   const sim = createSimulationState(1280, 720);
   openAppFromStickman(sim.world, 'paint');
   for (let i = 0; i < 30; i++) stepDesktopWorld(sim.world, 1 / 60);
-  placeStickman(sim.player, 620, 720 - TASKBAR_HEIGHT - 44);
+  const simPaintApp = sim.world.apps.find((a) => a.id === 'paint')!;
+  placeStickman(sim.player, 620, simPaintApp.currentRect.y + simPaintApp.currentRect.height - 50);
+  sim.player.insideWindowId = 'paint';
   sim.cursor.mode = 'trapMoveToPaintRect';
   sim.cursor.trapTargetStickmanId = 'player';
   sim.cursor.postTrapResumeDraw = true;

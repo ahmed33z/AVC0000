@@ -1,4 +1,7 @@
-import { stickmanIdToCharacterId } from './characterState';
+import {
+  stickmanIdToCharacterId,
+  stickmanIdToStageCharacterId,
+} from './characterState';
 import {
   bringWindowToFront,
   closeAppFromStickman,
@@ -39,6 +42,19 @@ import {
   syncPickerFromColor,
 } from './paintEngine';
 import {
+  buildCurvedLiftPlan,
+  canKidnappedPlayerHitCursor,
+  computeTightenedTrapRect as computeKidnapTightenedTrapRect,
+  curvedLiftTimeToParam,
+  evaluateCurvedLiftPosition,
+  getPaintDrawingWindowBounds,
+  getTrapBoxHandleCoords,
+  isCursorInKidnapLockoutSequence,
+  isStickmanInsidePaintWindow,
+  isStickmanProtectedByHiddenPaintTrap,
+  isStickmanTrappedInPaint,
+} from './cursorKidnap';
+import {
   AppId,
   ContextMenuOptionId,
   CursorEnemyState,
@@ -50,6 +66,7 @@ import {
   PaintTrapBoxState,
   Stickman,
   TaskbarApp,
+  TrapBoxHandle,
   VerletPoint,
 } from './types';
 import { getOpenWindowSurfaces, INNER_FLOOR_INSET, resolveInsideWindowId } from './windowLayers';
@@ -182,6 +199,15 @@ export function createCursorEnemy(worldWidth: number, worldHeight: number): Curs
     drawBrushSelected: false,
     trapRectSelected: false,
     paintEdgeDragging: false,
+    spinAngle: 0,
+    grabAttemptDefenseCount: 0,
+    grabAttemptTargetId: null,
+    grabAttemptCooldown: 0,
+    grabAttemptDecayTimer: 0,
+    kidnapLockTargetId: null,
+    kidnapLiftPlan: null,
+    kidnapLiftProgress: 0,
+    kidnapTossTimer: 0,
   };
 }
 
@@ -251,14 +277,24 @@ function getPaintCanvasCenter(
   return { cx, cy, scale };
 }
 
-function isStickmanEligibleForTrap(world: DesktopWorld, s: Stickman): boolean {
-  return (
-    !s.eliminated &&
-    !s.trappedInBin &&
-    !s.cursorGrabbed &&
-    !world.selectionCages.some((c) => c.active && c.targetStickmanId === s.id) &&
-    !(world.paintTrapBoxes ?? []).some((b) => b.active && b.targetStickmanId === s.id)
-  );
+function isStickmanEligibleForTrap(
+  world: DesktopWorld,
+  s: Stickman,
+  requireInsidePaint = false
+): boolean {
+  if (
+    s.eliminated ||
+    s.trappedInBin ||
+    s.cursorGrabbed ||
+    world.selectionCages.some((c) => c.active && c.targetStickmanId === s.id) ||
+    isStickmanTrappedInPaint(world, s.id)
+  ) {
+    return false;
+  }
+  if (requireInsidePaint && !isStickmanInsidePaintWindow(world, s)) {
+    return false;
+  }
+  return true;
 }
 
 function hasActiveReinforcedPaintBox(world: DesktopWorld): boolean {
@@ -280,152 +316,96 @@ function findPaintSwatchForColor(
 function computeDirectPaintTrapRect(
   world: DesktopWorld,
   target: Stickman
-): { x: number; y: number; width: number; height: number; insideWindowId: AppId | null } {
-  const floorY = world.height - TASKBAR_HEIGHT;
-  const tPelvis = target.points.pelvis;
-  const boxW = 96;
-  const boxH = 104;
-
-  const openPaint = world.apps.find((a) => a.id === 'paint' && a.status === 'open');
-  const insideAppId: AppId | null =
-    target.insideWindowId ??
-    (openPaint &&
-    tPelvis.x >= openPaint.currentRect.x &&
-    tPelvis.x <= openPaint.currentRect.x + openPaint.currentRect.width &&
-    tPelvis.y >= openPaint.currentRect.y &&
-    tPelvis.y <= openPaint.currentRect.y + openPaint.currentRect.height + 6
-      ? 'paint'
-      : null);
-
-  if (insideAppId) {
-    const win = world.apps.find((a) => a.id === insideAppId && a.status === 'open');
-    if (win) {
-      let innerLeft = win.currentRect.x + 12;
-      let innerRight = win.currentRect.x + win.currentRect.width - 12;
-      let innerTop = win.currentRect.y + WINDOW_TITLEBAR_HEIGHT + 8;
-      let innerBottom = Math.min(floorY, win.currentRect.y + win.currentRect.height - 26);
-
-      if (win.id === 'paint') {
-        computePaintLayout(win.currentRect, world.paint);
-        const cr = world.paint.layout.canvasRect;
-        if (cr.width > 40 && cr.height > 40) {
-          innerLeft = cr.x + 6;
-          innerRight = cr.x + cr.width - 6;
-          innerTop = Math.max(SCREEN_MARGIN + 8, cr.y + 4);
-          innerBottom = Math.min(floorY, cr.y + cr.height);
-        }
-      }
-
-      const effW = Math.min(boxW, Math.max(74, innerRight - innerLeft - 4));
-      const effH = Math.min(boxH, Math.max(82, innerBottom - innerTop - 4));
-      const boxBottom =
-        target.grounded && target.standingSurface?.appId === win.id
-          ? clamp(target.standingSurface.surfaceY, innerTop + effH, innerBottom)
-          : clamp(tPelvis.y + 44, innerTop + effH, innerBottom);
-      const boxTop = Math.max(innerTop, boxBottom - effH);
-      const boxX = clamp(
-        tPelvis.x - effW * 0.5,
-        innerLeft,
-        Math.max(innerLeft, innerRight - effW)
-      );
-      return {
-        x: boxX,
-        y: boxTop,
-        width: effW,
-        height: Math.max(74, boxBottom - boxTop),
-        insideWindowId: win.id,
-      };
-    }
+): { x: number; y: number; width: number; height: number; insideWindowId: AppId } | null {
+  const bounds = getPaintDrawingWindowBounds(world);
+  if (!bounds || !isStickmanInsidePaintWindow(world, target)) {
+    return null;
   }
+  const tPelvis = target.points.pelvis;
+  const innerLeft = bounds.x + 2;
+  const innerRight = bounds.x + bounds.width - 2;
+  const innerTop = bounds.y + 2;
+  const innerBottom = bounds.y + bounds.height - 2;
+  const availW = Math.max(40, innerRight - innerLeft);
+  const availH = Math.max(52, innerBottom - innerTop);
 
-  const rawBottom = target.grounded
-    ? target.standingSurface
-      ? target.standingSurface.surfaceY
-      : target.groundY
-    : tPelvis.y + 44;
-  const boxBottom = clamp(rawBottom, Math.min(180, floorY), floorY);
-  const boxTop = Math.max(SCREEN_MARGIN + 8, boxBottom - boxH);
+  const effW = Math.min(96, Math.max(Math.min(74, availW), Math.min(availW - 4, 96)));
+  const effH = Math.min(104, Math.max(Math.min(82, availH), Math.min(availH - 4, 104)));
+  const boxBottom =
+    target.grounded && target.standingSurface?.appId === 'paint'
+      ? clamp(target.standingSurface.surfaceY, innerTop + effH, innerBottom)
+      : clamp(tPelvis.y + 44, innerTop + effH, innerBottom);
+  const boxTop = Math.max(innerTop, boxBottom - effH);
   const boxX = clamp(
-    tPelvis.x - boxW * 0.5,
-    SCREEN_MARGIN + 8,
-    Math.max(SCREEN_MARGIN + 8, world.width - SCREEN_MARGIN - 8 - boxW)
+    tPelvis.x - effW * 0.5,
+    innerLeft,
+    Math.max(innerLeft, innerRight - effW)
   );
   return {
     x: boxX,
     y: boxTop,
-    width: boxW,
-    height: Math.max(74, boxBottom - boxTop),
-    insideWindowId: null,
+    width: effW,
+    height: Math.max(48, boxBottom - boxTop),
+    insideWindowId: 'paint',
   };
-}
-
-type TrapBoxCorner = 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight';
-
-function getTrapBoxCornerCoords(rect: { x: number; y: number; width: number; height: number }, corner: TrapBoxCorner): { x: number; y: number } {
-  switch (corner) {
-    case 'topLeft':
-      return { x: rect.x, y: rect.y };
-    case 'topRight':
-      return { x: rect.x + rect.width, y: rect.y };
-    case 'bottomLeft':
-      return { x: rect.x, y: rect.y + rect.height };
-    case 'bottomRight':
-      return { x: rect.x + rect.width, y: rect.y + rect.height };
-  }
 }
 
 function selectTrapTightenCorner(
   cursor: CursorEnemyState,
   box: PaintTrapBoxState
-): TrapBoxCorner {
+): TrapBoxHandle {
   if (cursor.trapGrabbedCorner) {
     return cursor.trapGrabbedCorner;
   }
-  const corners: TrapBoxCorner[] = ['topRight', 'bottomLeft', 'topLeft', 'bottomRight'];
-  const idx = Math.abs((cursor.paintTrapTotalCount ?? 0) + box.id) % corners.length;
-  return corners[idx];
+  const handles: TrapBoxHandle[] = [
+    'right',
+    'left',
+    'topRight',
+    'bottomLeft',
+    'topLeft',
+    'bottomRight',
+    'top',
+    'bottom',
+  ];
+  const idx = Math.abs((cursor.paintTrapTotalCount ?? 0) + box.id) % handles.length;
+  return handles[idx];
 }
 
-function computeTightenedTrapRect(
-  startRect: { x: number; y: number; width: number; height: number },
-  corner: TrapBoxCorner,
-  target?: Stickman
-): { x: number; y: number; width: number; height: number } {
-  const minW = 72;
-  const minH = 88;
-  const shrinkX = Math.min(16, Math.max(8, startRect.width - minW));
-  const shrinkY = Math.min(12, Math.max(6, startRect.height - minH));
-  const nextW = Math.max(minW, startRect.width - shrinkX);
-  const nextH = Math.max(minH, startRect.height - shrinkY);
-  const dx = startRect.width - nextW;
-  const dy = startRect.height - nextH;
-
-  let x = startRect.x;
-  let y = startRect.y;
-  if (corner === 'topLeft' || corner === 'bottomLeft') {
-    x = startRect.x + dx;
+function pullStickmanByGrabbedLimb(
+  cursor: CursorEnemyState,
+  victim: Stickman,
+  world: DesktopWorld,
+  dt: number
+): void {
+  const grabbedPt = victim.points[cursor.grabbedLimb];
+  const pullDx = clamp(cursor.x - grabbedPt.x, -44, 44);
+  const pullDy = clamp(cursor.y - grabbedPt.y, -48, 48);
+  const allKeys = Object.keys(victim.points) as Array<keyof typeof victim.points>;
+  for (const k of allKeys) {
+    const weight = k === cursor.grabbedLimb ? 0.94 : 0.78;
+    victim.points[k].x += pullDx * weight;
+    victim.points[k].y += pullDy * weight;
+    victim.points[k].prevX = victim.points[k].x;
+    victim.points[k].prevY = victim.points[k].y;
   }
-  if (corner === 'topLeft' || corner === 'topRight') {
-    y = startRect.y + dy;
-  }
+  resolveStickmanWorldNow(victim, world, dt);
+}
 
-  // Keep tightened box safely centered around the trapped player if off-center
-  if (target) {
-    const px = target.points.pelvis.x;
-    const marginX = 14;
-    if (px < x + marginX) {
-      x = Math.max(startRect.x, px - marginX);
-    } else if (px > x + nextW - marginX) {
-      x = Math.min(startRect.x + startRect.width - nextW, px + marginX - nextW);
-    }
+function clampCreatureToPaintBounds(creature: DrawnCreatureState, world: DesktopWorld): void {
+  const bounds = getPaintDrawingWindowBounds(world);
+  if (!bounds) return;
+  for (let i = 0; i < creature.points.length; i++) {
+    const pt = creature.points[i];
+    const r = Math.min(8, pt.radius || 4);
+    const minX = bounds.x + r;
+    const maxX = Math.max(minX, bounds.x + bounds.width - r);
+    const minY = bounds.y + r;
+    const maxY = Math.max(minY, bounds.y + bounds.height - r);
+    pt.x = clamp(pt.x, minX, maxX);
+    pt.y = clamp(pt.y, minY, maxY);
+    pt.prevX = clamp(pt.prevX, minX, maxX);
+    pt.prevY = clamp(pt.prevY, minY, maxY);
   }
-
-  return {
-    x: Math.round(x * 10) / 10,
-    y: Math.round(y * 10) / 10,
-    width: Math.round(nextW * 10) / 10,
-    height: Math.round(nextH * 10) / 10,
-  };
 }
 
 function nudgeStickmanInsideBoxRect(box: PaintTrapBoxState, target: Stickman): void {
@@ -1366,7 +1346,7 @@ export interface SwordControlInput {
 }
 
 export interface CombatAttackerProbe {
-  id?: 'player' | 'red' | 'partner';
+  id?: Stickman['id'];
   x: number;
   y: number;
   facing: -1 | 1;
@@ -2330,7 +2310,7 @@ function stepActiveDrawnCreature(
 
 function findStickmanById(
   stickmen: Stickman[],
-  id: 'player' | 'red' | 'partner' | null | undefined
+  id: Stickman['id'] | null | undefined
 ): Stickman | undefined {
   if (!id) return undefined;
   return stickmen.find((s) => s.id === id && !s.eliminated);
@@ -2341,7 +2321,12 @@ function findStickmanByCharacterId(
   charId: string | null | undefined
 ): Stickman | undefined {
   if (!charId) return undefined;
-  return stickmen.find((s) => stickmanIdToCharacterId(s.id) === charId && !s.eliminated);
+  return stickmen.find(
+    (s) =>
+      (stickmanIdToStageCharacterId(s.id) === charId ||
+        stickmanIdToCharacterId(s.id) === charId) &&
+      !s.eliminated
+  );
 }
 
 export function hitRecycleBin(
@@ -2765,6 +2750,19 @@ export function stepCursorAndCreatures(
       cursor.interruptHitCount = 0;
     }
   }
+  if ((cursor.grabAttemptCooldown ?? 0) > 0) {
+    cursor.grabAttemptCooldown = Math.max(0, (cursor.grabAttemptCooldown ?? 0) - clampedDt);
+  }
+  if ((cursor.grabAttemptDecayTimer ?? 0) > 0) {
+    cursor.grabAttemptDecayTimer = Math.max(0, (cursor.grabAttemptDecayTimer ?? 0) - clampedDt);
+    if (cursor.grabAttemptDecayTimer <= 0) {
+      cursor.grabAttemptDefenseCount = 0;
+      cursor.grabAttemptTargetId = null;
+    }
+  }
+  if (cursor.mode !== 'binSpinWindup') {
+    cursor.spinAngle = 0;
+  }
   if (cursor.stunTimer > 0) cursor.stunTimer = Math.max(0, cursor.stunTimer - clampedDt);
 
   // Execute pending visual "pressed" option on Context Menu after brief visual delay
@@ -2905,10 +2903,69 @@ export function stepCursorAndCreatures(
   let cursorInterruptedThisTick = false;
 
   const triggerCursorHitAndDistraction = (
-    attackerId: 'player' | 'red' | 'partner' | undefined,
+    attackerId: Stickman['id'] | undefined,
     fromX: number,
     baseStunSec = 0.52
   ) => {
+    // Steps 3–7 lockout: kidnapped player cannot block or hit Cursor from spin wind-up through bin toss
+    if (!canKidnappedPlayerHitCursor(cursor, attackerId)) {
+      return;
+    }
+
+    // Steps 1–2: Cursor is attempting to grab the player -> 2 strikes/blocks trigger fast-spin leg-grab kidnap
+    const isGrabAttemptMode =
+      cursor.mode === 'binGrabApproach' || cursor.mode === 'grabApproach';
+    if (isGrabAttemptMode && attackerId) {
+      if ((cursor.grabAttemptCooldown ?? 0) > 0) {
+        return;
+      }
+      const candidateTarget = findStickmanById(stickmen, attackerId);
+      if (candidateTarget && isStickmanProtectedByHiddenPaintTrap(world, candidateTarget.id)) {
+        cursor.mode = 'stalk';
+        cursor.visual = 'pointer';
+        cursor.grabReachProgress = 0;
+        cursor.decisionCooldown = 0.4;
+        return;
+      }
+
+      if (cursor.grabAttemptTargetId !== attackerId) {
+        cursor.grabAttemptTargetId = attackerId;
+        cursor.grabAttemptDefenseCount = 0;
+      }
+      cursor.grabAttemptDefenseCount = (cursor.grabAttemptDefenseCount ?? 0) + 1;
+      cursor.grabAttemptCooldown = 0.22;
+      cursor.grabAttemptDecayTimer = 6.0;
+      addClickRipple(cursor, cursor.x, cursor.y, '#EF4444');
+      events.impactX = cursor.x;
+      events.impactY = cursor.y;
+
+      if ((cursor.grabAttemptDefenseCount ?? 0) >= 2) {
+        cursor.mode = 'binSpinWindup';
+        cursor.targetStickmanId = attackerId;
+        cursor.kidnapLockTargetId = attackerId;
+        cursor.grabAttemptDefenseCount = 0;
+        cursor.grabAttemptCooldown = 0;
+        cursor.stunTimer = 0;
+        cursor.vx = 0;
+        cursor.vy = 0;
+        cursor.spinAngle = 0;
+        cursor.grabReachProgress = 0;
+        cursor.visual = 'pointer';
+        cursor.modeTimer = 0;
+        addClickRipple(cursor, cursor.x, cursor.y, '#F97316');
+      } else {
+        // 1st strike/block: recoil briefly and stay committed to grabbing the player
+        cursor.mode = 'binGrabApproach';
+        cursor.targetStickmanId = attackerId;
+        cursor.stunTimer = 0.22;
+        cursor.vx = (cursor.x >= fromX ? 1 : -1) * 280;
+        cursor.vy = -170;
+        cursor.visual = 'pointer';
+        cursor.grabReachProgress = 0;
+      }
+      return;
+    }
+
     const isRecycleDistractMode =
       cursor.mode === 'distractedChase' ||
       cursor.mode === 'distractedCarrySlam' ||
@@ -2916,6 +2973,7 @@ export function stepCursorAndCreatures(
     const isDeletionFlow =
       cursor.mode === 'binGrabApproach' ||
       cursor.mode === 'binGrabCarry' ||
+      isCursorInKidnapLockoutSequence(cursor) ||
       cursor.mode === 'binRightClick' ||
       cursor.mode === 'binMenuNavigate' ||
       world.recycleBin.trappedCharacterId !== null ||
@@ -2937,7 +2995,7 @@ export function stepCursorAndCreatures(
       cursor.mode === 'openStartTrap' ||
       (!isDeletionFlow && isRecycleDistractMode);
 
-    if (!isCommittedGoal) {
+    if (!isCommittedGoal && !isCursorInKidnapLockoutSequence(cursor)) {
       for (const s of stickmen) {
         s.cursorGrabbed = false;
       }
@@ -3084,10 +3142,11 @@ export function stepCursorAndCreatures(
       world.recycleBin.trappedCharacterId !== null ||
       cursor.mode === 'binGrabApproach' ||
       cursor.mode === 'binGrabCarry' ||
+      isCursorInKidnapLockoutSequence(cursor) ||
       cursor.mode === 'binRightClick' ||
       cursor.mode === 'binMenuNavigate';
 
-    if (binFlowActive && world.recycleBin.hitCooldown <= 0) {
+    if (binFlowActive && world.recycleBin.hitCooldown <= 0 && canKidnappedPlayerHitCursor(cursor, atk.id)) {
       const pad = atk.isSwingingSword ? 26 : 16;
       if (
         pointInRect(strikeX, strikeY, world.recycleBin.rect, pad) ||
@@ -3152,6 +3211,11 @@ export function stepCursorAndCreatures(
     cursor.targetStickmanId = null;
     cursor.distractedTargetId = null;
     cursor.distractedTimer = 0;
+    cursor.spinAngle = 0;
+    cursor.kidnapLockTargetId = null;
+    cursor.kidnapLiftPlan = null;
+    cursor.kidnapLiftProgress = 0;
+    cursor.kidnapTossTimer = 0;
     cursor.trail = [];
     for (const st of stickmen) {
       st.cursorGrabbed = false;
@@ -3171,6 +3235,9 @@ export function stepCursorAndCreatures(
   // Melee / sword swing / dash / hanging-kick hitting Cursor outside drawing mode
   if (cursor.stunTimer <= 0 && cursor.mode !== 'drawing') {
     for (const atk of attackers) {
+      if (!canKidnappedPlayerHitCursor(cursor, atk.id)) {
+        continue;
+      }
       const distCursorBody = Math.hypot(cursor.x - atk.x, cursor.y - atk.y);
       const distCursorKick =
         atk.isHangKicking && atk.kickFootX !== undefined && atk.kickFootY !== undefined
@@ -3215,32 +3282,36 @@ export function stepCursorAndCreatures(
         (a) => a.id !== 'browser' && (a.status === 'closed' || a.status === 'minimized')
       );
       const activeCreatures = creatures.filter((c) => c.status === 'active');
-      const eligibleBinVictims = stickmen.filter((s) => isStickmanEligibleForTrap(world, s));
-      const eligibleTrapTargets = stickmen.filter((s) => isStickmanEligibleForTrap(world, s));
+      const eligibleBinVictims = stickmen.filter(
+        (s) => isStickmanEligibleForTrap(world, s) && !isStickmanProtectedByHiddenPaintTrap(world, s.id)
+      );
+      const eligibleTrapTargets = stickmen.filter((s) => isStickmanEligibleForTrap(world, s, true));
       const activePaintBoxes = (world.paintTrapBoxes ?? []).filter((b) => b.active && !b.isDrawing);
       const interveningRescuer =
         activePaintBoxes.length > 0 &&
         (cursor.selectionCageCooldown ?? 0) <= 0 &&
         !world.selectionCages.some((c) => c.active)
-          ? eligibleTrapTargets.find((s) => {
-              if (!activePaintBoxes.some((b) => b.targetStickmanId !== s.id)) return false;
-              const sPelvis = s.points.pelvis;
-              const nearCursor = Math.hypot(sPelvis.x - cursor.x, sPelvis.y - cursor.y) < 135;
-              const attacking =
-                s.attackTimer > 0.04 || s.swordSwingTimer > 0.04 || s.hangKickTimer > 0.04;
-              const nearTrappedBox = activePaintBoxes.some((b) => {
-                const bx = b.rect.x + b.rect.width * 0.5;
-                const by = b.rect.y + b.rect.height * 0.5;
-                const d = Math.hypot(sPelvis.x - bx, sPelvis.y - by);
-                return (
-                  d < 155 ||
-                  (s.hasPaintTool &&
-                    (s.carriedPaintToolId === 'eraser' || s.carriedPaintToolId === 'eyedropper') &&
-                    d < 230)
-                );
-              });
-              return nearCursor || nearTrappedBox || (attacking && nearCursor);
-            })
+          ? stickmen
+              .filter((s) => isStickmanEligibleForTrap(world, s))
+              .find((s) => {
+                if (!activePaintBoxes.some((b) => b.targetStickmanId !== s.id)) return false;
+                const sPelvis = s.points.pelvis;
+                const nearCursor = Math.hypot(sPelvis.x - cursor.x, sPelvis.y - cursor.y) < 135;
+                const attacking =
+                  s.attackTimer > 0.04 || s.swordSwingTimer > 0.04 || s.hangKickTimer > 0.04;
+                const nearTrappedBox = activePaintBoxes.some((b) => {
+                  const bx = b.rect.x + b.rect.width * 0.5;
+                  const by = b.rect.y + b.rect.height * 0.5;
+                  const d = Math.hypot(sPelvis.x - bx, sPelvis.y - by);
+                  return (
+                    d < 155 ||
+                    (s.hasPaintTool &&
+                      (s.carriedPaintToolId === 'eraser' || s.carriedPaintToolId === 'eyedropper') &&
+                      d < 230)
+                  );
+                });
+                return nearCursor || nearTrappedBox || (attacking && nearCursor);
+              })
           : undefined;
 
       // 0. If someone is trapped in Recycle Bin, return to Recycle them
@@ -3267,7 +3338,7 @@ export function stepCursorAndCreatures(
         eligibleTrapTargets.length > 0 &&
         Math.random() < ((cursor.paintTrapTotalCount ?? 0) === 0 ? 0.62 : 0.56)
       ) {
-        // 2a. Paint Rectangle Box Trap (respects max 1 active thick box rule and strict pre-trap eligibility)
+        // 2a. Paint Rectangle Box Trap strictly inside Paint Studio window bounds
         const chosenTrapTarget =
           eligibleTrapTargets.find((s) => s.id === player.id) ??
           eligibleTrapTargets[Math.floor(Math.random() * eligibleTrapTargets.length)];
@@ -3290,6 +3361,8 @@ export function stepCursorAndCreatures(
         // 2b. Capture a player and drag them to the Recycle Bin
         const chosen = eligibleBinVictims[Math.floor(Math.random() * eligibleBinVictims.length)];
         cursor.targetStickmanId = chosen.id;
+        cursor.grabAttemptDefenseCount = 0;
+        cursor.grabAttemptTargetId = chosen.id;
         cursor.mode = 'binGrabApproach';
         cursor.modeTimer = 0;
       } else if (
@@ -3317,7 +3390,7 @@ export function stepCursorAndCreatures(
     }
   } else if (cursor.mode === 'binGrabApproach') {
     const victim = findStickmanById(stickmen, cursor.targetStickmanId) ?? player;
-    if (victim.eliminated || victim.trappedInBin) {
+    if (victim.eliminated || victim.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, victim.id)) {
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
       cursor.mode = 'stalk';
@@ -3338,12 +3411,22 @@ export function stepCursorAndCreatures(
       }
 
       if (dist < 28 && victim.dashTimer <= 0 && victim.hurtTimer <= 0) {
-        cursor.mode = 'binGrabCarry';
+        // Begin locked curved-lift kidnap sequence directly by the leg
+        cursor.mode = 'binCurveLift';
         cursor.visual = 'grab';
         cursor.grabReachProgress = 1;
         cursor.targetStickmanId = victim.id;
+        cursor.kidnapLockTargetId = victim.id;
         cursor.grabbedLimb = limbKey;
         cursor.grabHoldTime = 0;
+        cursor.kidnapLiftProgress = 0;
+        cursor.kidnapLiftPlan = buildCurvedLiftPlan(
+          limbPt.x,
+          limbPt.y,
+          world.recycleBin.rect,
+          world.width,
+          world.height
+        );
         cursor.modeTimer = 0;
         victim.cursorGrabbed = true;
         victim.wallClingSide = 0;
@@ -3352,6 +3435,9 @@ export function stepCursorAndCreatures(
         victim.hangPullUpTimer = 0;
         victim.ledgeClimbTimer = 0;
         victim.hangKickTimer = 0;
+        victim.attackTimer = 0;
+        victim.swordSwingTimer = 0;
+        victim.dashTimer = 0;
         victim.standingSurface = null;
         victim.insideWindowId = null;
         victim.grounded = false;
@@ -3367,55 +3453,204 @@ export function stepCursorAndCreatures(
         cursor.decisionCooldown = 0.5;
       }
     }
-  } else if (cursor.mode === 'binGrabCarry') {
+  } else if (cursor.mode === 'binSpinWindup') {
+    // Steps 3 & 4: Fast spin wind-up then grab player by the leg (victim counter-hits are locked out)
+    const victim = findStickmanById(stickmen, cursor.targetStickmanId ?? cursor.kidnapLockTargetId) ?? player;
+    if (victim.eliminated || victim.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, victim.id)) {
+      victim.cursorGrabbed = false;
+      cursor.spinAngle = 0;
+      cursor.kidnapLockTargetId = null;
+      cursor.visual = 'pointer';
+      cursor.grabReachProgress = 0;
+      cursor.mode = 'stalk';
+      cursor.decisionCooldown = 0.4;
+    } else {
+      cursor.kidnapLockTargetId = victim.id;
+      cursor.spinAngle = (cursor.spinAngle ?? 0) + 34 * clampedDt;
+      const dL = Math.hypot(victim.points.lFoot.x - cursor.x, victim.points.lFoot.y - cursor.y);
+      const dR = Math.hypot(victim.points.rFoot.x - cursor.x, victim.points.rFoot.y - cursor.y);
+      const limbKey: 'lFoot' | 'rFoot' = dL <= dR ? 'lFoot' : 'rFoot';
+      const limbPt = victim.points[limbKey];
+
+      const dist = steerCursorToward(cursor, limbPt.x, limbPt.y, world, clampedDt, 920, 4800);
+      if (cursor.modeTimer >= 0.12) {
+        cursor.visual = 'grab';
+        cursor.grabReachProgress = clamp(0.25 + (cursor.modeTimer - 0.12) * 5.0, 0.25, 0.92);
+      } else {
+        cursor.visual = 'pointer';
+        cursor.grabReachProgress = 0;
+      }
+
+      if ((cursor.modeTimer >= 0.24 && dist < 34) || cursor.modeTimer >= 0.36) {
+        cursor.spinAngle = 0;
+        cursor.x = clamp(limbPt.x, 10, world.width - 10);
+        cursor.y = clamp(limbPt.y, 10, world.height - 10);
+        cursor.vx = 0;
+        cursor.vy = 0;
+        cursor.grabbedLimb = limbKey;
+        cursor.targetStickmanId = victim.id;
+        cursor.kidnapLockTargetId = victim.id;
+        cursor.grabHoldTime = 0;
+        cursor.kidnapLiftProgress = 0;
+        cursor.kidnapLiftPlan = buildCurvedLiftPlan(
+          cursor.x,
+          cursor.y,
+          world.recycleBin.rect,
+          world.width,
+          world.height
+        );
+        cursor.mode = 'binCurveLift';
+        cursor.visual = 'grab';
+        cursor.grabReachProgress = 1;
+        cursor.modeTimer = 0;
+
+        victim.cursorGrabbed = true;
+        victim.wallClingSide = 0;
+        victim.wallClingTimer = 0;
+        victim.hangState = null;
+        victim.hangPullUpTimer = 0;
+        victim.ledgeClimbTimer = 0;
+        victim.hangKickTimer = 0;
+        victim.attackTimer = 0;
+        victim.swordSwingTimer = 0;
+        victim.dashTimer = 0;
+        victim.standingSurface = null;
+        victim.insideWindowId = null;
+        victim.grounded = false;
+        addClickRipple(cursor, limbPt.x, limbPt.y, '#F97316');
+        events.grabbedPlayer = true;
+        events.impactX = limbPt.x;
+        events.impactY = limbPt.y;
+      }
+    }
+  } else if (cursor.mode === 'binCurveLift') {
+    // Step 5: Smooth curved lift starting fast, then briefly slowing down near the top of the arc
     cursor.visual = 'grab';
     cursor.grabReachProgress = 1;
+    cursor.spinAngle = 0;
     cursor.grabHoldTime += clampedDt;
-    const victim = findStickmanById(stickmen, cursor.targetStickmanId) ?? player;
-    if (victim.eliminated || victim.trappedInBin) {
+    const victim = findStickmanById(stickmen, cursor.targetStickmanId ?? cursor.kidnapLockTargetId) ?? player;
+    if (victim.eliminated || victim.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, victim.id)) {
       victim.cursorGrabbed = false;
+      cursor.kidnapLockTargetId = null;
+      cursor.kidnapLiftPlan = null;
       cursor.mode = 'stalk';
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
       cursor.decisionCooldown = 0.5;
     } else {
       victim.cursorGrabbed = true;
+      cursor.kidnapLockTargetId = victim.id;
+      const plan =
+        cursor.kidnapLiftPlan ??
+        (cursor.kidnapLiftPlan = buildCurvedLiftPlan(
+          cursor.x,
+          cursor.y,
+          world.recycleBin.rect,
+          world.width,
+          world.height
+        ));
+      cursor.kidnapLiftProgress = Math.min(1, (cursor.kidnapLiftProgress ?? 0) + clampedDt / 0.56);
+      const u = curvedLiftTimeToParam(cursor.kidnapLiftProgress);
+      const pos = evaluateCurvedLiftPosition(plan, u);
+      const clampedX = clamp(pos.x, 10, world.width - 10);
+      const clampedY = clamp(pos.y, 10, world.height - 10);
+      cursor.vx = (clampedX - cursor.x) / Math.max(0.001, clampedDt);
+      cursor.vy = (clampedY - cursor.y) / Math.max(0.001, clampedDt);
+      cursor.x = clampedX;
+      cursor.y = clampedY;
+
+      pullStickmanByGrabbedLimb(cursor, victim, world, clampedDt);
+
+      if (cursor.kidnapLiftProgress >= 1) {
+        cursor.mode = 'binSteadyTransit';
+        cursor.modeTimer = 0;
+      }
+    }
+  } else if (cursor.mode === 'binSteadyTransit') {
+    // Step 6: Steady normal-speed horizontal/diagonal transit toward Recycle Bin (not overly fast)
+    cursor.visual = 'grab';
+    cursor.grabReachProgress = 1;
+    cursor.spinAngle = 0;
+    cursor.grabHoldTime += clampedDt;
+    const victim = findStickmanById(stickmen, cursor.targetStickmanId ?? cursor.kidnapLockTargetId) ?? player;
+    if (victim.eliminated || victim.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, victim.id)) {
+      victim.cursorGrabbed = false;
+      cursor.kidnapLockTargetId = null;
+      cursor.kidnapLiftPlan = null;
+      cursor.mode = 'stalk';
+      cursor.visual = 'pointer';
+      cursor.grabReachProgress = 0;
+      cursor.decisionCooldown = 0.5;
+    } else {
+      victim.cursorGrabbed = true;
+      cursor.kidnapLockTargetId = victim.id;
       const bin = world.recycleBin.rect;
       const binDropX = bin.x + bin.width * 0.5;
-      const binDropY = bin.y - 8;
-      const isInitialLift = cursor.grabHoldTime < 0.22;
-      const targetX = isInitialLift ? cursor.x : binDropX;
-      const targetY = isInitialLift ? Math.min(cursor.y, binDropY + 30) : binDropY;
-      const dist = steerCursorToward(
-        cursor,
-        targetX,
-        targetY,
-        world,
-        clampedDt,
-        isInitialLift ? 1180 : 680,
-        5200
-      );
-
-      const grabbedPt = victim.points[cursor.grabbedLimb];
-      const pullDx = clamp(cursor.x - grabbedPt.x, -44, 44);
-      const pullDy = clamp(cursor.y - grabbedPt.y, -48, 48);
-      const allKeys = Object.keys(victim.points) as Array<keyof typeof victim.points>;
-      for (const k of allKeys) {
-        const weight = k === cursor.grabbedLimb ? 0.94 : 0.78;
-        victim.points[k].x += pullDx * weight;
-        victim.points[k].y += pullDy * weight;
-        victim.points[k].prevX = victim.points[k].x;
-        victim.points[k].prevY = victim.points[k].y;
+      const binDropY = Math.max(36, bin.y - 10);
+      const dx = binDropX - cursor.x;
+      const dy = binDropY - cursor.y;
+      const dist = Math.hypot(dx, dy);
+      const STEADY_SPEED = 420;
+      if (dist > 0.001) {
+        const step = Math.min(dist, STEADY_SPEED * clampedDt);
+        const nx = dx / dist;
+        const ny = dy / dist;
+        cursor.vx = nx * STEADY_SPEED;
+        cursor.vy = ny * STEADY_SPEED;
+        cursor.x = clamp(cursor.x + nx * step, 10, world.width - 10);
+        cursor.y = clamp(cursor.y + ny * step, 10, world.height - 10);
+      } else {
+        cursor.vx = 0;
+        cursor.vy = 0;
       }
-      resolveStickmanWorldNow(victim, world, clampedDt);
 
-      if ((cursor.grabHoldTime >= 0.4 && dist < 28) || cursor.grabHoldTime >= 2.8) {
+      pullStickmanByGrabbedLimb(cursor, victim, world, clampedDt);
+
+      if (dist <= 22 || cursor.modeTimer >= 3.2) {
+        cursor.mode = 'binTossDrop';
+        cursor.kidnapTossTimer = 0;
+        cursor.modeTimer = 0;
+      }
+    }
+  } else if (cursor.mode === 'binTossDrop') {
+    // Step 7: Toss player cleanly into the Recycle Bin opening
+    cursor.spinAngle = 0;
+    cursor.grabHoldTime += clampedDt;
+    cursor.kidnapTossTimer = (cursor.kidnapTossTimer ?? 0) + clampedDt;
+    const victim = findStickmanById(stickmen, cursor.targetStickmanId ?? cursor.kidnapLockTargetId) ?? player;
+    if (victim.eliminated || victim.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, victim.id)) {
+      victim.cursorGrabbed = false;
+      cursor.kidnapLockTargetId = null;
+      cursor.kidnapLiftPlan = null;
+      cursor.kidnapTossTimer = 0;
+      cursor.mode = 'stalk';
+      cursor.visual = 'pointer';
+      cursor.grabReachProgress = 0;
+      cursor.decisionCooldown = 0.5;
+    } else {
+      const bin = world.recycleBin.rect;
+      const binDropX = bin.x + bin.width * 0.5;
+      const tossY = bin.y + 12;
+      steerCursorToward(cursor, binDropX, tossY, world, clampedDt, 460, 2600);
+      const tossFrac = clamp((cursor.kidnapTossTimer ?? 0) / 0.12, 0, 1);
+      cursor.visual = 'grab';
+      cursor.grabReachProgress = Math.max(0.2, 1 - tossFrac * 0.8);
+      victim.cursorGrabbed = true;
+      pullStickmanByGrabbedLimb(cursor, victim, world, clampedDt);
+
+      if ((cursor.kidnapTossTimer ?? 0) >= 0.12) {
         victim.cursorGrabbed = false;
         victim.trappedInBin = true;
         world.recycleBin.trappedCharacterId = stickmanIdToCharacterId(victim.id);
         world.recycleBin.rescueHits = 0;
         world.recycleBin.shakeTimer = 0.32;
         world.recycleBin.hitFlash = 0.85;
+        cursor.kidnapLockTargetId = null;
+        cursor.kidnapLiftPlan = null;
+        cursor.kidnapLiftProgress = 0;
+        cursor.kidnapTossTimer = 0;
+        cursor.grabAttemptDefenseCount = 0;
         addClickRipple(cursor, binDropX, bin.y + 18, '#F97316');
         events.capturedInBin = true;
         events.impactX = binDropX;
@@ -3426,6 +3661,32 @@ export function stepCursorAndCreatures(
         cursor.grabReachProgress = 0;
         cursor.modeTimer = 0;
       }
+    }
+  } else if (cursor.mode === 'binGrabCarry') {
+    cursor.visual = 'grab';
+    cursor.grabReachProgress = 1;
+    cursor.grabHoldTime += clampedDt;
+    const victim = findStickmanById(stickmen, cursor.targetStickmanId) ?? player;
+    if (victim.eliminated || victim.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, victim.id)) {
+      victim.cursorGrabbed = false;
+      cursor.kidnapLockTargetId = null;
+      cursor.mode = 'stalk';
+      cursor.visual = 'pointer';
+      cursor.grabReachProgress = 0;
+      cursor.decisionCooldown = 0.5;
+    } else {
+      // Hand off legacy binGrabCarry cleanly into the smooth curved lift + steady transit sequence
+      cursor.kidnapLockTargetId = victim.id;
+      cursor.kidnapLiftProgress = 0;
+      cursor.kidnapLiftPlan = buildCurvedLiftPlan(
+        cursor.x,
+        cursor.y,
+        world.recycleBin.rect,
+        world.width,
+        world.height
+      );
+      cursor.mode = 'binCurveLift';
+      cursor.modeTimer = 0;
     }
   } else if (cursor.mode === 'binRightClick') {
     cursor.visual = 'pointer';
@@ -3497,7 +3758,7 @@ export function stepCursorAndCreatures(
     }
   } else if (cursor.mode === 'distractedChase') {
     const target = findStickmanById(stickmen, cursor.distractedTargetId);
-    if (!target || target.eliminated || target.trappedInBin) {
+    if (!target || target.eliminated || target.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, target.id)) {
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
       cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
@@ -3514,7 +3775,7 @@ export function stepCursorAndCreatures(
         cursor.grabReachProgress = 0;
       }
       if (dist < 32 && cursor.modeTimer > 0.12 && target.dashTimer <= 0) {
-        if (!isStickmanEligibleForTrap(world, target)) {
+        if (!isStickmanEligibleForTrap(world, target) || isStickmanProtectedByHiddenPaintTrap(world, target.id)) {
           cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
           cursor.visual = 'pointer';
           cursor.grabReachProgress = 0;
@@ -3552,7 +3813,7 @@ export function stepCursorAndCreatures(
     cursor.grabReachProgress = 1;
     cursor.grabHoldTime += clampedDt;
     const target = findStickmanById(stickmen, cursor.distractedTargetId);
-    if (!target || target.eliminated || target.trappedInBin) {
+    if (!target || target.eliminated || target.trappedInBin || isStickmanProtectedByHiddenPaintTrap(world, target.id)) {
       if (target) target.cursorGrabbed = false;
       cursor.mode = world.recycleBin.trappedCharacterId ? 'binRightClick' : 'stalk';
       cursor.visual = 'pointer';
@@ -3751,55 +4012,70 @@ export function stepCursorAndCreatures(
       }
     }
   } else if (cursor.mode === 'grabApproach') {
-    const dL = Math.hypot(player.points.lFoot.x - cursor.x, player.points.lFoot.y - cursor.y);
-    const dR = Math.hypot(player.points.rFoot.x - cursor.x, player.points.rFoot.y - cursor.y);
-    const limbKey: 'lFoot' | 'rFoot' = dL <= dR ? 'lFoot' : 'rFoot';
-    const limbPt = player.points[limbKey];
-
-    const dist = steerCursorToward(cursor, limbPt.x, limbPt.y, world, clampedDt, 740, 3400);
-    if (dist < 175) {
-      cursor.visual = 'grab';
-      cursor.grabReachProgress = clamp(1 - (dist - 28) / 147, 0.08, 0.78);
-    } else {
-      cursor.visual = 'pointer';
-      cursor.grabReachProgress = 0;
-    }
-    if (dist < 28 && player.dashTimer <= 0 && player.hurtTimer <= 0) {
-      cursor.mode = 'grabCarry';
-      cursor.visual = 'grab';
-      cursor.grabReachProgress = 1;
-      cursor.grabbedLimb = limbKey;
-      cursor.grabHoldTime = 0;
-      cursor.modeTimer = 0;
-      player.cursorGrabbed = true;
-      player.wallClingSide = 0;
-      player.wallClingTimer = 0;
-      player.hangState = null;
-      player.hangPullUpTimer = 0;
-      player.ledgeClimbTimer = 0;
-      player.hangKickTimer = 0;
-      player.standingSurface = null;
-      player.insideWindowId = null;
-      player.grounded = false;
-      const throwRight = pPelvis.x < world.width * 0.5;
-      cursor.throwTargetX = throwRight ? world.width * 0.78 : world.width * 0.22;
-      cursor.throwTargetY = clamp(world.height * 0.3, 70, world.height - 260);
-      addClickRipple(cursor, limbPt.x, limbPt.y, '#F97316');
-      events.grabbedPlayer = true;
-      events.impactX = limbPt.x;
-      events.impactY = limbPt.y;
-    } else if (cursor.modeTimer > 2.1) {
+    if (isStickmanProtectedByHiddenPaintTrap(world, player.id)) {
+      player.cursorGrabbed = false;
       cursor.visual = 'pointer';
       cursor.grabReachProgress = 0;
       cursor.mode = 'stalk';
-      cursor.grabCooldown = 2.0;
       cursor.decisionCooldown = 0.5;
+    } else {
+      const dL = Math.hypot(player.points.lFoot.x - cursor.x, player.points.lFoot.y - cursor.y);
+      const dR = Math.hypot(player.points.rFoot.x - cursor.x, player.points.rFoot.y - cursor.y);
+      const limbKey: 'lFoot' | 'rFoot' = dL <= dR ? 'lFoot' : 'rFoot';
+      const limbPt = player.points[limbKey];
+
+      const dist = steerCursorToward(cursor, limbPt.x, limbPt.y, world, clampedDt, 740, 3400);
+      if (dist < 175) {
+        cursor.visual = 'grab';
+        cursor.grabReachProgress = clamp(1 - (dist - 28) / 147, 0.08, 0.78);
+      } else {
+        cursor.visual = 'pointer';
+        cursor.grabReachProgress = 0;
+      }
+      if (dist < 28 && player.dashTimer <= 0 && player.hurtTimer <= 0) {
+        cursor.mode = 'grabCarry';
+        cursor.visual = 'grab';
+        cursor.grabReachProgress = 1;
+        cursor.grabbedLimb = limbKey;
+        cursor.grabHoldTime = 0;
+        cursor.modeTimer = 0;
+        player.cursorGrabbed = true;
+        player.wallClingSide = 0;
+        player.wallClingTimer = 0;
+        player.hangState = null;
+        player.hangPullUpTimer = 0;
+        player.ledgeClimbTimer = 0;
+        player.hangKickTimer = 0;
+        player.standingSurface = null;
+        player.insideWindowId = null;
+        player.grounded = false;
+        const throwRight = pPelvis.x < world.width * 0.5;
+        cursor.throwTargetX = throwRight ? world.width * 0.78 : world.width * 0.22;
+        cursor.throwTargetY = clamp(world.height * 0.3, 70, world.height - 260);
+        addClickRipple(cursor, limbPt.x, limbPt.y, '#F97316');
+        events.grabbedPlayer = true;
+        events.impactX = limbPt.x;
+        events.impactY = limbPt.y;
+      } else if (cursor.modeTimer > 2.1) {
+        cursor.visual = 'pointer';
+        cursor.grabReachProgress = 0;
+        cursor.mode = 'stalk';
+        cursor.grabCooldown = 2.0;
+        cursor.decisionCooldown = 0.5;
+      }
     }
   } else if (cursor.mode === 'grabCarry') {
-    cursor.visual = 'grab';
-    cursor.grabReachProgress = 1;
-    cursor.grabHoldTime += clampedDt;
-    player.cursorGrabbed = true;
+    if (isStickmanProtectedByHiddenPaintTrap(world, player.id)) {
+      player.cursorGrabbed = false;
+      cursor.visual = 'pointer';
+      cursor.grabReachProgress = 0;
+      cursor.mode = 'stalk';
+      cursor.decisionCooldown = 0.5;
+    } else {
+      cursor.visual = 'grab';
+      cursor.grabReachProgress = 1;
+      cursor.grabHoldTime += clampedDt;
+      player.cursorGrabbed = true;
 
     const liftY = clamp(world.height * 0.22, 65, world.height - TASKBAR_HEIGHT - 220);
     // First lift straight up swiftly so the player clears the floor immediately and dangles upside-down cleanly
@@ -3848,6 +4124,7 @@ export function stepCursorAndCreatures(
       cursor.grabCooldown = 3.4;
       cursor.decisionCooldown = 1.0;
       cursor.modeTimer = 0;
+    }
     }
   } else if (cursor.mode === 'windowGrab') {
     const app = world.apps.find((a) => a.id === cursor.targetAppId);
@@ -4144,9 +4421,9 @@ export function stepCursorAndCreatures(
     const paint = world.apps.find((a) => a.id === 'paint')!;
     const escStage = cursor.drawEscalationStage ?? 0;
 
-    // Escalation Stage 2 / 3+: before drawing next threat, divert to trap an eligible player first (unless already done for this draw cycle)
+    // Escalation Stage 2 / 3+: before drawing next threat, divert to trap an eligible player inside Paint Studio first (unless already done for this draw cycle)
     if (escStage >= 2 && !cursor.postTrapResumeDraw) {
-      const eligible = stickmen.filter((s) => isStickmanEligibleForTrap(world, s));
+      const eligible = stickmen.filter((s) => isStickmanEligibleForTrap(world, s, true));
       if (eligible.length > 0) {
         const chosen =
           eligible.find((s) => s.id === player.id) ??
@@ -4299,6 +4576,7 @@ export function stepCursorAndCreatures(
                   creature.localOffsets[pi].dy += drawYOff;
                 }
               }
+              clampCreatureToPaintBounds(creature, world);
               creatures.push(creature);
               cursor.activeCreatureId = creature.id;
               cursor.drawSequenceCount = (cursor.drawSequenceCount ?? 0) + 1;
@@ -4347,6 +4625,7 @@ export function stepCursorAndCreatures(
           creature.points[i].prevY = creature.points[i].y;
         }
         clampCreatureToViewport(creature, world.width, world.height);
+        clampCreatureToPaintBounds(creature, world);
       }
 
       // Cursor stops drawing ONLY when the player closes/minimizes the Paint window
@@ -4424,9 +4703,9 @@ export function stepCursorAndCreatures(
     const paint = world.apps.find((a) => a.id === 'paint');
     const preTarget =
       findStickmanById(stickmen, cursor.trapTargetStickmanId) ??
-      stickmen.find((s) => isStickmanEligibleForTrap(world, s));
+      stickmen.find((s) => isStickmanEligibleForTrap(world, s, true));
 
-    if (!paint || !preTarget || !isStickmanEligibleForTrap(world, preTarget)) {
+    if (!paint || !preTarget || !isStickmanEligibleForTrap(world, preTarget, paint.status === 'open')) {
       cursor.postTrapResumeDraw = false;
       cursor.trapRectSelected = false;
       cursor.paintEdgeDragging = false;
@@ -4540,7 +4819,11 @@ export function stepCursorAndCreatures(
     cursor.grabReachProgress = 0;
     const target = findStickmanById(stickmen, cursor.trapTargetStickmanId);
     const paint = world.apps.find((a) => a.id === 'paint');
-    if (!target || !isStickmanEligibleForTrap(world, target) || !paint || paint.status !== 'open') {
+    const directRect =
+      target && paint && paint.status === 'open'
+        ? computeDirectPaintTrapRect(world, target)
+        : null;
+    if (!target || !isStickmanEligibleForTrap(world, target, true) || !directRect) {
       cursor.postTrapResumeDraw = false;
       cursor.trapRectSelected = false;
       cursor.mode = 'stalk';
@@ -4548,8 +4831,7 @@ export function stepCursorAndCreatures(
       cursor.grabReachProgress = 0;
       cursor.decisionCooldown = 0.5;
     } else {
-      // Draw the Paint box directly around target where they stand — no wall slam, no grab/yank!
-      const directRect = computeDirectPaintTrapRect(world, target);
+      // Draw the Paint box strictly inside Paint Studio around target — no wall slam, no grab/yank!
       const dist = steerCursorToward(cursor, directRect.x, directRect.y, world, clampedDt, 1450, 7400);
 
       if (dist < 26 || cursor.modeTimer > 0.72) {
@@ -4640,8 +4922,11 @@ export function stepCursorAndCreatures(
     } else {
       box.drawProgress = Math.min(1, box.drawProgress + clampedDt / 0.22);
       const ease = 1 - Math.pow(1 - box.drawProgress, 2);
-      const curX = box.startX + (box.endX - box.startX) * ease;
-      const curY = box.startY + (box.endY - box.startY) * ease;
+      const rawX = box.startX + (box.endX - box.startX) * ease;
+      const rawY = box.startY + (box.endY - box.startY) * ease;
+      const pBounds = getPaintDrawingWindowBounds(world);
+      const curX = pBounds ? clamp(rawX, pBounds.x, pBounds.x + pBounds.width) : rawX;
+      const curY = pBounds ? clamp(rawY, pBounds.y, pBounds.y + pBounds.height) : rawY;
       box.rect = {
         x: Math.min(box.startX, curX),
         y: Math.min(box.startY, curY),
@@ -4771,7 +5056,12 @@ export function stepCursorAndCreatures(
           const corner = selectTrapTightenCorner(cursor, box);
           box.tightenCorner = corner;
           box.tightenStartRect = { ...box.rect };
-          box.tightenTargetRect = computeTightenedTrapRect(box.rect, corner, target);
+          box.tightenTargetRect = computeKidnapTightenedTrapRect(
+            box.rect,
+            corner,
+            target?.points.pelvis.x,
+            getPaintDrawingWindowBounds(world)
+          );
           cursor.trapGrabbedCorner = corner;
 
           events.paintBoxReinforced = true;
@@ -4804,27 +5094,39 @@ export function stepCursorAndCreatures(
         cursor.decisionCooldown = 0.5;
       }
     } else {
-      const corner: TrapBoxCorner =
+      const handle: TrapBoxHandle =
         box.tightenCorner ?? cursor.trapGrabbedCorner ?? selectTrapTightenCorner(cursor, box);
-      box.tightenCorner = corner;
+      box.tightenCorner = handle;
+      cursor.trapGrabbedCorner = handle;
       const startRect = box.tightenStartRect ?? { ...box.rect };
       if (!box.tightenStartRect) box.tightenStartRect = startRect;
+      const paintBounds = getPaintDrawingWindowBounds(world);
       const targetRect =
-        box.tightenTargetRect ?? computeTightenedTrapRect(startRect, corner, target);
+        box.tightenTargetRect ??
+        computeKidnapTightenedTrapRect(startRect, handle, target?.points.pelvis.x, paintBounds);
       if (!box.tightenTargetRect) box.tightenTargetRect = targetRect;
 
       if ((box.tightenProgress ?? 0) <= 0.001) {
-        const cornerPt = getTrapBoxCornerCoords(box.rect, corner);
-        const dist = steerCursorToward(cursor, cornerPt.x, cornerPt.y, world, clampedDt, 2400, 15000);
-        cursor.visual = dist < 34 ? 'grab' : 'pointer';
-        cursor.grabReachProgress = dist < 44 ? 1 : 0;
-        if (dist < 14 || cursor.modeTimer >= 0.22) {
+        const handlePt = getTrapBoxHandleCoords(box.rect, handle);
+        const dist = steerCursorToward(cursor, handlePt.x, handlePt.y, world, clampedDt, 3200, 22000);
+        cursor.visual = dist < 44 ? 'grab' : 'pointer';
+        cursor.grabReachProgress = dist < 44 ? clamp(1 - (dist - 12) / 32, 0.2, 1) : 0;
+        if (dist <= 12) {
+          cursor.x = clamp(handlePt.x, 10, world.width - 10);
+          cursor.y = clamp(handlePt.y, 10, world.height - 10);
+          cursor.vx = 0;
+          cursor.vy = 0;
           box.tightenProgress = 0.01;
           box.tightenStartRect = { ...box.rect };
-          box.tightenTargetRect = computeTightenedTrapRect(box.rect, corner, target);
+          box.tightenTargetRect = computeKidnapTightenedTrapRect(
+            box.rect,
+            handle,
+            target?.points.pelvis.x,
+            paintBounds
+          );
           cursor.visual = 'grab';
           cursor.grabReachProgress = 1;
-          addClickRipple(cursor, cornerPt.x, cornerPt.y, box.color);
+          addClickRipple(cursor, handlePt.x, handlePt.y, box.color);
         }
       } else {
         cursor.visual = 'grab';
@@ -4844,8 +5146,11 @@ export function stepCursorAndCreatures(
         if (target) {
           nudgeStickmanInsideBoxRect(box, target);
         }
-        const liveCornerPt = getTrapBoxCornerCoords(box.rect, corner);
-        steerCursorToward(cursor, liveCornerPt.x, liveCornerPt.y, world, clampedDt, 2200, 14000);
+        const liveHandlePt = getTrapBoxHandleCoords(box.rect, handle);
+        cursor.x = clamp(liveHandlePt.x, 10, world.width - 10);
+        cursor.y = clamp(liveHandlePt.y, 10, world.height - 10);
+        cursor.vx = 0;
+        cursor.vy = 0;
 
         if (box.tightenProgress >= 1) {
           box.rect = { ...targetRect };
@@ -4866,7 +5171,7 @@ export function stepCursorAndCreatures(
           cursor.trapLowerProgress = 0;
           cursor.mode = 'trapLowerThickness';
           cursor.modeTimer = 0;
-          addClickRipple(cursor, liveCornerPt.x, liveCornerPt.y, box.color);
+          addClickRipple(cursor, liveHandlePt.x, liveHandlePt.y, box.color);
         }
       }
     }
@@ -5729,7 +6034,12 @@ export function stepCursorAndCreatures(
         }
 
         // Thrown sword hitting Cursor directly (interrupts drawing OR distracts Cursor during Recycle Bin flow)
-        if (!hitSomething && cursor.stunTimer <= 0 && Math.hypot(sw.x - cursor.x, sw.y - cursor.y) < 36) {
+        if (
+          !hitSomething &&
+          cursor.stunTimer <= 0 &&
+          canKidnappedPlayerHitCursor(cursor, swordUser.id) &&
+          Math.hypot(sw.x - cursor.x, sw.y - cursor.y) < 36
+        ) {
           if (cursor.mode === 'drawing' || cursor.mode === 'drawMoveToPaint') {
             if (swInsidePaint) {
               interruptActiveDrawingFromCombat(

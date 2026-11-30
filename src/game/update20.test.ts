@@ -89,7 +89,9 @@ test('Update20 Req 1: Drawn Stage 2 box stays un-thickened (3.5) until Thickness
   openAppFromStickman(sim.world, 'paint');
   for (let i = 0; i < 30; i++) stepDesktopWorld(sim.world, 1 / 60);
 
-  placeStickman(sim.player, 620, 720 - TASKBAR_HEIGHT - 44);
+  const paintApp = sim.world.apps.find((a) => a.id === 'paint')!;
+  placeStickman(sim.player, 620, paintApp.currentRect.y + paintApp.currentRect.height - 50);
+  sim.player.insideWindowId = 'paint';
   placeStickman(sim.redPlayer, 380, 720 - TASKBAR_HEIGHT - 44);
   sim.cursor.paintTrapTotalCount = 1; // Triggers Stage 2 trap
   sim.cursor.mode = 'trapMoveToPaintRect';
@@ -191,8 +193,15 @@ test('Update20 Req 1b: All four corner grabs (topLeft, topRight, bottomLeft, bot
     openAppFromStickman(sim.world, 'paint');
     for (let i = 0; i < 20; i++) stepDesktopWorld(sim.world, 1 / 60);
 
-    const startRect = { x: 560, y: 720 - TASKBAR_HEIGHT - 104, width: 96, height: 104 };
+    const paintApp = sim.world.apps.find((a) => a.id === 'paint')!;
+    const startRect = {
+      x: paintApp.currentRect.x + 140,
+      y: paintApp.currentRect.y + paintApp.currentRect.height - 110,
+      width: 96,
+      height: 104,
+    };
     placeStickman(sim.player, startRect.x + startRect.width * 0.5, startRect.y + startRect.height * 0.5);
+    sim.player.insideWindowId = 'paint';
     const box = makeClosedTrapBox({
       id: 950,
       rect: { ...startRect },
