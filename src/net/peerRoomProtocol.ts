@@ -19,7 +19,8 @@ export type PeerClientMessage =
   | { type: 'peer:hello'; clientId: string; name?: string }
   | { type: 'peer:select_character'; character: StageCharacterId | null }
   | { type: 'peer:set_ready'; ready: boolean }
-  | { type: 'game:actor_sync'; state: RemoteActorPoseSync };
+  | { type: 'game:actor_sync'; state: RemoteActorPoseSync }
+  | { type: 'game:wifi_sync'; wifiConnected: boolean };
 
 export type PeerHostMessage =
   | { type: 'room:state'; room: RoomState; slots: CharacterSlotSnapshot[] }
@@ -30,6 +31,11 @@ export type PeerHostMessage =
       clientId: string;
       character: StageCharacterId;
       state: RemoteActorPoseSync;
+    }
+  | {
+      type: 'game:wifi_sync';
+      clientId: string;
+      wifiConnected: boolean;
     };
 
 export function generatePeerRoomCode(length = 6): string {
@@ -70,6 +76,10 @@ export interface HostMessageHandleResult {
     clientId: string;
     character: StageCharacterId;
     state: RemoteActorPoseSync;
+  };
+  relayWifiSync?: {
+    clientId: string;
+    wifiConnected: boolean;
   };
 }
 
@@ -125,6 +135,23 @@ export function handlePeerHostMessage(
         clientId: senderClientId,
         character: player.selectedCharacter,
         state: msg.state,
+      },
+    };
+  }
+
+  if (msg.type === 'game:wifi_sync') {
+    if (room.phase !== 'playing') {
+      return { broadcastState: false };
+    }
+    const player = room.players.find((p) => p.clientId === senderClientId);
+    if (!player) {
+      return { broadcastState: false };
+    }
+    return {
+      broadcastState: false,
+      relayWifiSync: {
+        clientId: senderClientId,
+        wifiConnected: Boolean(msg.wifiConnected),
       },
     };
   }

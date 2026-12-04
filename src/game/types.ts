@@ -1,6 +1,6 @@
 export type GamePhase = 'title' | 'playing' | 'paused';
 
-export type AppId = 'notepad' | 'paint' | 'browser' | 'terminal';
+export type AppId = 'notepad' | 'paint' | 'browser' | 'terminal' | 'settings' | 'taskManager';
 
 export type WindowLifecycle =
   | 'closed'
@@ -156,7 +156,11 @@ export type InteractTargetKind =
   | 'browserAd'
   | 'browserScrollUp'
   | 'browserScrollDown'
-  | 'warningDismiss';
+  | 'warningDismiss'
+  | 'trayDateTime'
+  | 'notificationWifi'
+  | 'settingsTaskManager'
+  | 'settingsWifi';
 
 export interface InteractReachState {
   active: boolean;
@@ -457,6 +461,7 @@ export interface TaskbarApp {
   interactionPulse: number;
   customExpandLevel?: number;
   targetExpandLevel?: number;
+  pinnedToTaskbar?: boolean;
 }
 
 export interface StartMenuState {
@@ -470,12 +475,84 @@ export interface StartMenuState {
   itemRects: Array<{ id: AppId; rect: Rect }>;
 }
 
+export type CpuBreakdownCategory =
+  | 'base'
+  | 'windowSmall'
+  | 'windowLarge'
+  | 'drawingActive'
+  | 'browserTabIdle'
+  | 'browserTabActive'
+  | 'looseItem'
+  | 'wifiOff'
+  | 'reservedHook';
+
+export interface CpuBreakdownItem {
+  id: string;
+  label: string;
+  sublabel?: string;
+  category: CpuBreakdownCategory;
+  cpuPercent: number;
+  count?: number;
+}
+
+export interface CpuBreakdownSnapshot {
+  baseCpu: number;
+  totalCpu: number;
+  rawTotalCpu: number;
+  overThreshold: boolean;
+  items: CpuBreakdownItem[];
+}
+
+export interface CpuDeltaIndicator {
+  delta: number;
+  totalAfter: number;
+  timer: number;
+  duration: number;
+}
+
+export interface NotificationEntry {
+  id: number;
+  title: string;
+  detail: string;
+  tone: 'info' | 'warn' | 'ok';
+  timeLabel: string;
+}
+
+export interface NotificationPanelState {
+  isOpen: boolean;
+  animProgress: number;
+  panelRect: Rect;
+  targetPanelRect: Rect;
+  wifiToggleRect: Rect;
+  notifications: NotificationEntry[];
+  nextNotificationId: number;
+}
+
+export interface SettingsWindowState {
+  taskManagerButtonRect: Rect;
+  wifiToggleRect: Rect;
+}
+
+export interface TaskManagerWindowState {
+  scrollOffset: number;
+  maxScroll: number;
+  listRect: Rect;
+}
+
 export interface SystemMetricsState {
   cpuUsage: number;
+  targetCpu?: number;
+  lastRecordedCpu?: number;
   temperatureC: number;
   wifiConnected: boolean;
   languageCode: string;
   antivirusActive: boolean;
+  antivirusStoreLoadActive?: boolean;
+  recycleBinDeleteLoadDelta?: number;
+  activeCursorDrawing?: boolean;
+  looseSwordCount?: number;
+  cpuBreakdown?: CpuBreakdownSnapshot;
+  cpuDeltaIndicator?: CpuDeltaIndicator | null;
   dateLabel?: string;
   cpuIconRect: Rect;
   tempIconRect: Rect;
@@ -1118,6 +1195,9 @@ export interface DesktopWorld {
   windowOrder: AppId[];
   startMenu: StartMenuState;
   systemMetrics: SystemMetricsState;
+  notificationPanel: NotificationPanelState;
+  settingsWindow: SettingsWindowState;
+  taskManagerWindow: TaskManagerWindowState;
   contextMenu: ContextMenuState;
   recycleBin: RecycleBinState;
   downloadedFile: DownloadedFileState;

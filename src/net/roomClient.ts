@@ -65,6 +65,11 @@ type WsServerMessage =
       clientId: string;
       character: StageCharacterId;
       state: RemoteActorPoseSync;
+    }
+  | {
+      type: 'game:wifi_sync';
+      clientId: string;
+      wifiConnected: boolean;
     };
 
 export type RoomClientListener = (snapshot: RoomClientSnapshot) => void;
@@ -74,6 +79,7 @@ export type ActorSyncListener = (
   state: RemoteActorPoseSync,
   senderClientId: string
 ) => void;
+export type WifiSyncListener = (wifiConnected: boolean, senderClientId: string) => void;
 
 const PEER_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -102,6 +108,7 @@ class RoomConnectionClient {
   private listeners = new Set<RoomClientListener>();
   private matchStartListeners = new Set<MatchStartListener>();
   private actorSyncListeners = new Set<ActorSyncListener>();
+  private wifiSyncListeners = new Set<WifiSyncListener>();
 
   private snapshot: RoomClientSnapshot = {
     connected: false,
@@ -182,7 +189,8 @@ class RoomConnectionClient {
           !hasOpenPeerDataConn &&
           ((msg.type === 'room:state' && (msg.room.players.length > 1 || this.peerRelayActive)) ||
             (msg.type === 'room:match_started' && this.peerRelayActive) ||
-            (msg.type === 'game:actor_sync' && this.peerRelayActive));
+            (msg.type === 'game:actor_sync' && this.peerRelayActive) ||
+            (msg.type === 'game:wifi_sync' && this.peerRelayActive));
         const allowGuestRelay = this.peerRole === 'guest' && this.peerRelayActive;
 
         if (!allowHostRelay && !allowGuestRelay) {
@@ -227,6 +235,11 @@ class RoomConnectionClient {
         if (msg.type === 'game:actor_sync') {
           for (const fn of this.actorSyncListeners) {
             fn(msg.character, msg.state, msg.clientId);
+          }
+        }
+        if (msg.type === 'game:wifi_sync') {
+          for (const fn of this.wifiSyncListeners) {
+            fn(msg.wifiConnected, msg.clientId);
           }
         }
         return;
@@ -279,6 +292,12 @@ class RoomConnectionClient {
           fn(msg.character, msg.state, msg.clientId);
         }
       }
+
+      if (msg.type === 'game:wifi_sync') {
+        for (const fn of this.wifiSyncListeners) {
+          fn(msg.wifiConnected, msg.clientId);
+        }
+      }
     };
 
     socket.onclose = () => {
@@ -322,6 +341,13 @@ class RoomConnectionClient {
     this.actorSyncListeners.add(listener);
     return () => {
       this.actorSyncListeners.delete(listener);
+    };
+  }
+
+  public onWifiSync(listener: WifiSyncListener): () => void {
+    this.wifiSyncListeners.add(listener);
+    return () => {
+      this.wifiSyncListeners.delete(listener);
     };
   }
 
@@ -501,6 +527,27 @@ class RoomConnectionClient {
     this.ws.send(JSON.stringify({ type: 'game:actor_sync', state }));
   }
 
+  public sendWifiSync(wifiConnected: boolean): void {
+    const cleanWifi = Boolean(wifiConnected);
+    if (this.snapshot.transport === 'peerjs' && !this.peerRelayActive) {
+      if (this.peerRole === 'host' && this.peerHostRoom && this.snapshot.clientId) {
+        this.broadcastPeerPayload({
+          type: 'game:wifi_sync',
+          clientId: this.snapshot.clientId,
+          wifiConnected: cleanWifi,
+        });
+        return;
+      }
+      if (this.peerRole === 'guest' && this.peerHostConn?.open) {
+        this.sendToHostPeer({ type: 'game:wifi_sync', wifiConnected: cleanWifi });
+      }
+      return;
+    }
+
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'game:wifi_sync', wifiConnected: cleanWifi }));
+  }
+
   // =====================================================================
   // PEERJS REAL P2P HOST & JOIN IMPLEMENTATION
   // =====================================================================
@@ -635,6 +682,21 @@ class RoomConnectionClient {
           clientId: result.relayActorSync.clientId,
           character: result.relayActorSync.character,
           state: result.relayActorSync.state,
+        };
+        for (const [peerId, peerConn] of this.peerGuestConns.entries()) {
+          if (peerId !== guestPeerId && peerConn.open) {
+            this.safePeerSend(peerConn, relayMsg);
+          }
+        }
+      }
+      if (result.relayWifiSync) {
+        for (const fn of this.wifiSyncListeners) {
+          fn(result.relayWifiSync.wifiConnected, result.relayWifiSync.clientId);
+        }
+        const relayMsg: PeerHostMessage = {
+          type: 'game:wifi_sync',
+          clientId: result.relayWifiSync.clientId,
+          wifiConnected: result.relayWifiSync.wifiConnected,
         };
         for (const [peerId, peerConn] of this.peerGuestConns.entries()) {
           if (peerId !== guestPeerId && peerConn.open) {
@@ -789,6 +851,12 @@ class RoomConnectionClient {
         if (msg.type === 'game:actor_sync') {
           for (const fn of this.actorSyncListeners) {
             fn(msg.character, msg.state, msg.clientId);
+          }
+        }
+
+        if (msg.type === 'game:wifi_sync') {
+          for (const fn of this.wifiSyncListeners) {
+            fn(msg.wifiConnected, msg.clientId);
           }
         }
       });

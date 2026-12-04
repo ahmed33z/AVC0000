@@ -36,6 +36,12 @@ import {
   syncPaintToolsDockLayout,
 } from './paintToolCombat';
 import {
+  BASE_SYSTEM_CPU,
+  CpuCalculationOptions,
+  stepCpuDeltaIndicator,
+  syncSystemMetricsCpu,
+} from './systemCpu';
+import {
   AppId,
   BrowserPageEntry,
   BrowserPageKind,
@@ -183,6 +189,7 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       title: 'المفكرة — Notepad',
       shortLabel: 'المفكرة',
       accent: '#38BDF8',
+      pinnedToTaskbar: true,
       initialMinimized: true,
       status: 'minimized',
       taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
@@ -219,6 +226,7 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       title: 'الرسام — Paint Studio',
       shortLabel: 'الرسام',
       accent: '#FB923C',
+      pinnedToTaskbar: true,
       initialMinimized: false,
       status: 'closed',
       taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
@@ -255,6 +263,7 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       title: 'المتصفح — Animator Web',
       shortLabel: 'المتصفح',
       accent: '#34D399',
+      pinnedToTaskbar: true,
       initialMinimized: true,
       status: 'minimized',
       taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
@@ -291,6 +300,7 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       title: 'الطرفية — System Shell',
       shortLabel: 'الطرفية',
       accent: '#A78BFA',
+      pinnedToTaskbar: true,
       initialMinimized: false,
       status: 'closed',
       taskbarRect: { x: 0, y: 0, width: 110, height: 38 },
@@ -303,6 +313,80 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
         minH: 170,
         maxW: 440,
         maxH: 235,
+      },
+      animProgress: 0,
+      isMaximized: false,
+      maximizeProgress: 0,
+      pushOffsetX: 0,
+      pushVx: 0,
+      dragOffsetY: 0,
+      dragVy: 0,
+      prevRect: { x: 0, y: 0, width: 0, height: 0 },
+      currentRect: { x: 0, y: 0, width: 0, height: 0 },
+      minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      maximizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      closeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      minimizeHitFlash: 0,
+      maximizeHitFlash: 0,
+      xHitFlash: 0,
+      openBounce: 0,
+      interactionPulse: 0,
+    },
+    {
+      id: 'settings',
+      title: 'الإعدادات — Settings',
+      shortLabel: 'الإعدادات',
+      accent: '#60A5FA',
+      pinnedToTaskbar: false,
+      initialMinimized: false,
+      status: 'closed',
+      taskbarRect: { x: 0, y: 0, width: 0, height: 0 },
+      windowLayout: {
+        xRatio: 0.16,
+        yRatio: 0.16,
+        wRatio: 0.29,
+        hRatio: 0.31,
+        minW: 270,
+        minH: 205,
+        maxW: 420,
+        maxH: 265,
+      },
+      animProgress: 0,
+      isMaximized: false,
+      maximizeProgress: 0,
+      pushOffsetX: 0,
+      pushVx: 0,
+      dragOffsetY: 0,
+      dragVy: 0,
+      prevRect: { x: 0, y: 0, width: 0, height: 0 },
+      currentRect: { x: 0, y: 0, width: 0, height: 0 },
+      minimizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      maximizeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      closeButtonRect: { x: 0, y: 0, width: CLOSE_BTN_WIDTH, height: CLOSE_BTN_HEIGHT },
+      minimizeHitFlash: 0,
+      maximizeHitFlash: 0,
+      xHitFlash: 0,
+      openBounce: 0,
+      interactionPulse: 0,
+    },
+    {
+      id: 'taskManager',
+      title: 'مدير المهام — Task Manager',
+      shortLabel: 'المهام',
+      accent: '#22D3EE',
+      pinnedToTaskbar: false,
+      initialMinimized: false,
+      status: 'closed',
+      taskbarRect: { x: 0, y: 0, width: 0, height: 0 },
+      windowLayout: {
+        xRatio: 0.47,
+        yRatio: 0.13,
+        wRatio: 0.34,
+        hRatio: 0.44,
+        minW: 300,
+        minH: 245,
+        maxW: 470,
+        maxH: 360,
       },
       animProgress: 0,
       isMaximized: false,
@@ -335,25 +419,65 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       animProgress: 0,
       autoCloseTimer: 0,
       buttonRect: { x: 12, y: height - TASKBAR_HEIGHT + 7, width: 40, height: 40 },
-      targetMenuRect: { x: 12, y: height - TASKBAR_HEIGHT - 220, width: 220, height: 212 },
-      prevMenuRect: { x: 12, y: height - TASKBAR_HEIGHT, width: 220, height: 0 },
-      menuRect: { x: 12, y: height - TASKBAR_HEIGHT, width: 220, height: 0 },
+      targetMenuRect: { x: 12, y: height - TASKBAR_HEIGHT - 256, width: 240, height: 248 },
+      prevMenuRect: { x: 12, y: height - TASKBAR_HEIGHT, width: 240, height: 0 },
+      menuRect: { x: 12, y: height - TASKBAR_HEIGHT, width: 240, height: 0 },
       itemRects: [],
     },
     openCount: 0,
     closedCount: 0,
     systemMetrics: {
-      cpuUsage: 18,
-      temperatureC: 42,
+      cpuUsage: BASE_SYSTEM_CPU,
+      targetCpu: BASE_SYSTEM_CPU,
+      lastRecordedCpu: BASE_SYSTEM_CPU,
+      temperatureC: 41,
       wifiConnected: true,
       languageCode: 'EN',
       antivirusActive: false,
+      antivirusStoreLoadActive: false,
+      recycleBinDeleteLoadDelta: 0,
+      activeCursorDrawing: false,
+      looseSwordCount: 0,
+      cpuDeltaIndicator: null,
       cpuIconRect: { x: 0, y: 0, width: 56, height: 32 },
       tempIconRect: { x: 0, y: 0, width: 58, height: 32 },
       wifiIconRect: { x: 0, y: 0, width: 28, height: 32 },
       dateIconRect: { x: 0, y: 0, width: 54, height: 32 },
       languageIconRect: { x: 0, y: 0, width: 30, height: 32 },
       shieldIconRect: { x: 0, y: 0, width: 0, height: 32 },
+    },
+    notificationPanel: {
+      isOpen: false,
+      animProgress: 0,
+      panelRect: { x: width - 314, y: height - TASKBAR_HEIGHT, width: 300, height: 0 },
+      targetPanelRect: { x: width - 314, y: height - TASKBAR_HEIGHT - 274, width: 300, height: 266 },
+      wifiToggleRect: { x: 0, y: 0, width: 0, height: 0 },
+      notifications: [
+        {
+          id: 1,
+          title: 'النظام جاهز',
+          detail: 'نواة النظام تعمل بشكل مستقر',
+          tone: 'ok',
+          timeLabel: 'الآن',
+        },
+        {
+          id: 2,
+          title: 'الشبكة متصلة',
+          detail: 'الاتصال نشط ومستعد للتحديثات',
+          tone: 'info',
+          timeLabel: 'الآن',
+        },
+      ],
+      nextNotificationId: 3,
+    },
+    settingsWindow: {
+      taskManagerButtonRect: { x: 0, y: 0, width: 0, height: 0 },
+      wifiToggleRect: { x: 0, y: 0, width: 0, height: 0 },
+    },
+    taskManagerWindow: {
+      scrollOffset: 0,
+      maxScroll: 0,
+      listRect: { x: 0, y: 0, width: 0, height: 0 },
     },
     contextMenu: {
       isOpen: false,
@@ -428,6 +552,8 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
   };
 
   layoutDesktopWorld(world, width, height);
+  syncSystemMetricsCpu(world);
+  world.systemMetrics.cpuDeltaIndicator = null;
   return world;
 }
 
@@ -544,16 +670,123 @@ function updateStartMenuCurrentRect(world: DesktopWorld): void {
   };
 
   const compact = world.width < 640;
-  const menuW = compact ? 196 : 228;
-  sm.itemRects = world.apps.map((app, idx) => ({
-    id: app.id,
+  const menuW = compact ? 206 : 240;
+  const coreIds: AppId[] = ['notepad', 'paint', 'browser', 'terminal'];
+  const items: Array<{ id: AppId; rect: Rect }> = [];
+  coreIds.forEach((id, idx) => {
+    items.push({
+      id,
+      rect: {
+        x: sm.menuRect.x + 10,
+        y: sm.menuRect.y + 38 + idx * 38,
+        width: menuW - 20,
+        height: 33,
+      },
+    });
+  });
+  // Divider gap + prominent Settings entry at bottom of Start Menu
+  items.push({
+    id: 'settings',
     rect: {
       x: sm.menuRect.x + 10,
-      y: sm.menuRect.y + 44 + idx * 40,
+      y: sm.menuRect.y + 38 + coreIds.length * 38 + 12,
       width: menuW - 20,
-      height: 34,
+      height: 36,
     },
-  }));
+  });
+  sm.itemRects = items;
+}
+
+export function layoutNotificationPanel(world: DesktopWorld): void {
+  const np = world.notificationPanel;
+  const barY = world.height - world.taskbarHeight;
+  const compact = world.width < 640;
+  const panelW = compact ? Math.min(280, world.width - 20) : Math.min(316, Math.max(276, Math.round(world.width * 0.22)));
+  const panelH = compact ? 250 : 268;
+  const panelX = Math.max(10, world.width - panelW - 14);
+  const targetY = Math.max(14, barY - panelH - 8);
+  np.targetPanelRect = { x: panelX, y: targetY, width: panelW, height: panelH };
+
+  if (np.animProgress <= 0.001) {
+    np.panelRect = { x: panelX, y: barY, width: panelW, height: 0 };
+    np.wifiToggleRect = { x: 0, y: 0, width: 0, height: 0 };
+    return;
+  }
+
+  const t = clamp(np.animProgress, 0, 1);
+  const curH = panelH * t;
+  const curY = barY - 8 - curH;
+  np.panelRect = { x: panelX, y: curY, width: panelW, height: curH };
+
+  np.wifiToggleRect = {
+    x: panelX + 14,
+    y: curY + 114,
+    width: panelW - 28,
+    height: 46,
+  };
+}
+
+export function layoutSettingsAndTaskManagerRects(world: DesktopWorld): void {
+  const settingsApp = world.apps.find((a) => a.id === 'settings');
+  if (
+    settingsApp &&
+    (settingsApp.status === 'open' || settingsApp.status === 'opening') &&
+    settingsApp.animProgress > 0.35
+  ) {
+    const r = settingsApp.currentRect;
+    const bodyY = r.y + WINDOW_TITLEBAR_HEIGHT;
+    const bodyH = Math.max(0, r.height - WINDOW_TITLEBAR_HEIGHT);
+    const padX = Math.min(18, Math.max(10, r.width * 0.05));
+    const innerW = Math.max(80, r.width - padX * 2);
+    const wifiH = Math.min(40, Math.max(32, bodyH * 0.2));
+    const tmH = Math.min(50, Math.max(38, bodyH * 0.27));
+    world.settingsWindow.wifiToggleRect = {
+      x: r.x + padX,
+      y: bodyY + 58,
+      width: innerW,
+      height: wifiH,
+    };
+    world.settingsWindow.taskManagerButtonRect = {
+      x: r.x + padX,
+      y: bodyY + 58 + wifiH + 10,
+      width: innerW,
+      height: tmH,
+    };
+  } else {
+    world.settingsWindow.wifiToggleRect = { x: 0, y: 0, width: 0, height: 0 };
+    world.settingsWindow.taskManagerButtonRect = { x: 0, y: 0, width: 0, height: 0 };
+  }
+
+  const tmApp = world.apps.find((a) => a.id === 'taskManager');
+  if (
+    tmApp &&
+    (tmApp.status === 'open' || tmApp.status === 'opening') &&
+    tmApp.animProgress > 0.35
+  ) {
+    const r = tmApp.currentRect;
+    const bodyY = r.y + WINDOW_TITLEBAR_HEIGHT;
+    const listY = bodyY + 74;
+    const listH = Math.max(40, r.y + r.height - listY - 10);
+    world.taskManagerWindow.listRect = {
+      x: r.x + 12,
+      y: listY,
+      width: Math.max(80, r.width - 24),
+      height: listH,
+    };
+    const itemCount = world.systemMetrics.cpuBreakdown?.items.length ?? 0;
+    const rowH = 26;
+    const contentH = itemCount * rowH + 6;
+    world.taskManagerWindow.maxScroll = Math.max(0, contentH - listH);
+    world.taskManagerWindow.scrollOffset = clamp(
+      world.taskManagerWindow.scrollOffset,
+      0,
+      world.taskManagerWindow.maxScroll
+    );
+  } else {
+    world.taskManagerWindow.listRect = { x: 0, y: 0, width: 0, height: 0 };
+    world.taskManagerWindow.maxScroll = 0;
+    world.taskManagerWindow.scrollOffset = 0;
+  }
 }
 
 export function layoutSystemTray(world: DesktopWorld): void {
@@ -608,17 +841,26 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
 
   layoutSystemTray(world);
 
+  const visibleTaskbarApps = world.apps.filter(
+    (app) => app.pinnedToTaskbar !== false || app.status !== 'closed'
+  );
   const trayReserve = Math.max(compact ? 226 : 272, width - world.systemMetrics.cpuIconRect.x + 10);
   const availableW = Math.max(150, width - (startX + startSize + 14) - trayReserve);
   const gap = compact ? 5 : 10;
+  const visibleCount = Math.max(1, visibleTaskbarApps.length);
   const slotW = clamp(
-    (availableW - gap * (world.apps.length - 1)) / world.apps.length,
+    (availableW - gap * (visibleCount - 1)) / visibleCount,
     36,
     compact ? 84 : 126
   );
 
   let cursorX = startX + startSize + (compact ? 8 : 14);
+  const visibleSet = new Set(visibleTaskbarApps.map((a) => a.id));
   for (const app of world.apps) {
+    if (!visibleSet.has(app.id)) {
+      app.taskbarRect = { x: 0, y: 0, width: 0, height: 0 };
+      continue;
+    }
     app.taskbarRect = {
       x: cursorX,
       y: barY + 7,
@@ -644,8 +886,8 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
     height: 58,
   };
 
-  const menuW = compact ? 196 : 228;
-  const menuH = 216;
+  const menuW = compact ? 206 : 240;
+  const menuH = 250;
   const menuX = 12;
   const menuY = Math.max(20, barY - menuH - 6);
   world.startMenu.targetMenuRect = { x: menuX, y: menuY, width: menuW, height: menuH };
@@ -657,6 +899,8 @@ export function layoutDesktopWorld(world: DesktopWorld, width: number, height: n
   updateBrowserLayoutRects(world);
   updatePaintLayoutRects(world);
   layoutNotepadLetters(world);
+  layoutNotificationPanel(world);
+  layoutSettingsAndTaskManagerRects(world);
 }
 
 const CONTEXT_MENU_DEFINITIONS: Array<{
@@ -758,20 +1002,88 @@ export function updateContextMenuHover(
   return found;
 }
 
+export function pushSystemNotification(
+  world: DesktopWorld,
+  title: string,
+  detail: string,
+  tone: 'info' | 'warn' | 'ok' = 'info'
+): void {
+  const np = world.notificationPanel;
+  const now = new Date();
+  const timeLabel = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  np.notifications.unshift({
+    id: np.nextNotificationId++,
+    title,
+    detail,
+    tone,
+    timeLabel,
+  });
+  if (np.notifications.length > 4) {
+    np.notifications.length = 4;
+  }
+}
+
+export function toggleNotificationPanel(
+  world: DesktopWorld,
+  forceOpen?: boolean
+): boolean {
+  const next = forceOpen !== undefined ? forceOpen : !world.notificationPanel.isOpen;
+  world.notificationPanel.isOpen = next;
+  if (next) {
+    world.startMenu.isOpen = false;
+  }
+  layoutNotificationPanel(world);
+  return next;
+}
+
+export function setSystemWifiConnected(
+  world: DesktopWorld,
+  connected: boolean,
+  options?: CpuCalculationOptions
+): boolean {
+  const changed = world.systemMetrics.wifiConnected !== connected;
+  world.systemMetrics.wifiConnected = connected;
+  if (changed) {
+    syncSystemMetricsCpu(world, options);
+    updateBrowserLayoutRects(world);
+    pushSystemNotification(
+      world,
+      connected ? 'تم تشغيل الواي فاي' : 'تم إيقاف الواي فاي',
+      connected ? 'تمت استعادة اتصال الشبكة' : 'وضع توفير الطاقة وتقليل المعالج',
+      connected ? 'ok' : 'warn'
+    );
+  }
+  return changed;
+}
+
+export function toggleSystemWifi(
+  world: DesktopWorld,
+  options?: CpuCalculationOptions
+): boolean {
+  const next = !world.systemMetrics.wifiConnected;
+  setSystemWifiConnected(world, next, options);
+  return next;
+}
+
+export function scrollTaskManagerBy(world: DesktopWorld, deltaY: number): void {
+  const tm = world.taskManagerWindow;
+  tm.scrollOffset = clamp(tm.scrollOffset + deltaY, 0, tm.maxScroll);
+}
+
 export function stepSystemMetrics(
   world: DesktopWorld,
   activeCreatureCount: number,
   isCursorBusy: boolean,
-  dt: number
+  dt: number,
+  options?: CpuCalculationOptions
 ): void {
-  const targetCpu = clamp(
-    14 + world.openCount * 8 + activeCreatureCount * 15 + (isCursorBusy ? 7 : 0),
-    8,
-    100
-  );
-  const targetTemp = clamp(38 + targetCpu * 0.34, 34, 105);
+  const syncRes = syncSystemMetricsCpu(world, {
+    ...options,
+    activeCreatureCount,
+    isCursorBusy,
+  });
+  const targetTemp = clamp(38 + syncRes.nextCpu * 0.38, 34, 105);
   const alpha = 1 - Math.exp(-Math.max(0.001, dt) * 1.4);
-  world.systemMetrics.cpuUsage += (targetCpu - world.systemMetrics.cpuUsage) * alpha;
   world.systemMetrics.temperatureC += (targetTemp - world.systemMetrics.temperatureC) * alpha;
 }
 
@@ -1571,7 +1883,50 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
   }
   updateStartMenuCurrentRect(world);
 
+  // Notification panel smooth rise/close
+  if (world.notificationPanel.isOpen) {
+    world.notificationPanel.animProgress = Math.min(1, world.notificationPanel.animProgress + dt * 8.0);
+  } else {
+    world.notificationPanel.animProgress = Math.max(0, world.notificationPanel.animProgress - dt * 7.0);
+  }
+  layoutNotificationPanel(world);
+
   world.openCount = openCount;
+  // Refresh taskbar tiles when unpinned apps (Settings / Task Manager) open or close
+  const compact = world.width < 640;
+  const startSize = 40;
+  const startX = 12;
+  const visibleTaskbarApps = world.apps.filter(
+    (app) => app.pinnedToTaskbar !== false || app.status !== 'closed'
+  );
+  const trayReserve = Math.max(compact ? 226 : 272, world.width - world.systemMetrics.cpuIconRect.x + 10);
+  const availableW = Math.max(150, world.width - (startX + startSize + 14) - trayReserve);
+  const tileGap = compact ? 5 : 10;
+  const visibleCount = Math.max(1, visibleTaskbarApps.length);
+  const slotW = clamp(
+    (availableW - tileGap * (visibleCount - 1)) / visibleCount,
+    36,
+    compact ? 84 : 126
+  );
+  let tbCursorX = startX + startSize + (compact ? 8 : 14);
+  const visibleSet = new Set(visibleTaskbarApps.map((a) => a.id));
+  for (const app of world.apps) {
+    if (!visibleSet.has(app.id)) {
+      app.taskbarRect = { x: 0, y: 0, width: 0, height: 0 };
+      continue;
+    }
+    app.taskbarRect = {
+      x: tbCursorX,
+      y: world.height - world.taskbarHeight + 7,
+      width: slotW,
+      height: 40,
+    };
+    tbCursorX += slotW + tileGap;
+  }
+
+  layoutSettingsAndTaskManagerRects(world);
+  stepCpuDeltaIndicator(world, dt);
+  syncSystemMetricsCpu(world);
 
   // Recycle Bin timers
   const bin = world.recycleBin;
@@ -1828,6 +2183,8 @@ export function openAppFromStickman(world: DesktopWorld, appId: AppId): boolean 
       updatePaintLayoutRects(world);
       restoreSavedPaintTraps(world);
     }
+    layoutSettingsAndTaskManagerRects(world);
+    syncSystemMetricsCpu(world);
     return true;
   }
 
@@ -1849,6 +2206,8 @@ export function minimizeAppFromStickman(world: DesktopWorld, appId: AppId): bool
       world.paint.hoverWorldPos = null;
       world.paint.hoverUiTarget = null;
     }
+    layoutSettingsAndTaskManagerRects(world);
+    syncSystemMetricsCpu(world);
     return true;
   }
   return false;
@@ -1873,6 +2232,8 @@ export function closeAppFromStickman(world: DesktopWorld, appId: AppId): boolean
       world.paint.hoverUiTarget = null;
       refillEyedropperWater(world);
     }
+    layoutSettingsAndTaskManagerRects(world);
+    syncSystemMetricsCpu(world);
     return true;
   }
   return false;
@@ -1894,6 +2255,8 @@ export function toggleMaximizeAppFromStickman(
       world.paint.colorPickerOpen = false;
       updatePaintLayoutRects(world);
     }
+    layoutSettingsAndTaskManagerRects(world);
+    syncSystemMetricsCpu(world);
     return app.isMaximized ? 'maximized' : 'restored';
   }
   return null;
@@ -2998,7 +3361,7 @@ export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: num
     const ql = bState.quickLinkRects[idx];
     if (pointInRect(wx, wy, ql.rect, 2)) {
       if (!world.systemMetrics.wifiConnected) {
-        world.systemMetrics.wifiConnected = true;
+        setSystemWifiConnected(world, true);
         browserRefresh(world);
         updateBrowserLayoutRects(world);
       } else if (ql.pageKind && ql.pageKind !== 'newtab') {
@@ -3336,6 +3699,21 @@ export function getHighlightedInteractTarget(
       }
     }
 
+    if (app.id === 'settings') {
+      const tmBtn = world.settingsWindow.taskManagerButtonRect;
+      const wifiBtn = world.settingsWindow.wifiToggleRect;
+      if (isVisibleAt(tmBtn) && probes.some((pt) => pointInRect(pt.x, pt.y, tmBtn, 16))) {
+        winCandidates.push(
+          makeCandidate({ kind: 'settingsTaskManager', rect: tmBtn, appId: 'settings' }, 1)
+        );
+      }
+      if (isVisibleAt(wifiBtn) && probes.some((pt) => pointInRect(pt.x, pt.y, wifiBtn, 16))) {
+        winCandidates.push(
+          makeCandidate({ kind: 'settingsWifi', rect: wifiBtn, appId: 'settings' }, 1)
+        );
+      }
+    }
+
     if (winCandidates.length > 0) {
       winCandidates.sort(compareInteractCandidates);
       const best = winCandidates[0];
@@ -3354,7 +3732,14 @@ export function getHighlightedInteractTarget(
     }
   }
 
-  // 2. Open Start Menu items
+  // 2. Open Start Menu items or open Notification Panel controls
+  if (world.notificationPanel.isOpen && world.notificationPanel.animProgress > 0.6) {
+    const wifiR = world.notificationPanel.wifiToggleRect;
+    if (wifiR.width > 12 && probes.some((pt) => pointInRect(pt.x, pt.y, wifiR, 18))) {
+      return { kind: 'notificationWifi', rect: wifiR };
+    }
+  }
+
   if (world.startMenu.isOpen && world.startMenu.animProgress > 0.6) {
     const startItems: Candidate[] = [];
     for (const item of world.startMenu.itemRects) {
@@ -3369,7 +3754,7 @@ export function getHighlightedInteractTarget(
     }
   }
 
-  // 3. Desktop-level Warning Boxes / Broken Fragments (unoccluded) + Taskbar Start Button & App Icons
+  // 3. Desktop-level Warning Boxes / Broken Fragments (unoccluded) + Taskbar Start Button, App Icons & Tray Date/Time
   const desktopCandidates: Candidate[] = [];
   const isDesktopPointOccluded = (rx: number, ry: number): boolean =>
     appsTopToBottom.some(
@@ -3424,9 +3809,14 @@ export function getHighlightedInteractTarget(
     desktopCandidates.push(makeCandidate({ kind: 'startButton', rect: world.startMenu.buttonRect }, 0));
   }
   for (const app of world.apps) {
+    if (app.taskbarRect.width <= 0 || app.taskbarRect.height <= 0) continue;
     if (probes.some((pt) => pointInRect(pt.x, pt.y, app.taskbarRect, 22))) {
       desktopCandidates.push(makeCandidate({ kind: 'taskbarApp', rect: app.taskbarRect, appId: app.id }, 0));
     }
+  }
+  const dateRect = world.systemMetrics.dateIconRect;
+  if (dateRect.width > 8 && probes.some((pt) => pointInRect(pt.x, pt.y, dateRect, 18))) {
+    desktopCandidates.push(makeCandidate({ kind: 'trayDateTime', rect: dateRect }, 0));
   }
   if (desktopCandidates.length > 0) {
     desktopCandidates.sort(compareInteractCandidates);
@@ -3555,13 +3945,17 @@ export function findBestInteractTarget(
     targetKind === 'taskbarApp' ||
     targetKind === 'browserTab' ||
     targetKind === 'browserSearch' ||
-    targetKind === 'browserQuickLink';
+    targetKind === 'browserQuickLink' ||
+    targetKind === 'notificationWifi' ||
+    targetKind === 'settingsTaskManager' ||
+    targetKind === 'settingsWifi';
 
   const btnCenterX = chosenRect.x + chosenRect.width * 0.5;
   const targetX = clampInsideX
     ? clamp(px, chosenRect.x + 10, chosenRect.x + Math.max(10, chosenRect.width - 10))
     : btnCenterX;
-  const isTaskbarTarget = targetKind === 'startButton' || targetKind === 'taskbarApp';
+  const isTaskbarTarget =
+    targetKind === 'startButton' || targetKind === 'taskbarApp' || targetKind === 'trayDateTime';
   const targetY = isTaskbarTarget
     ? chosenRect.y + chosenRect.height * 0.35
     : chosenRect.y + chosenRect.height * 0.5;
@@ -3681,8 +4075,19 @@ export function executeInteractTarget(
     world.startMenu.isOpen = !world.startMenu.isOpen;
     if (world.startMenu.isOpen) {
       world.startMenu.autoCloseTimer = START_MENU_AUTO_CLOSE_SECONDS;
+      world.notificationPanel.isOpen = false;
     }
     feedback.toggledStartMenu = true;
+  } else if (reach.targetKind === 'trayDateTime') {
+    toggleNotificationPanel(world);
+    feedback.toggledStartMenu = true;
+  } else if (reach.targetKind === 'notificationWifi' || reach.targetKind === 'settingsWifi') {
+    toggleSystemWifi(world);
+    feedback.browserInteracted = true;
+  } else if (reach.targetKind === 'settingsTaskManager') {
+    if (openAppFromStickman(world, 'taskManager')) {
+      feedback.openedAppId = 'taskManager';
+    }
   } else if (reach.targetKind === 'browserTab' && reach.browserTabId !== undefined) {
     bringWindowToFront(world, 'browser');
     feedback.browserInteracted = selectBrowserTab(world, reach.browserTabId);
@@ -3724,9 +4129,8 @@ export function executeInteractTarget(
   } else if (reach.targetKind === 'browserQuickLink') {
     bringWindowToFront(world, 'browser');
     if (!world.systemMetrics.wifiConnected) {
-      world.systemMetrics.wifiConnected = true;
+      setSystemWifiConnected(world, true);
       browserRefresh(world);
-      updateBrowserLayoutRects(world);
       feedback.browserInteracted = true;
     } else if (reach.browserPageKind && reach.browserPageKind !== 'newtab') {
       if (reach.browserShortcutIndex !== undefined) {

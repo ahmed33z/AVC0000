@@ -2612,7 +2612,11 @@ export function executeContextMenuOption(
       );
     } else {
       const closedApp = world.apps.find(
-        (a) => a.id !== 'browser' && (a.status === 'closed' || a.status === 'minimized')
+        (a) =>
+          a.id !== 'browser' &&
+          a.id !== 'settings' &&
+          a.id !== 'taskManager' &&
+          (a.status === 'closed' || a.status === 'minimized')
       );
       if (closedApp) openAppFromStickman(world, closedApp.id);
     }
@@ -3481,9 +3485,13 @@ export function stepCursorAndCreatures(
     } else if (cursor.decisionCooldown <= 0) {
       const edgeCheck = isPlayerNearWindowEdgeTrap(world, player);
       const smashWindow = chooseOpenWindowForSmash(world, player);
-      // Only players can launch the Browser — the AI cursor never auto-opens it
+      // Only players can launch the Browser, Settings, or Task Manager — the AI cursor never auto-opens them
       const closedApps = world.apps.filter(
-        (a) => a.id !== 'browser' && (a.status === 'closed' || a.status === 'minimized')
+        (a) =>
+          a.id !== 'browser' &&
+          a.id !== 'settings' &&
+          a.id !== 'taskManager' &&
+          (a.status === 'closed' || a.status === 'minimized')
       );
       const activeCreatures = creatures.filter((c) => c.status === 'active');
       const eligibleBinVictims = stickmen.filter(
@@ -4387,7 +4395,13 @@ export function stepCursorAndCreatures(
   } else if (cursor.mode === 'openWindow') {
     cursor.visual = 'pointer';
     const app = world.apps.find((a) => a.id === cursor.targetAppId);
-    if (!app || app.id === 'browser' || (app.status !== 'closed' && app.status !== 'minimized')) {
+    if (
+      !app ||
+      app.id === 'browser' ||
+      app.id === 'settings' ||
+      app.id === 'taskManager' ||
+      (app.status !== 'closed' && app.status !== 'minimized')
+    ) {
       clearCursorActiveTask(cursor);
       cursor.mode = 'stalk';
       cursor.decisionCooldown = 0.4;

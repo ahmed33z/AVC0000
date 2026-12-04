@@ -10,6 +10,7 @@ import { getAllTrapBoxHandles } from './cursorKidnap';
 import { NOTEPAD_LINE_HEIGHT } from './notepadLetters';
 import { renderPaintStudioBody } from './paintRenderer';
 import { drawSharedPaintToolIcon } from './paintToolIcons';
+import { calculateCpuBreakdown, CPU_HIGH_LOAD_THRESHOLD } from './systemCpu';
 import {
   AppId,
   BrowserPageKind,
@@ -250,6 +251,40 @@ function drawAppIcon(
     ctx.moveTo(x + size * 0.24, y + size * 0.5);
     ctx.lineTo(x + size * 0.76, y + size * 0.5);
     ctx.stroke();
+  } else if (id === 'settings') {
+    const cx = x + size * 0.5;
+    const cy = y + size * 0.5;
+    const outerR = size * 0.31;
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = Math.max(2, size * 0.13);
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * (outerR - 1.5), cy + Math.sin(a) * (outerR - 1.5));
+      ctx.lineTo(cx + Math.cos(a) * (outerR + 2.1), cy + Math.sin(a) * (outerR + 2.1));
+      ctx.stroke();
+    }
+    ctx.lineWidth = Math.max(1.8, size * 0.11);
+    ctx.beginPath();
+    ctx.arc(cx, cy, outerR * 0.72, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.arc(cx, cy, outerR * 0.34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (id === 'taskManager') {
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(x + size * 0.18, y + size * 0.24, size * 0.64, size * 0.52);
+    ctx.beginPath();
+    ctx.moveTo(x + size * 0.22, y + size * 0.58);
+    ctx.lineTo(x + size * 0.36, y + size * 0.58);
+    ctx.lineTo(x + size * 0.45, y + size * 0.35);
+    ctx.lineTo(x + size * 0.56, y + size * 0.66);
+    ctx.lineTo(x + size * 0.66, y + size * 0.46);
+    ctx.lineTo(x + size * 0.78, y + size * 0.46);
+    ctx.stroke();
   } else {
     // terminal >_
     ctx.beginPath();
@@ -486,6 +521,281 @@ function renderWindowBody(
     ctx.fillText('> hit [X] button to close_', rect.x + 14, bodyY + 94);
   } else if (id === 'paint') {
     renderPaintStudioBody(ctx, rect, world);
+  } else if (id === 'settings') {
+    ctx.direction = 'ltr';
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(rect.x, bodyY, rect.width, bodyH);
+
+    const padX = Math.min(18, Math.max(10, rect.width * 0.05));
+    const innerW = Math.max(80, rect.width - padX * 2);
+    const headerRect: Rect = { x: rect.x + padX, y: bodyY + 10, width: innerW, height: 40 };
+    roundedRectPath(ctx, headerRect.x, headerRect.y, headerRect.width, headerRect.height, 7);
+    ctx.fillStyle = 'rgba(30, 41, 59, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = '600 12.5px "IBM Plex Sans Arabic", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('إعدادات النظام', headerRect.x + 12, headerRect.y + 18);
+
+    const cpuVal = Math.round(world.systemMetrics.cpuUsage);
+    const tempVal = Math.round(world.systemMetrics.temperatureC);
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '500 10.5px "JetBrains Mono", monospace';
+    ctx.fillText(`CPU ${cpuVal}%  |  ${tempVal}°C`, headerRect.x + 12, headerRect.y + 33);
+
+    // Wi-Fi Quick Setting Row
+    const wifiBtn = world.settingsWindow.wifiToggleRect;
+    if (wifiBtn.width > 20 && wifiBtn.height > 16) {
+      const wifiOn = world.systemMetrics.wifiConnected;
+      const wifiHL =
+        activeHighlight?.appId === 'settings' && activeHighlight.kind === 'settingsWifi';
+      roundedRectPath(ctx, wifiBtn.x, wifiBtn.y, wifiBtn.width, wifiBtn.height, 8);
+      ctx.fillStyle = wifiHL ? 'rgba(30, 58, 95, 0.95)' : '#1E293B';
+      ctx.fill();
+      ctx.strokeStyle = wifiHL
+        ? '#60A5FA'
+        : wifiOn
+          ? 'rgba(52, 211, 153, 0.42)'
+          : 'rgba(248, 113, 113, 0.42)';
+      ctx.lineWidth = wifiHL ? 1.8 : 1.1;
+      ctx.stroke();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(wifiBtn.x + 8, wifiBtn.y, Math.max(20, wifiBtn.width - 74), wifiBtn.height);
+      ctx.clip();
+      ctx.fillStyle = '#F8FAFC';
+      ctx.font = '600 12px "IBM Plex Sans Arabic", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('Wi-Fi', wifiBtn.x + 12, wifiBtn.y + 16.5);
+      ctx.fillStyle = wifiOn ? '#6EE7B7' : '#FCA5A5';
+      ctx.font = '500 10px "IBM Plex Sans Arabic", sans-serif';
+      const wifiStatusAr = wifiOn ? 'متصل بالشبكة' : 'متوقف';
+      ctx.fillText(wifiStatusAr, wifiBtn.x + 12, wifiBtn.y + 31);
+      if (!wifiOn) {
+        const arW = ctx.measureText(wifiStatusAr).width;
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.fillText('(-5% CPU)', wifiBtn.x + 12 + arW + 6, wifiBtn.y + 31);
+      }
+      ctx.restore();
+
+      const badgeW = 48;
+      const badgeH = 22;
+      const badgeX = wifiBtn.x + wifiBtn.width - badgeW - 10;
+      const badgeY = wifiBtn.y + (wifiBtn.height - badgeH) * 0.5;
+      roundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 6);
+      ctx.fillStyle = wifiOn ? '#10B981' : '#475569';
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(wifiOn ? 'ON' : 'OFF', badgeX + badgeW * 0.5, badgeY + 14.5);
+    }
+
+    // Prominent Task Manager Launch Card/Button
+    const tmBtn = world.settingsWindow.taskManagerButtonRect;
+    if (tmBtn.width > 20 && tmBtn.height > 18) {
+      const tmHL =
+        activeHighlight?.appId === 'settings' && activeHighlight.kind === 'settingsTaskManager';
+      const tmApp = world.apps.find((a) => a.id === 'taskManager');
+      const tmOpen = Boolean(tmApp && (tmApp.status === 'open' || tmApp.status === 'opening'));
+      roundedRectPath(ctx, tmBtn.x, tmBtn.y, tmBtn.width, tmBtn.height, 8);
+      ctx.fillStyle = tmHL ? 'rgba(14, 116, 144, 0.94)' : 'rgba(22, 42, 68, 0.96)';
+      ctx.fill();
+      ctx.strokeStyle = tmHL ? '#22D3EE' : 'rgba(34, 211, 238, 0.5)';
+      ctx.lineWidth = tmHL ? 2 : 1.2;
+      ctx.stroke();
+
+      drawAppIcon(ctx, 'taskManager', tmBtn.x + 10, tmBtn.y + (tmBtn.height - 24) * 0.5, 24, '#22D3EE');
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(tmBtn.x + 38, tmBtn.y, Math.max(20, tmBtn.width - 110), tmBtn.height);
+      ctx.clip();
+      ctx.fillStyle = '#F8FAFC';
+      ctx.font = '600 12px "IBM Plex Sans Arabic", sans-serif';
+      ctx.textAlign = 'left';
+      const tmTitleAr = 'مدير المهام';
+      ctx.fillText(tmTitleAr, tmBtn.x + 42, tmBtn.y + 18);
+      const tmArW = ctx.measureText(tmTitleAr).width;
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '500 10.5px "JetBrains Mono", monospace';
+      ctx.fillText('(Task Manager)', tmBtn.x + 42 + tmArW + 6, tmBtn.y + 18);
+
+      ctx.fillStyle = '#CBD5E1';
+      ctx.font = '500 10px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText('عرض استهلاك المعالج والعمليات', tmBtn.x + 42, tmBtn.y + 33);
+      ctx.restore();
+
+      const actionW = 54;
+      const actionH = 22;
+      const actionX = tmBtn.x + tmBtn.width - actionW - 10;
+      const actionY = tmBtn.y + (tmBtn.height - actionH) * 0.5;
+      roundedRectPath(ctx, actionX, actionY, actionW, actionH, 5);
+      ctx.fillStyle = tmOpen ? '#0F766E' : '#0284C7';
+      ctx.fill();
+      ctx.fillStyle = '#F8FAFC';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(tmOpen ? 'ACTIVE' : 'OPEN >', actionX + actionW * 0.5, actionY + 14.5);
+    }
+  } else if (id === 'taskManager') {
+    ctx.direction = 'ltr';
+    ctx.fillStyle = '#0B1220';
+    ctx.fillRect(rect.x, bodyY, rect.width, bodyH);
+
+    const breakdown = world.systemMetrics.cpuBreakdown ?? calculateCpuBreakdown(world);
+    const totalCpu = Math.round(world.systemMetrics.cpuUsage);
+    const tempVal = Math.round(world.systemMetrics.temperatureC);
+    const overHigh = totalCpu > CPU_HIGH_LOAD_THRESHOLD;
+    const cpuAccent = overHigh ? '#FB7185' : totalCpu >= 22 ? '#FBBF24' : '#34D399';
+
+    // Summary Card
+    const sumX = rect.x + 12;
+    const sumY = bodyY + 8;
+    const sumW = Math.max(60, rect.width - 24);
+    const sumH = 48;
+    roundedRectPath(ctx, sumX, sumY, sumW, sumH, 7);
+    ctx.fillStyle = '#141E30';
+    ctx.fill();
+    ctx.strokeStyle = overHigh ? 'rgba(251, 113, 133, 0.52)' : 'rgba(148, 163, 184, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = cpuAccent;
+    ctx.font = '700 20px "JetBrains Mono", monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${totalCpu}%`, sumX + 10, sumY + 25);
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '600 10px "JetBrains Mono", monospace';
+    ctx.fillText('TOTAL CPU', sumX + 10, sumY + 39);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#F1F5F9';
+    ctx.font = '600 11px "JetBrains Mono", monospace';
+    ctx.fillText(`${tempVal}°C  |  ${breakdown.items.length} items`, sumX + sumW - 10, sumY + 20);
+
+    // Load bar inside summary card
+    const barW = Math.min(130, Math.max(56, sumW * 0.36));
+    const barX = sumX + sumW - barW - 10;
+    const barY = sumY + 28;
+    roundedRectPath(ctx, barX, barY, barW, 8, 4);
+    ctx.fillStyle = '#09111E';
+    ctx.fill();
+    const fillW = Math.max(4, barW * Math.min(1, totalCpu / 100));
+    roundedRectPath(ctx, barX, barY, fillW, 8, 4);
+    ctx.fillStyle = cpuAccent;
+    ctx.fill();
+
+    // Column Header
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '600 10px "JetBrains Mono", monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('PROCESS / SOURCE', sumX + 4, bodyY + 69);
+    ctx.textAlign = 'right';
+    ctx.fillText('CPU %', sumX + sumW - 6, bodyY + 69);
+
+    // Clipped Scrollable List
+    const listR = world.taskManagerWindow.listRect;
+    const drawListR =
+      listR.width > 20 && listR.height > 20
+        ? listR
+        : { x: sumX, y: bodyY + 74, width: sumW, height: Math.max(20, rect.y + rect.height - (bodyY + 74) - 8) };
+
+    roundedRectPath(ctx, drawListR.x, drawListR.y, drawListR.width, drawListR.height, 6);
+    ctx.fillStyle = '#0F172A';
+    ctx.fill();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(drawListR.x, drawListR.y, drawListR.width, drawListR.height);
+    ctx.clip();
+
+    const rowH = 26;
+    const scrollOff = world.taskManagerWindow.scrollOffset;
+    const items = breakdown.items;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const ry = drawListR.y + 3 + i * rowH - scrollOff;
+      if (ry + rowH < drawListR.y || ry > drawListR.y + drawListR.height) continue;
+
+      if (i % 2 === 0) {
+        ctx.fillStyle = 'rgba(30, 41, 59, 0.62)';
+        ctx.fillRect(drawListR.x + 2, ry + 1, drawListR.width - 4, rowH - 2);
+      }
+
+      const dotColor =
+        item.category === 'wifiOff'
+          ? '#34D399'
+          : item.category === 'windowLarge' || item.category === 'browserTabActive'
+            ? '#FBBF24'
+            : item.category === 'drawingActive'
+              ? '#FB923C'
+              : item.category === 'looseItem'
+                ? '#A78BFA'
+                : '#38BDF8';
+      ctx.fillStyle = dotColor;
+      ctx.beginPath();
+      ctx.arc(drawListR.x + 12, ry + rowH * 0.5, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      const pctText =
+        item.category === 'base'
+          ? `${item.cpuPercent}%`
+          : item.cpuPercent >= 0
+            ? `+${item.cpuPercent}%`
+            : `${item.cpuPercent}%`;
+      const pctColor =
+        item.cpuPercent < 0
+          ? '#34D399'
+          : item.cpuPercent >= 6
+            ? '#FBBF24'
+            : '#F1F5F9';
+
+      ctx.fillStyle = pctColor;
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(pctText, drawListR.x + drawListR.width - 10, ry + 17);
+
+      const labelMaxW = Math.max(40, drawListR.width - 76);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(drawListR.x + 22, ry, labelMaxW, rowH);
+      ctx.clip();
+      ctx.fillStyle = '#F8FAFC';
+      ctx.font = '600 11px "IBM Plex Sans Arabic", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(item.label, drawListR.x + 22, ry + 17);
+
+      if (item.sublabel) {
+        const labelW = ctx.measureText(item.label).width;
+        const cleanSub = item.sublabel.includes('·')
+          ? item.sublabel.split('·')[1].trim()
+          : item.sublabel;
+        ctx.fillStyle = '#94A3B8';
+        ctx.font = '500 10px "JetBrains Mono", monospace';
+        ctx.fillText(`(${cleanSub})`, drawListR.x + 22 + labelW + 7, ry + 17);
+      }
+      ctx.restore();
+    }
+
+    if (world.taskManagerWindow.maxScroll > 1) {
+      const contentH = items.length * rowH + 6;
+      const ratio = Math.max(0.18, drawListR.height / Math.max(1, contentH));
+      const thumbH = Math.max(18, drawListR.height * ratio);
+      const travel = Math.max(1, drawListR.height - thumbH);
+      const thumbY =
+        drawListR.y + (scrollOff / Math.max(1, world.taskManagerWindow.maxScroll)) * travel;
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.5)';
+      ctx.fillRect(drawListR.x + drawListR.width - 5, thumbY + 2, 3, Math.max(8, thumbH - 4));
+    }
+
+    ctx.restore();
   } else if (id === 'browser') {
     ctx.direction = 'ltr';
     const bState = world.browser;
@@ -2457,6 +2767,7 @@ export function renderStartMenu(
   ctx.rect(r.x, r.y, r.width, r.height);
   ctx.clip();
 
+  ctx.direction = 'ltr';
   ctx.fillStyle = '#94A3B8';
   ctx.font = '600 12px system-ui, sans-serif';
   ctx.textAlign = 'right';
@@ -2465,32 +2776,52 @@ export function renderStartMenu(
   for (const item of sm.itemRects) {
     const app = world.apps.find((a) => a.id === item.id);
     if (!app) continue;
+    if (item.id === 'settings') {
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(r.x + 14, item.rect.y - 6);
+      ctx.lineTo(r.x + r.width - 14, item.rect.y - 6);
+      ctx.stroke();
+    }
     const isItemHL = activeHighlight?.kind === 'startItem' && activeHighlight.appId === item.id;
     roundedRectPath(ctx, item.rect.x, item.rect.y, item.rect.width, item.rect.height, 6);
     ctx.fillStyle = isItemHL
       ? 'rgba(30, 58, 95, 0.95)'
       : app.status === 'open'
         ? 'rgba(56, 189, 248, 0.16)'
-        : 'rgba(30, 41, 59, 0.85)';
+        : item.id === 'settings'
+          ? 'rgba(37, 99, 235, 0.18)'
+          : 'rgba(30, 41, 59, 0.85)';
     ctx.fill();
     if (isItemHL) {
       ctx.strokeStyle = app.accent;
       ctx.lineWidth = 1.6;
       ctx.stroke();
+    } else if (item.id === 'settings') {
+      ctx.strokeStyle = 'rgba(96, 165, 250, 0.28)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
     }
 
-    drawAppIcon(ctx, app.id, item.rect.x + 8, item.rect.y + 7, 20, app.accent);
+    drawAppIcon(ctx, app.id, item.rect.x + 8, item.rect.y + (item.rect.height - 20) * 0.5, 20, app.accent);
     ctx.fillStyle = '#F8FAFC';
     ctx.font = '500 13px system-ui, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText(app.shortLabel, item.rect.x + 36, item.rect.y + 21);
+    ctx.fillText(app.shortLabel, item.rect.x + 36, item.rect.y + item.rect.height * 0.5 + 4.5);
 
     ctx.fillStyle = app.status === 'open' ? '#34D399' : '#94A3B8';
     ctx.font = '500 11px system-ui, sans-serif';
     ctx.textAlign = 'right';
     const stateTxt =
-      app.status === 'open' ? 'مفتوحة' : app.status === 'minimized' ? 'مصغر' : 'مثبت';
-    ctx.fillText(stateTxt, item.rect.x + item.rect.width - 10, item.rect.y + 21);
+      app.status === 'open'
+        ? 'مفتوحة'
+        : app.status === 'minimized'
+          ? 'مصغر'
+          : item.id === 'settings'
+            ? 'النظام'
+            : 'مثبت';
+    ctx.fillText(stateTxt, item.rect.x + item.rect.width - 10, item.rect.y + item.rect.height * 0.5 + 4);
   }
 
   ctx.restore();
@@ -2543,6 +2874,7 @@ export function renderTaskbar(
   // Pinned & Minimized Taskbar App Tiles
   for (const app of world.apps) {
     const tr = app.taskbarRect;
+    if (tr.width <= 0 || tr.height <= 0) continue;
     const nearApp =
       activeHighlight?.kind === 'taskbarApp' && activeHighlight.appId === app.id;
 
@@ -2799,7 +3131,18 @@ export function renderTaskbar(
     );
   }
 
-  // Cleanly Aligned & Grouped System Tray Clock & Date Cluster
+  // Cleanly Aligned & Grouped System Tray Clock & Date Cluster (clickable Notification Panel trigger)
+  const datePanelOpen = world.notificationPanel.isOpen;
+  const nearDate = activeHighlight?.kind === 'trayDateTime';
+  if (dateRect.width > 12 && (datePanelOpen || nearDate)) {
+    roundedRectPath(ctx, dateRect.x - 3, dateRect.y - 1, dateRect.width + 6, dateRect.height + 2, 6);
+    ctx.fillStyle = datePanelOpen ? 'rgba(37, 99, 235, 0.34)' : 'rgba(30, 58, 95, 0.85)';
+    ctx.fill();
+    ctx.strokeStyle = nearDate ? '#60A5FA' : 'rgba(96, 165, 250, 0.55)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+
   const now = new Date();
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
@@ -2815,7 +3158,7 @@ export function renderTaskbar(
   ctx.fillText(`${hh}:${mm}`, clockCenterX, barY + 22);
 
   if (dateRect.width > 12) {
-    ctx.fillStyle = '#94A3B8';
+    ctx.fillStyle = datePanelOpen ? '#93C5FD' : '#94A3B8';
     ctx.font = '500 9.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.fillText(dateTxt, clockCenterX, barY + 37);
@@ -5789,4 +6132,258 @@ export function renderSquareDissolveParticles(
     ctx.restore();
   }
 }
+
+export function renderNotificationPanel(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld,
+  player?: Stickman
+): void {
+  const np = world.notificationPanel;
+  if (np.animProgress <= 0.02 || np.panelRect.height < 8) return;
+
+  const activeHighlight = getActiveVisualHighlight(world, player);
+  const r = np.panelRect;
+  ctx.save();
+  ctx.direction = 'ltr';
+  ctx.globalAlpha = Math.min(1, np.animProgress * 1.25);
+
+  roundedRectPath(ctx, r.x + 2, r.y + 6, r.width, r.height, 10);
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.38)';
+  ctx.fill();
+
+  roundedRectPath(ctx, r.x, r.y, r.width, r.height, 10);
+  ctx.fillStyle = '#111A2B';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.38)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.rect(r.x, r.y, r.width, r.height);
+  ctx.clip();
+
+  // Header
+  ctx.fillStyle = '#F8FAFC';
+  ctx.font = '600 12.5px "IBM Plex Sans Arabic", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('مركز الإشعارات', r.x + 14, r.y + 24);
+
+  const now = new Date();
+  const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '500 11px "JetBrains Mono", monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(timeStr, r.x + r.width - 14, r.y + 24);
+
+  // Live CPU & Temperature Metric Tiles
+  const tileGap = 8;
+  const tileW = (r.width - 28 - tileGap) * 0.5;
+  const tileY = r.y + 38;
+  const tileH = 62;
+  const cpuVal = Math.round(world.systemMetrics.cpuUsage);
+  const tempVal = Math.round(world.systemMetrics.temperatureC);
+  const overThreshold = cpuVal > CPU_HIGH_LOAD_THRESHOLD;
+  const cpuColor = overThreshold ? '#FB7185' : cpuVal >= 22 ? '#FBBF24' : '#38BDF8';
+  const tempColor = tempVal >= 75 ? '#FB7185' : tempVal >= 58 ? '#FBBF24' : '#34D399';
+
+  // CPU tile
+  roundedRectPath(ctx, r.x + 14, tileY, tileW, tileH, 8);
+  ctx.fillStyle = '#182438';
+  ctx.fill();
+  ctx.strokeStyle = overThreshold ? 'rgba(251, 113, 133, 0.48)' : 'rgba(148, 163, 184, 0.22)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '600 10px "JetBrains Mono", monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText('CPU USAGE', r.x + 24, tileY + 18);
+
+  ctx.fillStyle = cpuColor;
+  ctx.font = '700 20px "JetBrains Mono", monospace';
+  ctx.fillText(`${cpuVal}%`, r.x + 24, tileY + 42);
+
+  roundedRectPath(ctx, r.x + 24, tileY + 50, tileW - 20, 4, 2);
+  ctx.fillStyle = '#0B1220';
+  ctx.fill();
+  roundedRectPath(ctx, r.x + 24, tileY + 50, Math.max(4, (tileW - 20) * Math.min(1, cpuVal / 100)), 4, 2);
+  ctx.fillStyle = cpuColor;
+  ctx.fill();
+
+  // Temp tile
+  const tempTileX = r.x + 14 + tileW + tileGap;
+  roundedRectPath(ctx, tempTileX, tileY, tileW, tileH, 8);
+  ctx.fillStyle = '#182438';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '600 10px "JetBrains Mono", monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText('TEMPERATURE', tempTileX + 10, tileY + 18);
+
+  ctx.fillStyle = tempColor;
+  ctx.font = '700 20px "JetBrains Mono", monospace';
+  ctx.fillText(`${tempVal}°C`, tempTileX + 10, tileY + 42);
+
+  const tempRatio = Math.max(0.08, Math.min(1, (tempVal - 30) / 70));
+  roundedRectPath(ctx, tempTileX + 10, tileY + 50, tileW - 20, 4, 2);
+  ctx.fillStyle = '#0B1220';
+  ctx.fill();
+  roundedRectPath(ctx, tempTileX + 10, tileY + 50, Math.max(4, (tileW - 20) * tempRatio), 4, 2);
+  ctx.fillStyle = tempColor;
+  ctx.fill();
+
+  // Interactive Wi-Fi ON / OFF Button
+  const wifiR = np.wifiToggleRect;
+  const wifiOn = world.systemMetrics.wifiConnected;
+  const wifiHL = activeHighlight?.kind === 'notificationWifi';
+  roundedRectPath(ctx, wifiR.x, wifiR.y, wifiR.width, wifiR.height, 8);
+  ctx.fillStyle = wifiHL
+    ? 'rgba(30, 58, 95, 0.96)'
+    : wifiOn
+      ? 'rgba(16, 185, 129, 0.16)'
+      : 'rgba(51, 65, 85, 0.72)';
+  ctx.fill();
+  ctx.strokeStyle = wifiHL
+    ? '#60A5FA'
+    : wifiOn
+      ? 'rgba(52, 211, 153, 0.5)'
+      : 'rgba(248, 113, 113, 0.45)';
+  ctx.lineWidth = wifiHL ? 1.8 : 1.1;
+  ctx.stroke();
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(wifiR.x + 8, wifiR.y, Math.max(20, wifiR.width - 72), wifiR.height);
+  ctx.clip();
+  ctx.fillStyle = '#F8FAFC';
+  ctx.font = '600 12.5px "IBM Plex Sans Arabic", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('Wi-Fi', wifiR.x + 12, wifiR.y + 19);
+
+  ctx.fillStyle = wifiOn ? '#A7F3D0' : '#FCA5A5';
+  ctx.font = '500 10px "IBM Plex Sans Arabic", sans-serif';
+  const npSubAr = wifiOn ? 'متصل · إيقافه يخفض' : 'متوقف · تم توفير';
+  ctx.fillText(npSubAr, wifiR.x + 12, wifiR.y + 35);
+  const npSubArW = ctx.measureText(npSubAr).width;
+  ctx.font = '600 9.5px "JetBrains Mono", monospace';
+  ctx.fillText(wifiOn ? '5% CPU' : '-5% CPU', wifiR.x + 12 + npSubArW + 5, wifiR.y + 35);
+  ctx.restore();
+
+  const pillW = 48;
+  const pillH = 24;
+  const pillX = wifiR.x + wifiR.width - pillW - 10;
+  const pillY = wifiR.y + (wifiR.height - pillH) * 0.5;
+  roundedRectPath(ctx, pillX, pillY, pillW, pillH, 6);
+  ctx.fillStyle = wifiOn ? '#10B981' : '#475569';
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(wifiOn ? 'ON' : 'OFF', pillX + pillW * 0.5, pillY + 16);
+
+  // Recent System Notifications
+  const listY = wifiR.y + wifiR.height + 12;
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '600 10px "JetBrains Mono", monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText('NOTIFICATIONS', r.x + 14, listY + 6);
+
+  const items = np.notifications.slice(0, 2);
+  for (let i = 0; i < items.length; i++) {
+    const note = items[i];
+    const ny = listY + 14 + i * 36;
+    if (ny + 32 > r.y + r.height - 6) break;
+    roundedRectPath(ctx, r.x + 14, ny, r.width - 28, 31, 6);
+    ctx.fillStyle = 'rgba(24, 36, 56, 0.92)';
+    ctx.fill();
+
+    const toneColor =
+      note.tone === 'ok' ? '#34D399' : note.tone === 'warn' ? '#FBBF24' : '#38BDF8';
+    ctx.fillStyle = toneColor;
+    ctx.beginPath();
+    ctx.arc(r.x + 24, ny + 15.5, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '500 9px "JetBrains Mono", monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(note.timeLabel, r.x + r.width - 20, ny + 13);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(r.x + 31, ny, Math.max(20, r.width - 96), 31);
+    ctx.clip();
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = '600 10.5px "IBM Plex Sans Arabic", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(note.title, r.x + 33, ny + 13);
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '500 9.5px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText(note.detail, r.x + 33, ny + 25);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+export function renderTopCpuDeltaIndicator(
+  ctx: CanvasRenderingContext2D,
+  world: DesktopWorld
+): void {
+  const ind = world.systemMetrics.cpuDeltaIndicator;
+  if (!ind || ind.timer <= 0 || ind.delta === 0) return;
+
+  const elapsed = Math.max(0, ind.duration - ind.timer);
+  const fadeIn = Math.min(1, elapsed / 0.14);
+  const fadeOut = ind.timer < 0.55 ? Math.max(0, ind.timer / 0.55) : 1;
+  const alpha = fadeIn * fadeOut;
+  if (alpha <= 0.02) return;
+
+  const isReduction = ind.delta < 0;
+  const sign = ind.delta > 0 ? '+' : '';
+  const deltaTxt = `${sign}${ind.delta}% CPU`;
+  const totalTxt = `(${ind.totalAfter}%)`;
+  const accent = isReduction ? '#34D399' : ind.delta >= 6 ? '#FB7185' : '#FBBF24';
+
+  const lift = Math.min(8, elapsed * 5);
+
+  ctx.save();
+  ctx.direction = 'ltr';
+  ctx.globalAlpha = alpha;
+
+  ctx.font = '700 12px "JetBrains Mono", monospace';
+  const deltaW = ctx.measureText(deltaTxt).width;
+  ctx.font = '600 11px "JetBrains Mono", monospace';
+  const totalW = ctx.measureText(totalTxt).width;
+  const textGap = 8;
+  const padX = 12;
+  const badgeW = Math.max(98, Math.ceil(deltaW + textGap + totalW + padX * 2));
+  const badgeH = 28;
+  const bx = world.width * 0.5 - badgeW * 0.5;
+  const by = 18 - lift * 0.5;
+
+  roundedRectPath(ctx, bx, by, badgeW, badgeH, 7);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = isReduction ? 'rgba(52, 211, 153, 0.62)' : 'rgba(251, 191, 36, 0.6)';
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  ctx.fillStyle = accent;
+  ctx.font = '700 12px "JetBrains Mono", monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(deltaTxt, bx + padX, by + 18);
+
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '600 11px "JetBrains Mono", monospace';
+  ctx.fillText(totalTxt, bx + padX + deltaW + textGap, by + 18);
+
+  ctx.restore();
+}
+
 

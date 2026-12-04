@@ -527,7 +527,8 @@ export function stepFixedSimulationTick(
     sim.world,
     sim.creatures.filter((c) => c.status === 'active').length,
     sim.cursor.mode !== 'stalk',
-    dt
+    dt,
+    { cursor: sim.cursor, creatures: sim.creatures }
   );
 
   finalizeInputChargeAfterStep(

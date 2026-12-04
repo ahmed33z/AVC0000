@@ -320,6 +320,25 @@ async function startServer(): Promise<void> {
             sendJson(peer.ws, relayPayload);
           }
         }
+        return;
+      }
+
+      if (type === 'game:wifi_sync') {
+        if (!client.roomId) return;
+        const room = rooms.get(client.roomId);
+        if (!room || room.phase !== 'playing') return;
+        const relayPayload = {
+          type: 'game:wifi_sync',
+          clientId,
+          wifiConnected: Boolean(msg.wifiConnected),
+        };
+        for (const player of room.players) {
+          if (player.clientId === clientId) continue;
+          const peer = clients.get(player.clientId);
+          if (peer) {
+            sendJson(peer.ws, relayPayload);
+          }
+        }
       }
     });
 

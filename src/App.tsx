@@ -33,8 +33,12 @@ import {
   openContextMenu,
   pointInRect,
   scrollBrowserBy,
+  scrollTaskManagerBy,
+  setSystemWifiConnected,
   submitBrowserSearch,
   toggleMaximizeAppFromStickman,
+  toggleNotificationPanel,
+  toggleSystemWifi,
   triggerStartMenuByCursor,
   updateContextMenuHover,
 } from './game/desktopState';
@@ -54,6 +58,7 @@ import {
   renderFallingInkDrips,
   renderInkPuddlesAndFootprints,
   renderNotepadLetters,
+  renderNotificationPanel,
   renderPaintTools,
   renderPaintTrapBoxes,
   renderParticles,
@@ -64,6 +69,7 @@ import {
   renderStartMenu,
   renderStickman,
   renderTaskbar,
+  renderTopCpuDeltaIndicator,
   renderVirusEntity,
   renderWarningBanner,
   renderWaterSprayDroplets,
@@ -389,6 +395,16 @@ export default function App() {
       ) {
         scrollBrowserBy(world, e.deltaY * 0.5);
       }
+      const tmApp = world.apps.find((a) => a.id === 'taskManager');
+      if (
+        tmApp &&
+        tmApp.status === 'open' &&
+        tmApp.animProgress >= 0.5 &&
+        pointInRect(pt.x, pt.y, tmApp.currentRect, 0) &&
+        !isPointOccludedByFrontWindow(world, 'taskManager', pt.x, pt.y)
+      ) {
+        scrollTaskManagerBy(world, e.deltaY * 0.45);
+      }
     },
     [toWorldPoint]
   );
@@ -459,6 +475,27 @@ export default function App() {
         return;
       }
 
+      // Check open Notification Panel before windows
+      if (world.notificationPanel.isOpen && world.notificationPanel.animProgress > 0.5) {
+        const np = world.notificationPanel;
+        if (np.wifiToggleRect.width > 8 && pointInRect(pt.x, pt.y, np.wifiToggleRect, 2)) {
+          toggleSystemWifi(world, { cursor: rt.sim.cursor, creatures: rt.sim.creatures });
+          if (isMultiplayerRoomRef.current) {
+            roomClient.sendWifiSync(world.systemMetrics.wifiConnected);
+          }
+          soundEngine.play('startToggle');
+          return;
+        }
+        if (pointInRect(pt.x, pt.y, np.panelRect, 0)) {
+          return;
+        }
+        toggleNotificationPanel(world, false);
+        if (pointInRect(pt.x, pt.y, world.systemMetrics.dateIconRect, 4)) {
+          soundEngine.play('startToggle');
+          return;
+        }
+      }
+
       // Check open Start Menu items before desktop background/windows
       if (world.startMenu.isOpen && world.startMenu.animProgress > 0.5) {
         for (const item of world.startMenu.itemRects) {
@@ -502,7 +539,11 @@ export default function App() {
               soundEngine.play('startToggle');
               return;
             }
+            const wifiBeforeClick = world.systemMetrics.wifiConnected;
             if (handleBrowserPointClick(world, pt.x, pt.y)) {
+              if (isMultiplayerRoomRef.current && world.systemMetrics.wifiConnected !== wifiBeforeClick) {
+                roomClient.sendWifiSync(world.systemMetrics.wifiConnected);
+              }
               const bState = world.browser;
               if (
                 bState.searchFocused &&
@@ -518,6 +559,31 @@ export default function App() {
           } else if (app.id === 'paint') {
             world.browser.searchFocused = false;
             handlePaintWorldPointerDown(world, pt.x, pt.y);
+          } else if (app.id === 'settings') {
+            world.browser.searchFocused = false;
+            world.paint.colorPickerOpen = false;
+            if (
+              world.settingsWindow.wifiToggleRect.width > 12 &&
+              pointInRect(pt.x, pt.y, world.settingsWindow.wifiToggleRect, 2)
+            ) {
+              toggleSystemWifi(world, { cursor: rt.sim.cursor, creatures: rt.sim.creatures });
+              if (isMultiplayerRoomRef.current) {
+                roomClient.sendWifiSync(world.systemMetrics.wifiConnected);
+              }
+              soundEngine.play('startToggle');
+              return;
+            }
+            if (
+              world.settingsWindow.taskManagerButtonRect.width > 12 &&
+              pointInRect(pt.x, pt.y, world.settingsWindow.taskManagerButtonRect, 2)
+            ) {
+              if (openAppFromStickman(world, 'taskManager')) {
+                soundEngine.play('windowOpen');
+              } else {
+                soundEngine.play('startToggle');
+              }
+              return;
+            }
           } else {
             world.browser.searchFocused = false;
             world.paint.colorPickerOpen = false;
@@ -538,12 +604,16 @@ export default function App() {
       // Check taskbar Start button
       if (pointInRect(pt.x, pt.y, world.startMenu.buttonRect, 2)) {
         triggerStartMenuByCursor(world, false);
+        if (world.startMenu.isOpen) {
+          toggleNotificationPanel(world, false);
+        }
         soundEngine.play('startToggle');
         return;
       }
 
       // Check taskbar app buttons (restore/reopen or bring to front / minimize)
       for (const app of world.apps) {
+        if (app.taskbarRect.width <= 0 || app.taskbarRect.height <= 0) continue;
         if (!pointInRect(pt.x, pt.y, app.taskbarRect, 2)) continue;
         const topOpenId = world.windowOrder[world.windowOrder.length - 1];
         if (app.status === 'open' && topOpenId === app.id) {
@@ -558,9 +628,22 @@ export default function App() {
         return;
       }
 
+      // Click Date/Time tray area to open/close Notification Panel
+      if (
+        world.systemMetrics.dateIconRect.width > 8 &&
+        pointInRect(pt.x, pt.y, world.systemMetrics.dateIconRect, 4)
+      ) {
+        toggleNotificationPanel(world);
+        soundEngine.play('startToggle');
+        return;
+      }
+
       // Toggle taskbar Wi-Fi connection icon for online/offline testing
       if (pointInRect(pt.x, pt.y, world.systemMetrics.wifiIconRect, 4)) {
-        world.systemMetrics.wifiConnected = !world.systemMetrics.wifiConnected;
+        toggleSystemWifi(world, { cursor: rt.sim.cursor, creatures: rt.sim.creatures });
+        if (isMultiplayerRoomRef.current) {
+          roomClient.sendWifiSync(world.systemMetrics.wifiConnected);
+        }
         soundEngine.play('startToggle');
       }
     },
@@ -787,9 +870,24 @@ export default function App() {
       }
       const paintHover = handlePaintWorldPointerMove(rt.sim.world, pt.x, pt.y);
       if (canvasRef.current) {
+        const w = rt.sim.world;
+        const overTrayInteractive =
+          pointInRect(pt.x, pt.y, w.startMenu.buttonRect, 2) ||
+          pointInRect(pt.x, pt.y, w.systemMetrics.dateIconRect, 4) ||
+          pointInRect(pt.x, pt.y, w.systemMetrics.wifiIconRect, 4) ||
+          w.apps.some((a) => a.taskbarRect.width > 0 && pointInRect(pt.x, pt.y, a.taskbarRect, 2)) ||
+          (w.notificationPanel.isOpen &&
+            w.notificationPanel.wifiToggleRect.width > 8 &&
+            pointInRect(pt.x, pt.y, w.notificationPanel.wifiToggleRect, 2)) ||
+          (w.startMenu.isOpen &&
+            w.startMenu.itemRects.some((item) => pointInRect(pt.x, pt.y, item.rect, 2))) ||
+          (w.settingsWindow.wifiToggleRect.width > 8 &&
+            !isPointOccludedByFrontWindow(w, 'settings', pt.x, pt.y) &&
+            (pointInRect(pt.x, pt.y, w.settingsWindow.wifiToggleRect, 2) ||
+              pointInRect(pt.x, pt.y, w.settingsWindow.taskManagerButtonRect, 2)));
         canvasRef.current.style.cursor = paintHover.overCanvas
           ? 'none'
-          : paintHover.overInteractive
+          : paintHover.overInteractive || overTrayInteractive
             ? 'pointer'
             : 'default';
       }
@@ -831,6 +929,15 @@ export default function App() {
       }
     });
 
+    const unsubWifiSync = roomClient.onWifiSync((wifiConnected) => {
+      const rt = runtimeRef.current;
+      if (!rt || phaseRef.current !== 'playing' || !isMultiplayerRoomRef.current) return;
+      setSystemWifiConnected(rt.sim.world, wifiConnected, {
+        cursor: rt.sim.cursor,
+        creatures: rt.sim.creatures,
+      });
+    });
+
     const loop = (now: number) => {
       const rt = runtimeRef.current;
       if (!rt) return;
@@ -839,6 +946,7 @@ export default function App() {
       lastTime = now;
 
       const activeChar = activeCharacterRef.current;
+      const wifiBeforeStep = sim.world.systemMetrics.wifiConnected;
       const stepResult = stepSimulationFrame(
         sim,
         rawDt,
@@ -853,6 +961,14 @@ export default function App() {
 
       for (let i = 0; i < stepResult.sounds.length; i++) {
         soundEngine.play(stepResult.sounds[i]);
+      }
+
+      if (
+        phaseRef.current === 'playing' &&
+        isMultiplayerRoomRef.current &&
+        sim.world.systemMetrics.wifiConnected !== wifiBeforeStep
+      ) {
+        roomClient.sendWifiSync(sim.world.systemMetrics.wifiConnected);
       }
 
       if (phaseRef.current === 'playing' && isMultiplayerRoomRef.current && now - lastNetSyncAt >= 50) {
@@ -941,6 +1057,7 @@ export default function App() {
         renderWarningBanner(ctx, sim.world, (w) => !w.insideWindowId, 'broken', focusActor);
         renderStartMenu(ctx, sim.world, focusActor);
         renderTaskbar(ctx, sim.world, focusActor);
+        renderNotificationPanel(ctx, sim.world, focusActor);
         renderInkPuddlesAndFootprints(ctx, sim.world, 'desktop');
         for (const st of [
           sim.greenPlayer,
@@ -965,6 +1082,7 @@ export default function App() {
         );
         renderParticles(ctx, sim.particles);
         renderSquareDissolveParticles(ctx, sim.world.dissolveSquares, sim.world.dissolveSprites);
+        renderTopCpuDeltaIndicator(ctx, sim.world);
         ctx.restore();
       }
 
@@ -989,6 +1107,7 @@ export default function App() {
 
     return () => {
       unsubActorSync();
+      unsubWifiSync();
       cancelAnimationFrame(rafId);
       ro.disconnect();
       window.removeEventListener('keydown', onKeyDown);
