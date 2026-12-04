@@ -658,7 +658,7 @@ export function stepSecretBrushPhysics(
   const onContentPage = Boolean(
     browserOpen &&
       activeTab?.pageKind === 'content' &&
-      world.systemMetrics.wifiConnected &&
+      !activeTab?.isOffline &&
       (browserApp?.animProgress ?? 0) > 0.35
   );
   const dockCx =
@@ -1839,7 +1839,7 @@ export function stepWarningBannerPhysics(
   const onContentPage = Boolean(
     browserOpen &&
       activeTab?.pageKind === 'content' &&
-      world.systemMetrics.wifiConnected &&
+      !activeTab?.isOffline &&
       (browserApp?.animProgress ?? 0) > 0.35
   );
   const dockW = warnR.width > 20 ? warnR.width : dock.width || 260;

@@ -166,10 +166,9 @@ export function getBrowserShortcutSurfaces(world: DesktopWorld): WindowSurface[]
   ) {
     return surfaces;
   }
-  if (!world.systemMetrics.wifiConnected) return surfaces;
   const activeTab =
     world.browser.tabs.find((t) => t.id === world.browser.activeTabId) ?? world.browser.tabs[0];
-  if (!activeTab) return surfaces;
+  if (!activeTab || activeTab.isOffline) return surfaces;
 
   const loadProgress = getBrowserLoadProgress(world.browser);
   const br = browser.currentRect;

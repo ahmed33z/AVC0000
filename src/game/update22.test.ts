@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addBrowserTab,
+  browserRefresh,
   closeAppFromStickman,
   createDesktopWorld,
   executeInteractTarget,
+  getActiveBrowserTab,
   getHighlightedInteractTarget,
   minimizeAppFromStickman,
   navigateBrowserPage,
@@ -20,7 +22,6 @@ import {
   BASE_SYSTEM_CPU,
   BROWSER_TAB_ACTIVE_CPU,
   BROWSER_TAB_IDLE_CPU,
-  CPU_DELTA_INDICATOR_DURATION,
   CPU_HIGH_LOAD_THRESHOLD,
   DRAWING_ACTIVE_CPU,
   LARGE_WINDOW_CPU,
@@ -33,11 +34,12 @@ import {
   isCpuOverHighLoadThreshold,
   syncSystemMetricsCpu,
 } from './systemCpu';
-import { createCursorEnemy } from './cursorAi';
+import { createCursorEnemy, stepCursorAndCreatures } from './cursorAi';
+import { computePaintLayout, getPaintThicknessSliderGeometry } from './paintEngine';
 import { createRoomState, joinRoomState, selectRoomCharacter, startRoomMatch } from './lobbyState';
 import { handlePeerHostMessage } from '../net/peerRoomProtocol';
 import { createStickman } from './physics';
-import { Stickman, StickPointKey } from './types';
+import { PaintTrapBoxState, Stickman, StickPointKey } from './types';
 
 function placeStickman(st: Stickman, cx: number, cy: number): void {
   const dx = cx - st.points.pelvis.x;
@@ -94,26 +96,21 @@ test('Notification Panel opens via Date/Time tray click or stickman interact and
   const hlWifi = getHighlightedInteractTarget(world, stickman);
   assert.equal(hlWifi?.kind, 'notificationWifi');
 
-  // Turning Wi-Fi OFF drops CPU by 5% immediately and spawns -5% top indicator
+  // Turning Wi-Fi OFF drops CPU by 5% immediately with persistent live cpuUsage (no fading toast)
   toggleSystemWifi(world);
   assert.equal(world.systemMetrics.wifiConnected, false);
   assert.equal(world.systemMetrics.cpuUsage, BASE_SYSTEM_CPU + WIFI_OFF_CPU_DELTA);
-  assert.equal(world.systemMetrics.cpuDeltaIndicator?.delta, -5);
-  assert.equal(world.systemMetrics.cpuDeltaIndicator?.totalAfter, 5);
+  assert.equal((world.systemMetrics as unknown as Record<string, unknown>).cpuDeltaIndicator, undefined);
 
-  // Turning Wi-Fi back ON restores +5% CPU and spawns +5% indicator
+  // Turning Wi-Fi back ON restores +5% CPU immediately
   toggleSystemWifi(world);
   assert.equal(world.systemMetrics.wifiConnected, true);
   assert.equal(world.systemMetrics.cpuUsage, BASE_SYSTEM_CPU);
-  assert.equal(world.systemMetrics.cpuDeltaIndicator?.delta, 5);
-  assert.equal(world.systemMetrics.cpuDeltaIndicator?.totalAfter, 10);
 
-  // Delta indicator smoothly expires after CPU_DELTA_INDICATOR_DURATION
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 10; i++) {
     stepDesktopWorld(world, 0.1);
   }
-  assert.ok(CPU_DELTA_INDICATOR_DURATION >= 1.5);
-  assert.equal(world.systemMetrics.cpuDeltaIndicator, null);
+  assert.equal(world.systemMetrics.cpuUsage, BASE_SYSTEM_CPU);
 
   toggleNotificationPanel(world, false);
   assert.equal(world.notificationPanel.isOpen, false);
@@ -127,14 +124,12 @@ test('CPU accounting tracks small/large windows, active Paint drawing, loose ite
   openAppFromStickman(world, 'notepad');
   syncSystemMetricsCpu(world, { cursor, creatures: [] });
   assert.equal(world.systemMetrics.cpuUsage, BASE_SYSTEM_CPU + SMALL_WINDOW_CPU);
-  assert.equal(world.systemMetrics.cpuDeltaIndicator?.delta, 3);
 
-  // 2. Maximize Notepad -> becomes Large Window (+6%, delta +3 over small)
+  // 2. Maximize Notepad -> becomes Large Window (+6%)
   toggleMaximizeAppFromStickman(world, 'notepad');
   for (let i = 0; i < 20; i++) stepDesktopWorld(world, 0.05);
   syncSystemMetricsCpu(world, { cursor, creatures: [] });
   assert.equal(world.systemMetrics.cpuUsage, BASE_SYSTEM_CPU + LARGE_WINDOW_CPU);
-  assert.equal(world.systemMetrics.cpuDeltaIndicator?.delta, 3);
   toggleMaximizeAppFromStickman(world, 'notepad');
   for (let i = 0; i < 20; i++) stepDesktopWorld(world, 0.05);
 
@@ -338,3 +333,178 @@ test('PeerJS room protocol relays game:wifi_sync across playing peers', () => {
     wifiConnected: false,
   });
 });
+
+test('Browser offline Dinosaur page activates only on Refresh when Wi-Fi is off and restores only on Refresh when Wi-Fi returns', () => {
+  const world = createDesktopWorld(1420, 820);
+  openAppFromStickman(world, 'browser');
+  for (let i = 0; i < 25; i++) stepDesktopWorld(world, 0.05);
+  navigateBrowserPage(world, 'content');
+  world.browser.refreshTimer = 0;
+  stepDesktopWorld(world, 1 / 60);
+
+  const tab = getActiveBrowserTab(world);
+  assert.equal(tab.pageKind, 'content');
+  assert.equal(tab.isOffline, false);
+
+  // Turning Wi-Fi OFF must NOT switch open browser tab to Dinosaur page immediately
+  setSystemWifiConnected(world, false);
+  stepDesktopWorld(world, 1 / 60);
+  assert.equal(world.systemMetrics.wifiConnected, false);
+  assert.equal(tab.isOffline, false);
+  assert.equal(tab.pageKind, 'content');
+
+  // Refresh while Wi-Fi is OFF renders the Offline Dinosaur page
+  browserRefresh(world);
+  stepDesktopWorld(world, 1 / 60);
+  assert.equal(tab.isOffline, true);
+  assert.ok(world.browser.quickLinkRects.length === 1);
+
+  // Turning Wi-Fi back ON keeps the Offline Dinosaur page until Refresh is pressed again
+  setSystemWifiConnected(world, true);
+  stepDesktopWorld(world, 1 / 60);
+  assert.equal(world.systemMetrics.wifiConnected, true);
+  assert.equal(tab.isOffline, true);
+
+  // Refreshing while Wi-Fi is ON reloads the normal content page
+  browserRefresh(world);
+  stepDesktopWorld(world, 1 / 60);
+  assert.equal(tab.isOffline, false);
+  assert.equal(tab.pageKind, 'content');
+});
+
+test('Cursor physically grabs and drags Paint Studio thickness slider thumb when increasing and decreasing box thickness', () => {
+  const world = createDesktopWorld(1420, 820);
+  openAppFromStickman(world, 'paint');
+  for (let i = 0; i < 25; i++) stepDesktopWorld(world, 0.05);
+  const paintApp = world.apps.find((a) => a.id === 'paint')!;
+  computePaintLayout(paintApp.currentRect, world.paint);
+
+  const stickman = createStickman(
+    'player',
+    paintApp.currentRect.x + paintApp.currentRect.width * 0.5,
+    paintApp.currentRect.y + paintApp.currentRect.height - 30
+  );
+  stickman.insideWindowId = 'paint';
+  const cursor = createCursorEnemy(world.width, world.height);
+
+  // Spawn an un-upgraded drawn trap box around the stickman
+  world.paint.brushSize = 6;
+  const startWall = 3.5;
+  const bx = stickman.points.pelvis.x - 45;
+  const by = stickman.points.head.y - 25;
+  const box: PaintTrapBoxState = {
+    id: 101,
+    active: true,
+    isDrawing: false,
+    drawProgress: 1,
+    stage: 2,
+    isReinforced: false,
+    wallThickness: startWall,
+    targetWallThickness: 11.5,
+    upgradeProgress: 0,
+    color: '#0F172A',
+    targetStickmanId: 'player',
+    insideWindowId: 'paint',
+    attachedWindowId: 'paint',
+    rect: { x: bx, y: by, width: 90, height: 110 },
+    startX: bx,
+    startY: by,
+    endX: bx + 90,
+    endY: by + 110,
+    soloHits: 0,
+    soloHitsRequired: 3,
+    hitCooldown: 0,
+    hitFlash: 0,
+    shakeTimer: 0,
+    walls: {
+      top: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+      right: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+      bottom: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+      left: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+    },
+    tightened: false,
+    cornerHandlesVisible: true,
+  };
+  world.paintTrapBoxes = [box];
+
+  // 1. Trigger trapUpgradeThickness -> cursor moves to slider thumb, grabs it, drags rightward, increases brushSize & box wallThickness
+  cursor.mode = 'trapUpgradeThickness';
+  cursor.activeTrapBoxId = box.id;
+  cursor.trapUpgradeStartBrushSize = world.paint.brushSize;
+  cursor.trapThicknessThumbGrabbed = false;
+  cursor.modeTimer = 0;
+
+  let sawThumbGrab = false;
+  let sawSizeDrag = false;
+  let maxBrushSeen = world.paint.brushSize;
+  for (let i = 0; i < 120; i++) {
+    stepCursorAndCreatures(cursor, [], world, stickman, 1 / 60);
+    if (cursor.mode === 'trapUpgradeThickness' && cursor.trapThicknessThumbGrabbed) {
+      sawThumbGrab = true;
+      assert.equal(cursor.visual, 'grab');
+    }
+    if (world.paint.activeDrag === 'size' && world.paint.cursorSliderDrag) {
+      sawSizeDrag = true;
+      const geo = getPaintThicknessSliderGeometry(world.paint);
+      assert.ok(geo !== null);
+      assert.ok(
+        Math.hypot(cursor.x - geo.thumbX, cursor.y - geo.thumbY) <= 18,
+        `Cursor (${cursor.x.toFixed(1)}, ${cursor.y.toFixed(1)}) must track slider thumb (${geo.thumbX.toFixed(1)}, ${geo.thumbY.toFixed(1)})`
+      );
+    }
+    maxBrushSeen = Math.max(maxBrushSeen, world.paint.brushSize);
+    if (box.isReinforced) break;
+  }
+
+  assert.equal(sawThumbGrab, true, 'Cursor must physically grab the thickness slider thumb to increase thickness');
+  assert.equal(sawSizeDrag, true, 'Paint Studio size slider drag must activate under physical cursor control');
+  assert.ok(maxBrushSeen >= 18, `Expected slider drag to raise brushSize toward 36, got ${maxBrushSeen}`);
+  assert.equal(box.isReinforced, true);
+  assert.ok(box.wallThickness > startWall + 6, `Box border must visibly thicken (${box.wallThickness})`);
+  assert.equal(world.paint.cursorSliderDrag, false, 'Slider drag flag must release once upgrade completes');
+
+  // 2. Trigger trapLowerThickness -> cursor moves to current slider thumb, grabs it, drags leftward to decrease thickness
+  world.paint.brushSize = 24;
+  const thinBox: PaintTrapBoxState = {
+    ...box,
+    id: 102,
+    isReinforced: false,
+    wallThickness: 10,
+    upgradeProgress: 0.7,
+    walls: {
+      top: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+      right: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+      bottom: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+      left: { intact: true, melt: 0, erased: false, hitFlash: 0 },
+    },
+  };
+  world.paintTrapBoxes.push(thinBox);
+  cursor.mode = 'trapLowerThickness';
+  cursor.activeTrapBoxId = thinBox.id;
+  cursor.trapLowerProgress = 0;
+  cursor.trapThicknessThumbGrabbed = false;
+  cursor.modeTimer = 0;
+
+  let sawLowerThumbGrab = false;
+  let sawLowerDrag = false;
+  let minBrushSeen = world.paint.brushSize;
+  for (let i = 0; i < 120; i++) {
+    stepCursorAndCreatures(cursor, [], world, stickman, 1 / 60);
+    if (cursor.mode === 'trapLowerThickness' && cursor.trapThicknessThumbGrabbed) {
+      sawLowerThumbGrab = true;
+      assert.equal(cursor.visual, 'grab');
+    }
+    if (world.paint.activeDrag === 'size' && world.paint.cursorSliderDrag) {
+      sawLowerDrag = true;
+    }
+    minBrushSeen = Math.min(minBrushSeen, world.paint.brushSize);
+    if (cursor.mode !== 'trapLowerThickness') break;
+  }
+
+  assert.equal(sawLowerThumbGrab, true, 'Cursor must physically grab slider thumb when lowering thickness');
+  assert.equal(sawLowerDrag, true, 'Slider drag must activate while decreasing thickness');
+  assert.ok(minBrushSeen <= 7, `Expected leftward drag to reduce brushSize toward 6, got ${minBrushSeen}`);
+  assert.ok(thinBox.wallThickness < 10, `Non-reinforced box thickness must visibly decrease (${thinBox.wallThickness})`);
+  assert.equal(world.paint.cursorSliderDrag, false);
+});
+

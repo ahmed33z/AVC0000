@@ -800,7 +800,7 @@ function renderWindowBody(
     ctx.direction = 'ltr';
     const bState = world.browser;
     const activeTab = getActiveBrowserTab(world);
-    const isOnline = world.systemMetrics.wifiConnected;
+    const isOnline = !activeTab.isOffline;
     const isBrowserHL = activeHighlight?.appId === 'browser';
     const tabBarH = 30;
     const navBarH = 34;
@@ -837,12 +837,13 @@ function renderWindowBody(
       }
 
       // Favicon: Amazing Store icon when store page is open, otherwise clean accent dot
-      if (isOnline && tab.pageKind === 'content') {
+      const tabOnline = !tab.isOffline;
+      if (tabOnline && tab.pageKind === 'content') {
         drawAmazingStoreIcon(ctx, tr.x + 11, tr.y + tr.height * 0.5, 12.5);
       } else {
         ctx.beginPath();
         ctx.arc(tr.x + 11, tr.y + tr.height * 0.5, 4, 0, Math.PI * 2);
-        ctx.fillStyle = isOnline ? tab.accent : '#94A3B8';
+        ctx.fillStyle = tabOnline ? tab.accent : '#94A3B8';
         ctx.fill();
       }
 
@@ -1198,35 +1199,91 @@ function renderWindowBody(
 
       if (!isOnline) {
         const midX = rect.x + rect.width * 0.5;
-        const midY = viewY + Math.min(viewH * 0.38, 62);
-        // Offline emblem
-        ctx.strokeStyle = '#94A3B8';
-        ctx.lineWidth = 2.2;
-        ctx.lineCap = 'round';
+        const dinoBottomY =
+          viewY + (viewH >= 240 ? Math.min(viewH * 0.36, 150) : Math.min(viewH * 0.44, 86));
+        const btnY = Math.min(viewY + viewH - 30, Math.max(viewY + 46, dinoBottomY + 56));
+
+        // Desert horizon line & classic pixel T-Rex Dinosaur
+        const groundSpan = Math.min(130, contentW * 0.42);
+        ctx.strokeStyle = '#64748B';
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.arc(midX, midY + 4, 14, Math.PI * 1.2, Math.PI * 1.8);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(midX, midY + 4, 8, Math.PI * 1.2, Math.PI * 1.8);
-        ctx.stroke();
-        ctx.strokeStyle = '#EF4444';
-        ctx.beginPath();
-        ctx.moveTo(midX - 10, midY - 8);
-        ctx.lineTo(midX + 10, midY + 8);
+        ctx.moveTo(midX - groundSpan, dinoBottomY);
+        ctx.lineTo(midX + groundSpan, dinoBottomY);
         ctx.stroke();
 
+        // Subtle desert horizon pebbles/dashes
+        ctx.fillStyle = '#94A3B8';
+        ctx.fillRect(midX - groundSpan * 0.6, dinoBottomY + 4, 7, 1.5);
+        ctx.fillRect(midX + groundSpan * 0.15, dinoBottomY + 3, 5, 1.5);
+        ctx.fillRect(midX + groundSpan * 0.65, dinoBottomY + 5, 8, 1.5);
+
+        // Classic pixel T-Rex Dinosaur sitting on ground baseline
+        const px = viewH >= 190 ? 2 : 1.5;
+        const dinoX = rect.width > 180 ? midX - 54 : midX - 18;
+        const dinoTopY = dinoBottomY - 19 * px;
+        ctx.fillStyle = '#475569';
+        // Head (top-right)
+        ctx.fillRect(dinoX + 9 * px, dinoTopY, 8 * px, 6 * px);
+        ctx.fillRect(dinoX + 10 * px, dinoTopY - 1 * px, 6 * px, 1 * px);
+        // Snout & open lower jaw
+        ctx.fillRect(dinoX + 12 * px, dinoTopY + 6 * px, 4 * px, 1.6 * px);
+        // Crisp eye cutout
+        ctx.fillStyle = '#F8FAFC';
+        ctx.fillRect(dinoX + 11.2 * px, dinoTopY + 1.4 * px, 1.6 * px, 1.6 * px);
+        // Neck & torso
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(dinoX + 7 * px, dinoTopY + 5 * px, 5 * px, 7 * px);
+        ctx.fillRect(dinoX + 4 * px, dinoTopY + 8 * px, 7 * px, 7 * px);
+        // Stepped tail extending left
+        ctx.fillRect(dinoX + 2 * px, dinoTopY + 9 * px, 2.5 * px, 5 * px);
+        ctx.fillRect(dinoX + 0.5 * px, dinoTopY + 8 * px, 2 * px, 4 * px);
+        ctx.fillRect(dinoX - 0.8 * px, dinoTopY + 6.5 * px, 1.6 * px, 2.5 * px);
+        // Tiny front arm
+        ctx.fillRect(dinoX + 11.5 * px, dinoTopY + 9.5 * px, 2.5 * px, 1.4 * px);
+        ctx.fillRect(dinoX + 13 * px, dinoTopY + 10.5 * px, 1.2 * px, 1.8 * px);
+        // Two legs touching dinoBottomY
+        ctx.fillRect(dinoX + 5 * px, dinoTopY + 14.5 * px, 2 * px, 4.5 * px);
+        ctx.fillRect(dinoX + 5 * px, dinoBottomY - 1.2 * px, 3 * px, 1.2 * px);
+        ctx.fillRect(dinoX + 8.5 * px, dinoTopY + 14.5 * px, 2 * px, 4.5 * px);
+        ctx.fillRect(dinoX + 8.5 * px, dinoBottomY - 1.2 * px, 3 * px, 1.2 * px);
+
+        // Small cactus & pixel cloud accent when viewport is wide enough
+        if (rect.width > 180) {
+          const cacX = midX + Math.min(62, groundSpan * 0.56);
+          ctx.fillStyle = '#64748B';
+          ctx.fillRect(cacX, dinoBottomY - 13 * px, 2.2 * px, 13 * px);
+          ctx.fillRect(cacX - 2.6 * px, dinoBottomY - 9 * px, 2.6 * px, 1.6 * px);
+          ctx.fillRect(cacX - 2.6 * px, dinoBottomY - 11.5 * px, 1.6 * px, 3.5 * px);
+          ctx.fillRect(cacX + 2.2 * px, dinoBottomY - 7.5 * px, 2.4 * px, 1.6 * px);
+          ctx.fillRect(cacX + 3.2 * px, dinoBottomY - 10 * px, 1.6 * px, 3.5 * px);
+
+          // Tiny pixel cloud high right
+          ctx.fillStyle = '#CBD5E1';
+          ctx.fillRect(midX + 26, dinoTopY + 2, 24, 4);
+          ctx.fillRect(midX + 31, dinoTopY - 2, 13, 4);
+        }
+
+        ctx.save();
+        ctx.direction = 'rtl';
         ctx.fillStyle = '#1E293B';
         ctx.font = '700 13px "IBM Plex Sans Arabic", system-ui, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('لا يوجد اتصال بالإنترنت — Offline', midX, midY + 28);
-        if (viewH > 95) {
+        ctx.fillText('لا يوجد اتصال بالإنترنت', midX, dinoBottomY + 20);
+        ctx.restore();
+
+        if (btnY >= dinoBottomY + 52) {
+          ctx.save();
+          ctx.direction = 'ltr';
           ctx.fillStyle = '#64748B';
-          ctx.font = '500 11px "IBM Plex Sans Arabic", system-ui, sans-serif';
-          ctx.fillText('الاتصال مقطوع حالياً', midX, midY + 46);
+          ctx.font = '500 10px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText('ERR_INTERNET_DISCONNECTED', midX, dinoBottomY + 37);
+          ctx.restore();
         }
 
         const retryBtn = bState.quickLinkRects[0]?.rect;
-        if (retryBtn && retryBtn.y + retryBtn.height < rect.y + rect.height - 6) {
+        if (retryBtn && retryBtn.y + retryBtn.height < rect.y + rect.height - 4) {
           const isRetryHL = isBrowserHL && activeHighlight?.kind === 'browserQuickLink';
           roundedRectPath(ctx, retryBtn.x, retryBtn.y, retryBtn.width, retryBtn.height, 6);
           ctx.fillStyle = isRetryHL ? '#0284C7' : '#0F172A';
@@ -1236,10 +1293,13 @@ function renderWindowBody(
             ctx.lineWidth = 2;
             ctx.stroke();
           }
+          ctx.save();
+          ctx.direction = 'rtl';
           ctx.fillStyle = '#F8FAFC';
           ctx.font = '600 11px "IBM Plex Sans Arabic", system-ui, sans-serif';
           ctx.textAlign = 'center';
           ctx.fillText('إعادة الاتصال', retryBtn.x + retryBtn.width * 0.5, retryBtn.y + 17);
+          ctx.restore();
         }
       } else if (activeTab.pageKind === 'newtab') {
         // Clean Home Screen: Progressive reveal synced with green loading bar
@@ -6330,60 +6390,3 @@ export function renderNotificationPanel(
 
   ctx.restore();
 }
-
-export function renderTopCpuDeltaIndicator(
-  ctx: CanvasRenderingContext2D,
-  world: DesktopWorld
-): void {
-  const ind = world.systemMetrics.cpuDeltaIndicator;
-  if (!ind || ind.timer <= 0 || ind.delta === 0) return;
-
-  const elapsed = Math.max(0, ind.duration - ind.timer);
-  const fadeIn = Math.min(1, elapsed / 0.14);
-  const fadeOut = ind.timer < 0.55 ? Math.max(0, ind.timer / 0.55) : 1;
-  const alpha = fadeIn * fadeOut;
-  if (alpha <= 0.02) return;
-
-  const isReduction = ind.delta < 0;
-  const sign = ind.delta > 0 ? '+' : '';
-  const deltaTxt = `${sign}${ind.delta}% CPU`;
-  const totalTxt = `(${ind.totalAfter}%)`;
-  const accent = isReduction ? '#34D399' : ind.delta >= 6 ? '#FB7185' : '#FBBF24';
-
-  const lift = Math.min(8, elapsed * 5);
-
-  ctx.save();
-  ctx.direction = 'ltr';
-  ctx.globalAlpha = alpha;
-
-  ctx.font = '700 12px "JetBrains Mono", monospace';
-  const deltaW = ctx.measureText(deltaTxt).width;
-  ctx.font = '600 11px "JetBrains Mono", monospace';
-  const totalW = ctx.measureText(totalTxt).width;
-  const textGap = 8;
-  const padX = 12;
-  const badgeW = Math.max(98, Math.ceil(deltaW + textGap + totalW + padX * 2));
-  const badgeH = 28;
-  const bx = world.width * 0.5 - badgeW * 0.5;
-  const by = 18 - lift * 0.5;
-
-  roundedRectPath(ctx, bx, by, badgeW, badgeH, 7);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
-  ctx.fill();
-  ctx.strokeStyle = isReduction ? 'rgba(52, 211, 153, 0.62)' : 'rgba(251, 191, 36, 0.6)';
-  ctx.lineWidth = 1.25;
-  ctx.stroke();
-
-  ctx.fillStyle = accent;
-  ctx.font = '700 12px "JetBrains Mono", monospace';
-  ctx.textAlign = 'left';
-  ctx.fillText(deltaTxt, bx + padX, by + 18);
-
-  ctx.fillStyle = '#CBD5E1';
-  ctx.font = '600 11px "JetBrains Mono", monospace';
-  ctx.fillText(totalTxt, bx + padX + deltaW + textGap, by + 18);
-
-  ctx.restore();
-}
-
-

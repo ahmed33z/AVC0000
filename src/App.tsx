@@ -69,12 +69,12 @@ import {
   renderStartMenu,
   renderStickman,
   renderTaskbar,
-  renderTopCpuDeltaIndicator,
   renderVirusEntity,
   renderWarningBanner,
   renderWaterSprayDroplets,
   renderWindowsLayered,
 } from './game/renderer';
+import { BASE_SYSTEM_CPU } from './game/systemCpu';
 import {
   cloneDefaultControls,
   ControlActionKey,
@@ -118,6 +118,7 @@ export default function App() {
     closedTotal: 0,
     hp: 100,
     maxHp: 100,
+    cpuUsage: BASE_SYSTEM_CPU,
   });
 
   const [activeCharacter, setActiveCharacter] = useState<PlayableCharacterId>('orange');
@@ -295,6 +296,7 @@ export default function App() {
       closedTotal: 0,
       hp: 100,
       maxHp: 100,
+      cpuUsage: BASE_SYSTEM_CPU,
     });
     soundEngine.play('startToggle');
   }, [resetDesktopWorld, syncBodyState]);
@@ -313,6 +315,7 @@ export default function App() {
       closedTotal: 0,
       hp: 100,
       maxHp: 100,
+      cpuUsage: BASE_SYSTEM_CPU,
     });
   }, [resetDesktopWorld, syncBodyState]);
 
@@ -1082,12 +1085,12 @@ export default function App() {
         );
         renderParticles(ctx, sim.particles);
         renderSquareDissolveParticles(ctx, sim.world.dissolveSquares, sim.world.dissolveSprites);
-        renderTopCpuDeltaIndicator(ctx, sim.world);
         ctx.restore();
       }
 
       const hudActor = getActiveStickmanActor(sim, resolvedActiveChar);
-      const hudKey = `${phaseRef.current}|${resolvedActiveChar}|${sim.world.openCount}|${sim.world.closedCount}|${hudActor.hp}`;
+      const liveCpu = Math.round(sim.world.systemMetrics.cpuUsage);
+      const hudKey = `${phaseRef.current}|${resolvedActiveChar}|${sim.world.openCount}|${sim.world.closedCount}|${hudActor.hp}|${liveCpu}`;
       if (hudKey !== rt.lastHudKey) {
         rt.lastHudKey = hudKey;
         document.body.dataset.openWindows = String(sim.world.openCount);
@@ -1097,6 +1100,7 @@ export default function App() {
           closedTotal: sim.world.closedCount,
           hp: hudActor.hp,
           maxHp: hudActor.maxHp,
+          cpuUsage: liveCpu,
         });
       }
 

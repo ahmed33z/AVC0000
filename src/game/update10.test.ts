@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   bringWindowToFront,
+  browserRefresh,
   createDesktopWorld,
   executeInteractTarget,
   getActiveBrowserTab,
@@ -453,12 +454,17 @@ test('Authentic Browser window supports interactive tabs, Back/Forward history, 
   assert.equal(handleBrowserPointClick(world, tab2Close.x + tab2Close.width * 0.5, tab2Close.y + tab2Close.height * 0.5), true);
   assert.equal(bState.tabs.length, 1);
 
-  // 6. Disconnected Wi-Fi shows offline state; clicking Retry reconnects
+  // 6. Disconnected Wi-Fi keeps existing tab visible until Refresh triggers offline Dinosaur page; Retry reconnects & restores on refresh
   world.systemMetrics.wifiConnected = false;
   stepDesktopWorld(world, 1 / 60);
+  assert.equal(getActiveBrowserTab(world).isOffline, false);
+  browserRefresh(world);
+  stepDesktopWorld(world, 1 / 60);
+  assert.equal(getActiveBrowserTab(world).isOffline, true);
   const retryBtn = bState.quickLinkRects[0].rect;
   assert.equal(handleBrowserPointClick(world, retryBtn.x + retryBtn.width * 0.5, retryBtn.y + retryBtn.height * 0.5), true);
   assert.equal(world.systemMetrics.wifiConnected, true);
+  assert.equal(getActiveBrowserTab(world).isOffline, false);
 });
 
 test('Maximized and enlarged Browser windows allow full side entry/exit and top->inner->floor drop-through', () => {

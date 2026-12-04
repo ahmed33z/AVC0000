@@ -38,7 +38,6 @@ import {
 import {
   BASE_SYSTEM_CPU,
   CpuCalculationOptions,
-  stepCpuDeltaIndicator,
   syncSystemMetricsCpu,
 } from './systemCpu';
 import {
@@ -97,6 +96,7 @@ function createBrowserTab(id: number, pageKind: BrowserPageKind): BrowserTab {
     url: entry.url,
     accent: entry.accent,
     pageKind: entry.pageKind,
+    isOffline: false,
     history: [{ ...entry }],
     historyIndex: 0,
   };
@@ -438,7 +438,6 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
       recycleBinDeleteLoadDelta: 0,
       activeCursorDrawing: false,
       looseSwordCount: 0,
-      cpuDeltaIndicator: null,
       cpuIconRect: { x: 0, y: 0, width: 56, height: 32 },
       tempIconRect: { x: 0, y: 0, width: 58, height: 32 },
       wifiIconRect: { x: 0, y: 0, width: 28, height: 32 },
@@ -553,7 +552,6 @@ export function createDesktopWorld(width: number, height: number): DesktopWorld 
 
   layoutDesktopWorld(world, width, height);
   syncSystemMetricsCpu(world);
-  world.systemMetrics.cpuDeltaIndicator = null;
   return world;
 }
 
@@ -1925,7 +1923,6 @@ export function stepDesktopWorld(world: DesktopWorld, dt: number): void {
   }
 
   layoutSettingsAndTaskManagerRects(world);
-  stepCpuDeltaIndicator(world, dt);
   syncSystemMetricsCpu(world);
 
   // Recycle Bin timers
@@ -2458,7 +2455,7 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     bState.scrollbar.scrollOffset = 0;
   };
 
-  if (!world.systemMetrics.wifiConnected) {
+  if (activeTab.isOffline) {
     bState.searchBarRect = { ...offRect };
     bState.searchClearRect = { ...offRect };
     bState.searchSubmitRect = { ...offRect };
@@ -2471,14 +2468,16 @@ export function updateBrowserLayoutRects(world: DesktopWorld): void {
     resetScrollbar();
     bState.secretBrush.dockRect = { ...offRect };
     bState.pageActionRects = [];
-    // Reconnect button rect inside offline viewport
+    // Reconnect button rect inside offline Dinosaur viewport
     const btnW = Math.min(132, Math.max(80, viewW * 0.42));
+    const dinoBottomY = viewY + (viewH >= 240 ? Math.min(viewH * 0.36, 150) : Math.min(viewH * 0.44, 86));
+    const btnY = Math.min(viewY + viewH - 30, Math.max(viewY + 46, dinoBottomY + 56));
     bState.quickLinkRects = [
       {
         pageKind: activeTab.pageKind,
         rect: {
           x: viewX + (viewW - btnW) * 0.5,
-          y: viewY + Math.min(viewH - 30, Math.max(46, viewH * 0.62)),
+          y: btnY,
           width: btnW,
           height: 26,
         },
@@ -2874,6 +2873,10 @@ export function browserGoForward(world: DesktopWorld): boolean {
 }
 
 export function browserRefresh(world: DesktopWorld): void {
+  const tab = getActiveBrowserTab(world);
+  if (tab) {
+    tab.isOffline = !world.systemMetrics.wifiConnected;
+  }
   world.browser.searchFocused = false;
   world.browser.activeToolbarPopup = null;
   world.browser.scrollbar.heldButton = null;
@@ -2889,6 +2892,7 @@ export function browserRefresh(world: DesktopWorld): void {
     world.browser.secretBrush.dissolveTimer = 0;
   }
   respawnWarningBannerOnRefresh(world);
+  updateBrowserLayoutRects(world);
 }
 
 export function resolveBrowserSearchTarget(query: string): BrowserPageKind | null {
@@ -3302,7 +3306,7 @@ export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: num
   if (
     bState.warningBanner.status === 'docked' &&
     activeTabForWarn?.pageKind === 'content' &&
-    world.systemMetrics.wifiConnected &&
+    !activeTabForWarn?.isOffline &&
     getBrowserLoadProgress(bState) >= 0.84 &&
     bState.warningBoxRect.width > 24 &&
     bState.warningBoxRect.height > 18
@@ -3360,7 +3364,7 @@ export function handleBrowserPointClick(world: DesktopWorld, wx: number, wy: num
   for (let idx = 0; idx < bState.quickLinkRects.length; idx++) {
     const ql = bState.quickLinkRects[idx];
     if (pointInRect(wx, wy, ql.rect, 2)) {
-      if (!world.systemMetrics.wifiConnected) {
+      if (getActiveBrowserTab(world)?.isOffline) {
         setSystemWifiConnected(world, true);
         browserRefresh(world);
         updateBrowserLayoutRects(world);
@@ -3629,7 +3633,7 @@ export function getHighlightedInteractTarget(
       if (
         bState.warningBanner.status === 'docked' &&
         activeBrowserTab?.pageKind === 'content' &&
-        world.systemMetrics.wifiConnected &&
+        !activeBrowserTab?.isOffline &&
         getBrowserLoadProgress(bState) >= 0.84 &&
         dockWarnR.width > 24 &&
         dockWarnR.height > 18
@@ -4128,7 +4132,7 @@ export function executeInteractTarget(
     }
   } else if (reach.targetKind === 'browserQuickLink') {
     bringWindowToFront(world, 'browser');
-    if (!world.systemMetrics.wifiConnected) {
+    if (getActiveBrowserTab(world)?.isOffline) {
       setSystemWifiConnected(world, true);
       browserRefresh(world);
       feedback.browserInteracted = true;

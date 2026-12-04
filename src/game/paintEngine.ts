@@ -212,6 +212,7 @@ export function createDefaultPaintStudioState(): PaintStudioState {
     hoverUiTarget: null,
     pendingFreshReset: false,
     cursorPencilLocked: false,
+    cursorSliderDrag: false,
     layout: createEmptyLayout(),
   };
   syncPickerFromColor(state);
@@ -242,6 +243,7 @@ export function resetPaintStudioInPlace(paint: PaintStudioState): void {
   paint.hoverUiTarget = null;
   paint.pendingFreshReset = false;
   paint.cursorPencilLocked = false;
+  paint.cursorSliderDrag = false;
   syncPickerFromColor(paint);
 }
 
@@ -923,6 +925,56 @@ export function worldToCanvasPoint(
   };
 }
 
+export interface PaintThicknessSliderGeometry {
+  rect: Rect;
+  trackX: number;
+  trackW: number;
+  trackY: number;
+  trackH: number;
+  thumbX: number;
+  thumbY: number;
+  minSize: number;
+  maxSize: number;
+  currentSize: number;
+  ratio: number;
+}
+
+export function getPaintThicknessSliderGeometry(
+  paint: PaintStudioState,
+  sizeOverride?: number
+): PaintThicknessSliderGeometry | null {
+  const r = paint.layout.sizeSliderRect;
+  if (r.width <= 4 || r.height <= 4) return null;
+  const compact = paint.layout.compact;
+  const padX = compact ? 4 : 6;
+  const trackX = r.x + padX;
+  const trackW = Math.max(8, r.width - padX * 2);
+  const trackY = r.y + r.height - (compact ? 4.5 : 7);
+  const trackH = compact ? 2.5 : 3.5;
+  const thumbY = trackY + trackH * 0.5;
+  const minSize = paint.tool === 'eraser' ? 2 : 1;
+  const maxSize = paint.tool === 'eraser' ? 64 : 48;
+  const currentSize =
+    sizeOverride !== undefined
+      ? clampNum(sizeOverride, minSize, maxSize)
+      : getActivePaintSize(paint);
+  const ratio = clampNum((currentSize - minSize) / (maxSize - minSize), 0, 1);
+  const thumbX = trackX + trackW * ratio;
+  return {
+    rect: r,
+    trackX,
+    trackW,
+    trackY,
+    trackH,
+    thumbX,
+    thumbY,
+    minSize,
+    maxSize,
+    currentSize,
+    ratio,
+  };
+}
+
 function applySliderAtWorldX(paint: PaintStudioState, kind: 'size' | 'opacity' | 'hardness', wx: number): void {
   const lay = paint.layout;
   const r =
@@ -946,6 +998,11 @@ function applySliderAtWorldX(paint: PaintStudioState, kind: 'size' | 'opacity' |
   } else {
     paint.hardness = Math.round(t * 100) / 100;
   }
+}
+
+export function applyPaintSizeSliderAtWorldX(paint: PaintStudioState, wx: number): number {
+  applySliderAtWorldX(paint, 'size', wx);
+  return getActivePaintSize(paint);
 }
 
 function applyColorPickerDrag(paint: PaintStudioState, kind: 'pickerSv' | 'pickerHue', wx: number, wy: number): void {
@@ -1194,6 +1251,9 @@ export function handlePaintPointerMove(
     paint.activeDrag === 'opacity' ||
     paint.activeDrag === 'hardness'
   ) {
+    if (paint.activeDrag === 'size' && paint.cursorSliderDrag) {
+      return false;
+    }
     applySliderAtWorldX(paint, paint.activeDrag, wx);
     return true;
   }
@@ -1209,6 +1269,7 @@ export function handlePaintPointerMove(
 export function handlePaintPointerUp(paint: PaintStudioState): boolean {
   const drag = paint.activeDrag;
   if (drag === 'none') return false;
+  if (drag === 'size' && paint.cursorSliderDrag) return false;
 
   if (drag === 'stroke') {
     endPaintStroke(paint);

@@ -20,11 +20,13 @@ import {
   Settings,
   Check,
   X,
+  Cpu,
 } from 'lucide-react';
 import {
   CHARACTER_ORDER,
   getCharacterVisualProfile,
 } from '../game/characterState';
+import { CPU_HIGH_LOAD_THRESHOLD } from '../game/systemCpu';
 import { HudSnapshot, StageCharacterId, TouchActionKey } from '../game/types';
 import { PlayableCharacterId } from './TitleOverlay';
 
@@ -418,6 +420,41 @@ export const GameHud: React.FC<GameHudProps> = ({
               );
             })}
           </div>
+
+          {/* Persistent Top Live CPU Usage Indicator */}
+          {(() => {
+            const cpuPct = Math.round(hud.cpuUsage ?? 10);
+            const isHighCpu = cpuPct > CPU_HIGH_LOAD_THRESHOLD;
+            const isElevatedCpu = cpuPct >= 22 && !isHighCpu;
+            const cpuValueColor = isHighCpu
+              ? 'text-rose-400'
+              : isElevatedCpu
+                ? 'text-amber-400'
+                : 'text-emerald-400';
+            const cpuBorderColor = isHighCpu
+              ? 'border-rose-500/60'
+              : isElevatedCpu
+                ? 'border-amber-500/50'
+                : 'border-slate-700/70';
+            return (
+              <div
+                dir="ltr"
+                data-testid="top-cpu-indicator"
+                aria-label={`CPU: ${cpuPct}%`}
+                className={`pointer-events-auto lg:mx-auto flex items-center gap-1.5 rounded-lg border ${cpuBorderColor} px-2.5 py-1.5 sm:px-3 sm:py-1.5 text-slate-100 shadow-lg whitespace-nowrap`}
+                style={{ backgroundColor: 'rgba(11, 19, 32, 0.88)' }}
+              >
+                <Cpu className={`h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 ${cpuValueColor}`} aria-hidden="true" />
+                <span className="text-[11px] sm:text-xs font-semibold text-slate-400">CPU:</span>
+                <span
+                  data-testid="top-cpu-value"
+                  className={`font-mono-nums text-xs sm:text-sm font-bold ${cpuValueColor}`}
+                >
+                  {cpuPct}%
+                </span>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Top Utility Controls */}

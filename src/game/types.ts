@@ -503,13 +503,6 @@ export interface CpuBreakdownSnapshot {
   items: CpuBreakdownItem[];
 }
 
-export interface CpuDeltaIndicator {
-  delta: number;
-  totalAfter: number;
-  timer: number;
-  duration: number;
-}
-
 export interface NotificationEntry {
   id: number;
   title: string;
@@ -552,7 +545,6 @@ export interface SystemMetricsState {
   activeCursorDrawing?: boolean;
   looseSwordCount?: number;
   cpuBreakdown?: CpuBreakdownSnapshot;
-  cpuDeltaIndicator?: CpuDeltaIndicator | null;
   dateLabel?: string;
   cpuIconRect: Rect;
   tempIconRect: Rect;
@@ -816,6 +808,7 @@ export interface BrowserTab {
   url: string;
   accent: string;
   pageKind: BrowserPageKind;
+  isOffline?: boolean;
   history: BrowserPageEntry[];
   historyIndex: number;
 }
@@ -1144,6 +1137,7 @@ export interface PaintStudioState {
   hoverUiTarget: string | null;
   pendingFreshReset: boolean;
   cursorPencilLocked?: boolean;
+  cursorSliderDrag?: boolean;
   layout: PaintLayoutRects;
 }
 
@@ -1316,6 +1310,7 @@ export interface HudSnapshot {
   closedTotal: number;
   hp: number;
   maxHp: number;
+  cpuUsage: number;
 }
 
 export type CursorActionMode =
@@ -1439,6 +1434,8 @@ export interface CursorEnemyState {
   trapGrabbedCorner?: TrapBoxHandle | null;
   trapLowerStartBrushSize?: number;
   trapLowerProgress?: number;
+  trapUpgradeStartBrushSize?: number;
+  trapThicknessThumbGrabbed?: boolean;
   spinAngle?: number;
   grabAttemptDefenseCount?: number;
   grabAttemptTargetId?: StickmanId | null;

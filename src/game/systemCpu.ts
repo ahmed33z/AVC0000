@@ -21,7 +21,6 @@ export const BROWSER_TAB_ACTIVE_CPU = 6;
 export const STORE_ANTIVIRUS_CPU_DELTA = 10;
 export const RECYCLE_BIN_DELETE_CPU_DELTA = -10;
 export const CPU_HIGH_LOAD_THRESHOLD = 29;
-export const CPU_DELTA_INDICATOR_DURATION = 2.1;
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -45,6 +44,9 @@ export function isLargeOpenWindow(app: TaskbarApp): boolean {
 }
 
 export function isBrowserTabActive(world: DesktopWorld, tab: BrowserTab): boolean {
+  if (tab.isOffline) {
+    return tab.id === world.browser.activeTabId && world.browser.refreshTimer > 0;
+  }
   if (tab.pageKind === 'content' || tab.pageKind === 'search') {
     return true;
   }
@@ -343,23 +345,5 @@ export function syncSystemMetricsCpu(
   world.systemMetrics.cpuUsage = nextCpu;
   world.systemMetrics.lastRecordedCpu = nextCpu;
 
-  if (delta !== 0) {
-    world.systemMetrics.cpuDeltaIndicator = {
-      delta,
-      totalAfter: nextCpu,
-      timer: CPU_DELTA_INDICATOR_DURATION,
-      duration: CPU_DELTA_INDICATOR_DURATION,
-    };
-  }
-
   return { previousCpu, nextCpu, delta, breakdown };
-}
-
-export function stepCpuDeltaIndicator(world: DesktopWorld, dt: number): void {
-  const ind = world.systemMetrics.cpuDeltaIndicator;
-  if (!ind) return;
-  ind.timer = Math.max(0, ind.timer - Math.max(0, dt));
-  if (ind.timer <= 0) {
-    world.systemMetrics.cpuDeltaIndicator = null;
-  }
 }

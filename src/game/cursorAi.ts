@@ -36,9 +36,12 @@ import {
   SCREEN_MARGIN,
 } from './physics';
 import {
+  applyPaintSizeSliderAtWorldX,
   computePaintLayout,
   erasePaintCanvasPixelsAt,
   findNextPaintInkClusterInWorldRect,
+  getActivePaintSize,
+  getPaintThicknessSliderGeometry,
   restorePaintThicknessIfNoActiveReinforcedBox,
   setActivePaintSize,
   syncPickerFromColor,
@@ -3457,6 +3460,22 @@ export function stepCursorAndCreatures(
     }
   }
 
+  // Release cursor-owned Thickness slider grab if Cursor left slider modes (e.g. stunned/interrupted)
+  if (
+    cursor.mode !== 'trapUpgradeThickness' &&
+    cursor.mode !== 'trapLowerThickness' &&
+    (cursor.trapThicknessThumbGrabbed || world.paint.cursorSliderDrag)
+  ) {
+    cursor.trapThicknessThumbGrabbed = false;
+    world.paint.cursorSliderDrag = false;
+    if (world.paint.activeDrag === 'size') {
+      world.paint.activeDrag = 'none';
+    }
+    if (world.paint.hoverUiTarget === 'size') {
+      world.paint.hoverUiTarget = null;
+    }
+  }
+
   // --- CURSOR AI STATE MACHINE ---
   if (cursor.stunTimer > 0) {
     cursor.x = clamp(cursor.x + cursor.vx * clampedDt, 16, world.width - 16);
@@ -5550,14 +5569,21 @@ export function stepCursorAndCreatures(
       }
     }
   } else if (cursor.mode === 'trapUpgradeThickness') {
-    cursor.visual = 'pointer';
-    cursor.grabReachProgress = 0;
     const box = (world.paintTrapBoxes ?? []).find((b) => b.id === cursor.activeTrapBoxId && b.active);
     const paint = world.apps.find((a) => a.id === 'paint');
     const anotherReinforcedExists = (world.paintTrapBoxes ?? []).some(
       (b) => b.id !== box?.id && b.active && b.isReinforced
     );
+    const releaseSlider = () => {
+      cursor.trapThicknessThumbGrabbed = false;
+      world.paint.cursorSliderDrag = false;
+      if (world.paint.activeDrag === 'size') world.paint.activeDrag = 'none';
+      if (world.paint.hoverUiTarget === 'size') world.paint.hoverUiTarget = null;
+    };
     if (!box || !paint || anotherReinforcedExists) {
+      releaseSlider();
+      cursor.visual = 'pointer';
+      cursor.grabReachProgress = 0;
       if (box) box.cornerHandlesVisible = false;
       cursor.activeTrapBoxId = null;
       if (cursor.postTrapResumeDraw) {
@@ -5574,33 +5600,70 @@ export function stepCursorAndCreatures(
         bringWindowToFront(world, 'paint');
       }
       computePaintLayout(paint.currentRect, world.paint);
-      const sr = world.paint.layout.sizeSliderRect;
-      const sliderValid = sr.width > 8;
-      const baseSliderX = sliderValid
-        ? sr.x
-        : paint.currentRect.x + paint.currentRect.width * 0.48;
-      const sliderW = sliderValid ? sr.width : 80;
-      const sy = sliderValid ? sr.y + sr.height * 0.5 : paint.currentRect.y + WINDOW_TITLEBAR_HEIGHT + 18;
+      const sliderGeo = getPaintThicknessSliderGeometry(world.paint);
+      const fallbackThumbX = paint.currentRect.x + paint.currentRect.width * 0.52;
+      const fallbackThumbY = paint.currentRect.y + WINDOW_TITLEBAR_HEIGHT + 24;
+      const thumbX = sliderGeo ? sliderGeo.thumbX : fallbackThumbX;
+      const thumbY = sliderGeo ? sliderGeo.thumbY : fallbackThumbY;
 
-      if ((box.upgradeProgress ?? 0) <= 0.001 && cursor.modeTimer < 0.22) {
-        // Box stays un-thickened (3.5) until Cursor actually reaches and starts dragging Thickness
+      if ((box.upgradeProgress ?? 0) <= 0.001) {
+        // Physically move over to the exact Thickness slider thumb before grabbing it
         box.wallThickness = 3.5;
-        const startRatio = 0.14;
-        const startSliderX = baseSliderX + sliderW * startRatio;
-        const reachDist = steerCursorToward(cursor, startSliderX, sy, world, clampedDt, 2400, 15000);
-        if (reachDist < 18 || cursor.modeTimer >= 0.18) {
+        const reachDist = steerCursorToward(cursor, thumbX, thumbY, world, clampedDt, 2800, 20000);
+        cursor.visual = reachDist < 36 ? 'grab' : 'pointer';
+        cursor.grabReachProgress = reachDist < 36 ? clamp(1 - (reachDist - 10) / 26, 0.25, 1) : 0;
+        world.paint.hoverUiTarget = reachDist < 28 ? 'size' : null;
+        if (reachDist <= 10 || cursor.modeTimer >= 0.42) {
+          cursor.x = clamp(thumbX, 10, world.width - 10);
+          cursor.y = clamp(thumbY, 10, world.height - 10);
+          cursor.vx = 0;
+          cursor.vy = 0;
+          cursor.visual = 'grab';
+          cursor.grabReachProgress = 1;
+          cursor.trapThicknessThumbGrabbed = true;
+          world.paint.cursorSliderDrag = true;
+          world.paint.activeDrag = 'size';
+          world.paint.hoverUiTarget = 'size';
+          cursor.trapUpgradeStartBrushSize = getActivePaintSize(world.paint);
           box.upgradeProgress = 0.01;
-          addClickRipple(cursor, startSliderX, sy, '#F59E0B');
+          addClickRipple(cursor, thumbX, thumbY, '#F59E0B');
         }
       } else {
+        cursor.visual = 'grab';
+        cursor.grabReachProgress = 1;
+        cursor.trapThicknessThumbGrabbed = true;
+        world.paint.cursorSliderDrag = true;
+        world.paint.activeDrag = 'size';
+        world.paint.hoverUiTarget = 'size';
+
         box.upgradeProgress = Math.min(1, (box.upgradeProgress || 0.01) + clampedDt / 0.34);
-        const ratio = 0.14 + box.upgradeProgress * 0.64; // 0.14 -> 0.78
-        const dragX = baseSliderX + sliderW * ratio;
-        steerCursorToward(cursor, dragX, sy, world, clampedDt, 1450, 8800);
-        setActivePaintSize(world.paint, Math.round(4 + box.upgradeProgress * 32));
-        box.wallThickness = 3.5 + box.upgradeProgress * 8.0;
+        const startSize = cursor.trapUpgradeStartBrushSize ?? 4;
+        const targetMaxSize = Math.max(36, startSize);
+        const interpSize = startSize + (targetMaxSize - startSize) * box.upgradeProgress;
+        const dragGeo = getPaintThicknessSliderGeometry(world.paint, interpSize);
+        const dragX = dragGeo ? dragGeo.thumbX : thumbX + 60 * box.upgradeProgress;
+        const dragY = dragGeo ? dragGeo.thumbY : thumbY;
+
+        cursor.x = clamp(dragX, 10, world.width - 10);
+        cursor.y = clamp(dragY, 10, world.height - 10);
+        cursor.vx = 0;
+        cursor.vy = 0;
+
+        if (dragGeo) {
+          applyPaintSizeSliderAtWorldX(world.paint, cursor.x);
+        } else {
+          setActivePaintSize(world.paint, Math.round(interpSize));
+        }
+        const liveSize = getActivePaintSize(world.paint);
+        const liveFrac = clamp(
+          (liveSize - startSize) / Math.max(1, targetMaxSize - startSize),
+          0,
+          1
+        );
+        box.wallThickness = 3.5 + liveFrac * 8.0;
 
         if (box.upgradeProgress >= 1) {
+          releaseSlider();
           setActivePaintSize(world.paint, 36);
           box.isReinforced = true;
           box.wallThickness = 11.5;
@@ -5624,11 +5687,12 @@ export function stepCursorAndCreatures(
           events.paintBoxReinforced = true;
           events.impactX = box.rect.x + box.rect.width * 0.5;
           events.impactY = box.rect.y + box.rect.height * 0.5;
-          addClickRipple(cursor, dragX, sy, '#F59E0B');
+          addClickRipple(cursor, dragX, dragY, '#F59E0B');
           addClickRipple(cursor, events.impactX, events.impactY, box.color);
 
           cursor.mode = 'trapGrabCorner';
           cursor.visual = 'pointer';
+          cursor.grabReachProgress = 0;
           cursor.modeTimer = 0;
         }
       }
@@ -5733,10 +5797,17 @@ export function stepCursorAndCreatures(
       }
     }
   } else if (cursor.mode === 'trapLowerThickness') {
-    cursor.visual = 'pointer';
-    cursor.grabReachProgress = 0;
     const paint = world.apps.find((a) => a.id === 'paint');
+    const releaseSlider = () => {
+      cursor.trapThicknessThumbGrabbed = false;
+      world.paint.cursorSliderDrag = false;
+      if (world.paint.activeDrag === 'size') world.paint.activeDrag = 'none';
+      if (world.paint.hoverUiTarget === 'size') world.paint.hoverUiTarget = null;
+    };
     if (!paint || paint.status === 'closed' || paint.status === 'minimized') {
+      releaseSlider();
+      cursor.visual = 'pointer';
+      cursor.grabReachProgress = 0;
       world.paint.brushSize = 6;
       cursor.activeTrapBoxId = null;
       cursor.trapLowerProgress = 0;
@@ -5753,35 +5824,80 @@ export function stepCursorAndCreatures(
     } else {
       bringWindowToFront(world, 'paint');
       computePaintLayout(paint.currentRect, world.paint);
-      const sr = world.paint.layout.sizeSliderRect;
-      const sliderValid = sr.width > 8;
-      const baseSliderX = sliderValid
-        ? sr.x
-        : paint.currentRect.x + paint.currentRect.width * 0.48;
-      const sliderW = sliderValid ? sr.width : 80;
-      const sy = sliderValid ? sr.y + sr.height * 0.5 : paint.currentRect.y + WINDOW_TITLEBAR_HEIGHT + 18;
-      const startSize = cursor.trapLowerStartBrushSize ?? Math.max(6, world.paint.brushSize);
+      const sliderGeo = getPaintThicknessSliderGeometry(world.paint);
+      const fallbackThumbX = paint.currentRect.x + paint.currentRect.width * 0.68;
+      const fallbackThumbY = paint.currentRect.y + WINDOW_TITLEBAR_HEIGHT + 24;
+      const thumbX = sliderGeo ? sliderGeo.thumbX : fallbackThumbX;
+      const thumbY = sliderGeo ? sliderGeo.thumbY : fallbackThumbY;
+      const activeBox = (world.paintTrapBoxes ?? []).find(
+        (b) => b.id === cursor.activeTrapBoxId && b.active
+      );
 
-      if ((cursor.trapLowerProgress ?? 0) <= 0.001 && cursor.modeTimer < 0.2) {
-        const startRatio = clamp(0.14 + ((startSize - 6) / 30) * 0.64, 0.14, 0.88);
-        const startSliderX = baseSliderX + sliderW * startRatio;
-        const reachDist = steerCursorToward(cursor, startSliderX, sy, world, clampedDt, 2400, 15000);
-        if (reachDist < 18 || cursor.modeTimer >= 0.16) {
+      if ((cursor.trapLowerProgress ?? 0) <= 0.001) {
+        const reachDist = steerCursorToward(cursor, thumbX, thumbY, world, clampedDt, 2800, 20000);
+        cursor.visual = reachDist < 36 ? 'grab' : 'pointer';
+        cursor.grabReachProgress = reachDist < 36 ? clamp(1 - (reachDist - 10) / 26, 0.25, 1) : 0;
+        world.paint.hoverUiTarget = reachDist < 28 ? 'size' : null;
+        if (reachDist <= 10 || cursor.modeTimer >= 0.42) {
+          cursor.x = clamp(thumbX, 10, world.width - 10);
+          cursor.y = clamp(thumbY, 10, world.height - 10);
+          cursor.vx = 0;
+          cursor.vy = 0;
+          cursor.visual = 'grab';
+          cursor.grabReachProgress = 1;
+          cursor.trapThicknessThumbGrabbed = true;
+          world.paint.cursorSliderDrag = true;
+          world.paint.activeDrag = 'size';
+          world.paint.hoverUiTarget = 'size';
+          cursor.trapLowerStartBrushSize = getActivePaintSize(world.paint);
           cursor.trapLowerProgress = 0.01;
-          addClickRipple(cursor, startSliderX, sy, '#94A3B8');
+          addClickRipple(cursor, thumbX, thumbY, '#94A3B8');
         }
       } else {
+        cursor.visual = 'grab';
+        cursor.grabReachProgress = 1;
+        cursor.trapThicknessThumbGrabbed = true;
+        world.paint.cursorSliderDrag = true;
+        world.paint.activeDrag = 'size';
+        world.paint.hoverUiTarget = 'size';
+
+        const startSize = cursor.trapLowerStartBrushSize ?? Math.max(6, getActivePaintSize(world.paint));
         cursor.trapLowerProgress = Math.min(1, (cursor.trapLowerProgress || 0.01) + clampedDt / 0.22);
         const p = cursor.trapLowerProgress;
-        const startRatio = clamp(0.14 + ((startSize - 6) / 30) * 0.64, 0.14, 0.88);
-        const ratio = startRatio + (0.14 - startRatio) * p;
-        const dragX = baseSliderX + sliderW * ratio;
-        steerCursorToward(cursor, dragX, sy, world, clampedDt, 1800, 11000);
-        world.paint.brushSize = clamp(Math.round(startSize + (6 - startSize) * p), 1, 48);
+        const interpSize = startSize + (6 - startSize) * p;
+        const dragGeo = getPaintThicknessSliderGeometry(world.paint, interpSize);
+        const dragX = dragGeo ? dragGeo.thumbX : thumbX;
+        const dragY = dragGeo ? dragGeo.thumbY : thumbY;
+
+        cursor.x = clamp(dragX, 10, world.width - 10);
+        cursor.y = clamp(dragY, 10, world.height - 10);
+        cursor.vx = 0;
+        cursor.vy = 0;
+
+        if (dragGeo) {
+          applyPaintSizeSliderAtWorldX(world.paint, cursor.x);
+        } else {
+          setActivePaintSize(world.paint, Math.round(interpSize));
+        }
+
+        // If lowering a non-finalized box's thickness directly, thin its walls visibly as the slider moves
+        if (activeBox && !activeBox.isReinforced) {
+          const liveSize = getActivePaintSize(world.paint);
+          const thinFrac = clamp(
+            (startSize - liveSize) / Math.max(1, startSize - 6),
+            0,
+            1
+          );
+          activeBox.wallThickness = Math.max(3.5, 11.5 - thinFrac * 8.0);
+        }
 
         if (cursor.trapLowerProgress >= 1) {
+          releaseSlider();
+          setActivePaintSize(world.paint, 6);
           world.paint.brushSize = 6;
-          addClickRipple(cursor, dragX, sy, '#94A3B8');
+          addClickRipple(cursor, dragX, dragY, '#94A3B8');
+          cursor.visual = 'pointer';
+          cursor.grabReachProgress = 0;
           cursor.activeTrapBoxId = null;
           cursor.trapLowerProgress = 0;
           cursor.paintTrapCooldown = 13.0;
